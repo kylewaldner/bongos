@@ -94,8 +94,7 @@ pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, LaneId, Problem,
 pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
 pub use definitions::{
-    LANES_FILE, LANES_FOLDER, LaneTableFields, LanesDefinitionsContext, contribute,
-    prompt_lane_diagnostics, validate_folder, validate_folder_accepting,
+    LANES_FILE, LANES_FOLDER, RULES, contribute, lanes_diagnostics, prompt_lane_diagnostics,
 };
 pub use dispatch_job::{DROPPED_BEFORE_START, HISTORY_BY};
 pub use dispatcher::{
@@ -204,12 +203,6 @@ pub use work_ahead_resolve::{
     waiting_children,
 };
 
-/// Hands the user setting `lanes.pipelining` to the definition validators.
-fn sync_pipelining(cx: &mut App) {
-    use ::settings::Settings as _;
-    definitions::set_pipelining(LanesSettings::get_global(cx).pipelining);
-}
-
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
 /// exporter, the live and activity sources, and the `lane-run-scope` approval hook, all over one
 /// [`LaneRuns`] kept as a global, the lanes' [`LaneTaskTrees`] as the checks' tree provider, and
@@ -219,9 +212,6 @@ fn sync_pipelining(cx: &mut App) {
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
-    sync_pipelining(cx);
-    cx.observe_global::<::settings::SettingsStore>(sync_pipelining)
-        .detach();
     definitions::register(cx);
     LanesExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     // A group's finish guard reads its steps' results (and where they landed) from their task

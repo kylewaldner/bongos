@@ -3,7 +3,6 @@
 //! directory, as the worktree tests use.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,23 +28,8 @@ use crate::worktrees_engine::{
 use crate::{WorkDirs, WorkStore};
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of the test.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
 /// Turns work on (project repositories off, so no record is opened) and lists the repository
@@ -301,6 +285,17 @@ async fn synced_start(
     real: &Path,
     group: Option<&str>,
 ) -> Result<Recorded, StartRefused> {
+    synced_start_ensuring(cx, real, group, false).await
+}
+
+/// [`synced_start`], with the group branch made on the remote first when `ensure` is set, as a
+/// start on a runner does.
+async fn synced_start_ensuring(
+    cx: &mut TestAppContext,
+    real: &Path,
+    group: Option<&str>,
+    ensure: bool,
+) -> Result<Recorded, StartRefused> {
     let request = cx.update(|cx| {
         let tree = WorkStore::global(cx).unwrap().read(cx).snapshot().unwrap();
         let layout = Layout {
@@ -320,7 +315,8 @@ async fn synced_start(
     let probe = cx.new(|_| Probe);
     let request = request
         .with_sync(target)
-        .with_group_branch(group.map(str::to_string));
+        .with_group_branch(group.map(str::to_string))
+        .ensuring_group_branch(ensure);
     probe
         .update(cx, |_, cx| start_planned(request, None, ctx(), cx))
         .await
@@ -458,4 +454,30 @@ async fn a_group_leaf_whose_group_branch_is_not_on_the_remote_is_refused_as_miss
     assert!(refused.message.contains("no group branch g1"), "{refused}");
     assert_eq!(git(&real, &["branch", "--list", "backfill"]), "");
     assert_eq!(recorded_worktree(&root), None, "nothing is recorded");
+}
+
+#[gpui::test]
+async fn a_group_leaf_started_on_a_runner_makes_the_missing_group_branch_from_the_default(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = base.join("work");
+    let (real, main) = checkout_with_remote(&base);
+    let remote = base.join("remote.git");
+    engine_on(cx, &root, &real).await;
+    cx.update(|cx| RepositorySource::set_runner_label(Some("linux".to_string()), cx));
+
+    let recorded = synced_start_ensuring(cx, &real, Some("g1"), true)
+        .await
+        .expect("the leaf starts once its group branch is made");
+
+    let started = &recorded.record.started;
+    assert_eq!(started.base.as_deref(), Some("g1"));
+    assert_eq!(started.base_sha.as_deref(), Some(main.as_str()));
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/g1"]), main);
+    let worktree = PathBuf::from(&started.worktree);
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), main);
+    assert_eq!(recorded_worktree(&root), Some(started.worktree.clone()));
 }

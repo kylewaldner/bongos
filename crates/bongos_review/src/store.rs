@@ -23,10 +23,8 @@
 //! a work store that knows the task. A failed write is logged and leaves the previous snapshots.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bongos_review_model::snapshot::{artifact_dir, render_pr, render_threads};
@@ -301,8 +299,8 @@ impl PrSession {
     }
 
     /// Replaces the copy, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.notify();
@@ -336,16 +334,16 @@ impl PrSession {
     }
 
     /// Replaces the copy, as a refresh would.
-    #[cfg(test)]
-    pub(crate) fn set_data(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_data(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.notify();
     }
 
     /// Replaces the copy and sends the events of a refresh that read GitHub.
-    #[cfg(test)]
-    pub(crate) fn set_fetched_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_fetched_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.emit(PrSessionEvent::Fetched);
@@ -353,8 +351,8 @@ impl PrSession {
     }
 
     /// Replaces the copy and sends the events of a refresh that found the head moved.
-    #[cfg(test)]
-    pub(crate) fn set_head_moved_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_head_moved_for_test(
         &mut self,
         data: PrData,
         moved: HeadMoved,
@@ -368,8 +366,8 @@ impl PrSession {
     }
 
     /// Records a refresh that gave no new copy, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_problem_for_test(&mut self, problem: RefreshProblem, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_problem_for_test(&mut self, problem: RefreshProblem, cx: &mut Context<Self>) {
         self.problem = Some(problem);
         cx.emit(PrSessionEvent::RefreshFailed);
         cx.notify();
@@ -824,15 +822,14 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Resul
 
 /// Writes `name` in `dir` through a temporary file and a rename, so a reader sees the old file or
 /// the new one, never a part.
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-    let temporary = dir.join(format!(".{name}.{}.{unique}.tmp", std::process::id()));
-    let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, dir.join(name))
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    bongos_core::fs::write_atomic_with_options(
+        &dir.join(name),
+        bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
 }
 
 /// A task id that names exactly one directory under the cache directory.
@@ -885,7 +882,7 @@ pub struct ReviewStore {
 
 impl EventEmitter<ReviewStoreEvent> for ReviewStore {}
 
-pub(crate) struct GlobalReviewStore(pub(crate) Entity<ReviewStore>);
+pub struct GlobalReviewStore(pub Entity<ReviewStore>);
 
 impl Global for GlobalReviewStore {}
 
@@ -988,8 +985,8 @@ impl ReviewStore {
     }
 
     /// Replaces how snapshot files are written, so a test can make a write fail.
-    #[cfg(test)]
-    pub(crate) fn set_snapshot_writer(&mut self, writer: SnapshotWriter) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_snapshot_writer(&mut self, writer: SnapshotWriter) {
         self.snapshot_writer = writer;
     }
 

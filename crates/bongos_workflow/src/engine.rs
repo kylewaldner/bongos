@@ -141,6 +141,9 @@ pub struct WorkflowEngine {
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
+    /// Whether a step reads the project's token grants (`workflows.scoped_tokens`), set at every
+    /// tick ([`crate::token_policy`]).
+    token_policy_on: Arc<AtomicBool>,
     /// Project id to the master commit its unattended approvals are on at.
     unattended: crate::gate_policy::UnattendedProjects,
     /// Project id to why every run start in it is refused, whatever started it
@@ -412,6 +415,21 @@ pub fn refresh_claude_check(cx: &mut App) -> gpui::Task<()> {
     bongos_chat::health::wait_for_probe(&health, cx)
 }
 
+/// As [`refresh_claude_check`], with `timeout` for each probe of this round, bypassing the spacing
+/// of interactive refreshes. For a caller that probes again when the CLI did not answer.
+pub fn refresh_claude_check_with_timeout(
+    timeout: std::time::Duration,
+    cx: &mut App,
+) -> gpui::Task<()> {
+    let Some(health) = ChatHealth::global(cx) else {
+        return gpui::Task::ready(());
+    };
+    health.update(cx, |health, cx| {
+        health.refresh_now_with_timeout(timeout, cx)
+    });
+    bongos_chat::health::wait_until_settled(&health, timeout, cx)
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,
@@ -559,6 +577,11 @@ impl WorkflowEngine {
         let gate_policy_on = gate_rules.enabled();
         let unattended = gate_rules.unattended_projects();
         lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
+        let token_grants = crate::token_policy::VerifiedTokenGrants::new(projects.clone());
+        let token_policy_on = token_grants.enabled();
+        lifecycle
+            .runtime_mut()
+            .set_token_grants(Box::new(token_grants));
         Self {
             dirs,
             runs: Arc::new(Mutex::new(lifecycle)),
@@ -567,6 +590,7 @@ impl WorkflowEngine {
             projects,
             work_ahead: Arc::default(),
             gate_policy_on,
+            token_policy_on,
             unattended,
             start_refusals: Arc::default(),
             unplaced: Arc::default(),
@@ -997,6 +1021,8 @@ impl WorkflowEngine {
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         let graph_edits = GraphEditSinks::is_set(cx);
+        self.token_policy_on
+            .store(settings.scoped_tokens, Ordering::SeqCst);
         self.gate_policy_on.store(
             bongos_project_repo::GithubLanesSettings::try_get(cx)
                 .is_some_and(|settings| settings.enabled),
@@ -1006,6 +1032,7 @@ impl WorkflowEngine {
             .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
+        lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
         lifecycle.set_checkouts(checkouts_of(cx));
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
         lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
@@ -1346,6 +1373,7 @@ impl WorkflowEngine {
         engine.register_project_sources(cx);
         engine.install_landing_runs(cx);
         crate::gates::register(&engine, cx);
+        crate::token_preflight::register(&engine, cx);
         crate::run_view::observe_focus(&engine, cx);
         engine.attach(cx);
         Some(engine)
@@ -1658,18 +1686,9 @@ impl WorkflowEngine {
         }))
     }
 
-    /// Who judges the nodes' `needs` in this engine.
-    pub fn needs_judge(&self) -> crate::definitions::NeedsJudge {
-        self.wiring.needs_judge()
-    }
-
-    /// Checks the definition `name`, or every definition with no name.
-    pub fn validate(&self, name: Option<&str>) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions(&self.dirs, name, self.wiring.needs_judge())
-    }
-
-    /// [`Self::validate`] over `dirs`, such as the layers [`Self::dirs_for`] built, under
-    /// `context`, such as `WorkflowsSettings::validation_context`, with the hooks of `rules`.
+    /// Checks the definition `name`, or every definition with no name, over `dirs`, such as the
+    /// layers [`Self::dirs_for`] built, under `context`, such as
+    /// `WorkflowsSettings::validation_context`, with the hooks of `rules`.
     pub fn validate_in(
         &self,
         dirs: &LayerDirs,
@@ -1677,7 +1696,7 @@ impl WorkflowEngine {
         context: &ValidationContext,
         rules: &bongos_project_repo::DefinitionRuleSet,
     ) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions_in(dirs, name, context, rules, self.wiring.needs_judge())
+        definitions::validate_definitions_in(dirs, name, context, rules)
     }
 
     /// Creates a definition in the profile layer from the minimal template, or with `template`
@@ -1898,6 +1917,7 @@ impl WorkflowEngine {
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.set_gating(StartPreflights::any(cx));
             // A test run starts only under the rules loaded now (refused while there are none).
@@ -2436,6 +2456,7 @@ impl WorkflowEngine {
         let restarted = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.restart(run, dirs, commit)
         };
@@ -2800,6 +2821,7 @@ impl WorkflowEngine {
         let result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             command(&mut lifecycle, &self.dirs)
         };
@@ -3059,9 +3081,15 @@ impl WorkflowEngine {
             }
         })
         .detach();
-        self.wiring
-            .set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
+        let runs: Arc<dyn LandingRuns> = Arc::new(EngineLandingRuns { requests });
+        self.wiring.set_landing_runs(Some(runs));
         self.wiring.set_resolver_dirs(Some(self.dirs.clone()));
+        // The `workflow` checks of the installed rules start their runs through this wiring.
+        bongos_project_repo::set_workflow_kind(
+            Some(crate::landing::workflow_parser(&self.wiring)),
+            cx,
+        );
+        bongos_project_repo::set_workflow_layers(self.dirs.clone(), cx);
     }
 
     pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {
@@ -4214,8 +4242,6 @@ pub(crate) struct AppChecks {
     mcp_exclude: Vec<String>,
     /// `work.repositories` and the project's declarations, for `task.merge_method`.
     repositories: Vec<bongos_work::settings::Repository>,
-    /// Who judges the nodes' `needs`: the engine wiring's validator when the checks were read.
-    needs: crate::definitions::NeedsJudge,
 }
 
 impl AppChecks {
@@ -4243,7 +4269,6 @@ impl AppChecks {
             mcp,
             mcp_exclude,
             repositories: Vec::new(),
-            needs: crate::definitions::NeedsJudge::Exactly(None),
         }
     }
 
@@ -4268,9 +4293,10 @@ impl AppChecks {
             python: settings.programs.python.clone(),
             env,
             repositories,
-            needs: wiring.needs_judge(),
             ..Self::from_cache(
-                settings.validation_context_with(wiring.spread_limit()),
+                settings
+                    .validation_context_with(wiring.spread_limit())
+                    .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs")),
                 cache,
                 &cwd,
                 Instant::now(),
@@ -4301,10 +4327,6 @@ impl StartChecks for AppChecks {
 
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
-    }
-
-    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
-        self.needs
     }
 
     fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {

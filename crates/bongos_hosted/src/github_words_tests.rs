@@ -36,11 +36,61 @@ fn loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
 fn no_args() -> Vec<String> {
     Vec::new()
+}
+
+#[test]
+fn the_verbs_of_the_word_are_the_listed_github_verbs_in_order() {
+    use bongos_hosted_model::github_request::GithubVerb;
+    let listed: Vec<&str> = GithubVerb::LISTED
+        .iter()
+        .map(|verb| verb.as_str())
+        .collect();
+    assert_eq!(VERBS.to_vec(), listed);
+    assert_eq!(
+        VERBS,
+        [
+            "requirements",
+            "status",
+            "dispatch",
+            "job",
+            "finish",
+            "prepare",
+            "verify-job",
+            "branch",
+            "cache-key",
+            "warm",
+            "cache-budget",
+            "cache-prune",
+            "cache-place",
+            "cache-fit",
+            "release",
+            "clear-pause",
+        ]
+    );
+    // A verb only the host serves on its own is not a verb of the word.
+    let forge = FakeForge::new();
+    for verb in ["evidence", "healing", "run-live", "nope"] {
+        let refusal = answer(
+            verb,
+            &no_args(),
+            false,
+            || panic!("{verb} loaded"),
+            forge.as_ref(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, 2, "{verb}");
+        assert_eq!(
+            refusal.message,
+            format!("github {verb} is not a verb; try {}", VERBS.join(", ")),
+            "{verb}"
+        );
+    }
 }
 
 #[test]
@@ -578,6 +628,7 @@ fn private_host_loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
@@ -678,6 +729,16 @@ fn requirements_of_a_plan_without_a_hosted_kind_exit_zero() {
     let forge = FakeForge::new();
     let text = requirements_of(loaded, &forge, &[]).unwrap();
     assert!(text.contains("no hosted declaration"), "{text}");
+}
+
+#[test]
+fn requirements_of_a_plan_without_a_hosted_kind_still_print_the_token_section() {
+    let mut loaded = loaded();
+    loaded.plan = Default::default();
+    loaded.token_section = Some("tokens: SHIP_TOKEN is required\n".to_string());
+    let forge = FakeForge::new();
+    let text = requirements_of(loaded, &forge, &[]).unwrap();
+    assert!(text.contains("tokens: SHIP_TOKEN is required"), "{text}");
 }
 
 /// A loaded project whose hosted file is `caps_text` under `[caps]`, with one plan kind per name
@@ -1157,6 +1218,33 @@ fn status_has_no_fix_waits_field_or_line_when_nothing_waits() {
 }
 
 #[test]
+fn status_names_a_held_kind_with_its_reason_and_the_json_mirrors_it() {
+    use bongos_hosted_model::dispatch::{KindHold, KindHoldReason};
+    let hold = KindHold {
+        kind: "build".to_string(),
+        failed: 3,
+        reason: KindHoldReason::FailedBeforeClaim,
+    };
+    let mut loaded = loaded();
+    loaded.budget.pass = Some(PassRecord {
+        kind_holds: vec![hold.clone()],
+        ..PassRecord::default()
+    });
+    let text = status_text(&loaded, false);
+    assert!(text.contains(&format!("held: {}\n", hold.text())), "{text}");
+    assert!(text.contains("kind build is held"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["kind_holds"][0]["kind"], "build");
+    assert_eq!(doc["kind_holds"][0]["reason"], "failed_before_claim");
+    assert_eq!(doc["kind_holds"][0]["failed"], 3);
+    // Nothing held: no line and no field.
+    let plain = loaded_with_fix_waits(&[]);
+    assert!(!status_text(&plain, false).contains("held: kind"));
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&plain, true)).unwrap();
+    assert!(doc.get("kind_holds").is_none(), "{doc}");
+}
+
+#[test]
 fn status_lists_a_waiting_side_index() {
     // Two items dispatched and the side node `perf` still waiting for a hosted job.
     let mut request = fan_request(2, 0);
@@ -1194,10 +1282,11 @@ fn status_lists_a_waiting_side_index() {
 
 mod held_and_pause {
     use bongos_hosted_model::acted::{ActedBy, Actor};
+    use bongos_pools_model::ItemState;
     use bongos_project_repo_model::authority::RecordKey;
 
     use super::{Loaded, NOW, loaded, status_text};
-    use crate::alert_needs::{FixItem, FixState, HeldView};
+    use crate::alert_needs::{FixItem, HeldView};
     use crate::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, Records, Stored};
 
     fn put(records: &mut Records, key: RecordKey, body: &str) {
@@ -1236,7 +1325,7 @@ mod held_and_pause {
     fn fix_item() -> FixItem {
         FixItem {
             name: "fixes#1".to_string(),
-            state: FixState::Open,
+            state: ItemState::Open,
             depth: 1,
             person: true,
             before_tasks: vec!["b".to_string()],
@@ -1245,6 +1334,7 @@ mod held_and_pause {
             stops: 1,
             run: None,
             run_name: None,
+            claimed_at: None,
         }
     }
 
@@ -1400,4 +1490,169 @@ mod held_and_pause {
         assert!(new["pause_cleared"].is_null());
         assert_eq!(new["released"], serde_json::json!([]));
     }
+}
+
+/// What `answer` says for every name of the word, with one unknown argument (which the two read
+/// verbs refuse and the rest never look at): the exit code and the text, as they are today.
+#[test]
+fn every_github_verb_name_gets_its_pinned_refusal() {
+    let forge = FakeForge::new();
+    let pinned: [(&str, i32, &str); 26] = [
+        (
+            "requirements",
+            2,
+            "github requirements: unknown argument --nope",
+        ),
+        ("status", 2, "github status: unknown argument --nope"),
+        (
+            "dispatch",
+            1,
+            "github dispatch runs as bongos-headless github dispatch --project <checkout> [--report]",
+        ),
+        (
+            "job",
+            1,
+            "github job runs as bongos-headless github job --project <checkout> --kind <kind>",
+        ),
+        (
+            "finish",
+            1,
+            "github finish runs as bongos-headless github finish --project <checkout> [--kind <kind>] [--class <class>]",
+        ),
+        (
+            "prepare",
+            1,
+            "github prepare runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "verify-job",
+            1,
+            "github verify-job runs as bongos-headless github verify-job --project <checkout> --nonce <nonce>",
+        ),
+        (
+            "branch",
+            1,
+            "github branch runs as bongos-headless github branch --project <checkout> --request <id> --round <round> --index <index>",
+        ),
+        (
+            "cache-key",
+            1,
+            "github cache-key runs as bongos-headless github cache-key --project <checkout> --profile <profile>",
+        ),
+        (
+            "warm",
+            1,
+            "github warm runs as bongos-headless github warm --project <checkout> --profile <profile> --phase checkout|install|build",
+        ),
+        (
+            "cache-budget",
+            1,
+            "github cache-budget runs as bongos-headless github cache-budget --project <checkout> --profile <profile>",
+        ),
+        (
+            "cache-prune",
+            1,
+            "github cache-prune runs as bongos-headless github cache-prune --project <checkout> --profile <profile>",
+        ),
+        (
+            "cache-place",
+            1,
+            "github cache-place runs as bongos-headless github cache-place --project <checkout> --profile <profile> --index <n>",
+        ),
+        (
+            "cache-fit",
+            1,
+            "github cache-fit runs as bongos-headless github cache-fit --project <checkout> --profile <profile> --index <n>",
+        ),
+        (
+            "release",
+            1,
+            "github release runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "clear-pause",
+            1,
+            "github clear-pause runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "evidence",
+            2,
+            "github evidence is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "give-back",
+            1,
+            "github give-back runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "preflight",
+            1,
+            "github preflight runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "progress",
+            1,
+            "github progress runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "evidence-write",
+            1,
+            "github evidence-write runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "healing",
+            2,
+            "github healing is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "cancel-check",
+            1,
+            "github cancel-check runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "run-live",
+            2,
+            "github run-live is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "firing",
+            1,
+            "github firing runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "planned-pick",
+            1,
+            "github planned-pick runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+    ];
+    let names: Vec<&str> = bongos_hosted_model::github_request::GithubVerb::NAMES
+        .iter()
+        .map(|verb| verb.as_str())
+        .collect();
+    let pinned_names: Vec<&str> = pinned.iter().map(|row| row.0).collect();
+    assert_eq!(names, pinned_names);
+    for (verb, code, message) in pinned {
+        let refusal = answer(
+            verb,
+            &["--nope".to_string()],
+            false,
+            || Ok(loaded()),
+            forge.as_ref(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, code, "{verb}");
+        assert_eq!(refusal.message, message, "{verb}");
+        assert!(!refusal.report, "{verb}");
+    }
+}
+
+#[test]
+fn an_unknown_verb_lists_the_verbs_of_the_word() {
+    let forge = FakeForge::new();
+    let refusal = answer("bogus", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert_eq!(
+        refusal.message,
+        "github bogus is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause"
+    );
 }

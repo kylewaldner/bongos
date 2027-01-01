@@ -1,0 +1,28 @@
+Depends on this machine
+definitions/lanes/lanes.toml:7: pool-references: workflow `my-flow` does not resolve in the project, user or shipped workflows
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+  profile-layer
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+1 problems (definitions 0, machine 1, hosted offline 0)

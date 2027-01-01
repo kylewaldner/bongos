@@ -14,6 +14,9 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_core.workspace = true
+bongos_git.workspace = true
+bongos_redact.workspace = true
 futures.workspace = true
 log.workspace = true
 paths.workspace = true
@@ -25,6 +28,8 @@ util.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+bongos_git = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 git.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 smol.workspace = true

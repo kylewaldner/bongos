@@ -14,25 +14,28 @@ doctest = false
 
 [dependencies]
 bongos_approvals_model.workspace = true
+bongos_core.workspace = true
+bongos_engine_protocol.workspace = true
 bongos_forge.workspace = true
+bongos_git.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_project_profile_model.workspace = true
 bongos_project_repo_model.workspace = true
-bongos_version.workspace = true
-bongos_workflow.workspace = true
 chrono.workspace = true
 clap.workspace = true
-libc.workspace = true
 paths.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient.workspace = true
-sha2.workspace = true
 toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_approvals.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
+bongos_version.workspace = true
+bongos_workflow.workspace = true
 futures.workspace = true
 tempfile.workspace = true

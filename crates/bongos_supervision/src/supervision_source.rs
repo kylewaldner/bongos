@@ -35,13 +35,15 @@ use settings::Settings as _;
 
 use crate::SupervisionSettings;
 use crate::declaration_edit::{FileEdit, write_into_copy};
-use crate::hand_off::{self, HandOffInput, OpenDecision};
-use crate::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
-use crate::heal_hub::HealHubGlobal;
-use crate::roll_rollout::Agreement;
+use crate::heal::hand_off::{self, HandOffInput, OpenDecision};
+use crate::heal::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE};
+use crate::roll::roll_coordinator::roll_message;
+use crate::roll::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
 use crate::supervision_rows::SupervisionRows;
-use crate::watcher_folder::{WATCHERS_FOLDER, check_declaration, declaration_name, describe};
+use crate::watch::watcher_folder::{
+    WATCHERS_FOLDER, check_declaration, declaration_name, describe,
+};
 
 /// What the view reads and what its keys send.
 pub trait SupervisionSource {
@@ -226,7 +228,7 @@ pub const SILENT_INTERVALS: i64 = 3;
 /// old. A host that has not passed yet is starting, not silent; with no live work no host need run.
 pub fn host_silent_at(
     live: bool,
-    record: Option<&crate::watcher_host::HostRecord>,
+    record: Option<&crate::watch::watcher_host::HostRecord>,
     now: Timestamp,
     interval_ms: i64,
 ) -> bool {
@@ -258,7 +260,7 @@ impl StoreSupervision {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let output = futures::executor::block_on(
+        let output = bongos_git::run_blocking(
             self.repo
                 .git()
                 .run_raw(&self.repo.location().repository, args),
@@ -269,7 +271,7 @@ impl StoreSupervision {
 
     /// Whether the project's watcher host is silent now ([`host_silent_at`]).
     fn host_silent(&self, now: Timestamp, cx: &App) -> bool {
-        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        let paths = crate::watch::watcher_host::HostPaths::new(&self.repo.location().state);
         let live = std::fs::read_to_string(paths.snapshot())
             .ok()
             .and_then(|text| Snapshot::from_json(&text).ok())
@@ -433,7 +435,7 @@ impl SupervisionSource for StoreSupervision {
 
     fn agree(&self, mut ctx: WorkContext, cx: &mut App) -> Task<Result<String>> {
         let project = self.project();
-        let roll = HealHubGlobal::get(cx).roll(&project);
+        let roll = crate::roll::roll_hub::RollHub::global(cx).roll(&project);
         let writer = self
             .repo
             .state()
@@ -474,7 +476,7 @@ impl SupervisionSource for StoreSupervision {
     }
 
     fn watch_snapshot(&self) -> Option<Snapshot> {
-        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        let paths = crate::watch::watcher_host::HostPaths::new(&self.repo.location().state);
         Snapshot::from_json(&std::fs::read_to_string(paths.snapshot()).ok()?).ok()
     }
 
@@ -512,12 +514,12 @@ pub fn only_source(cx: &App) -> Option<StoreSupervision> {
 
 /// The author the project repository recorded for the landed change `seq` of the roll, from the
 /// change row of the open project `project`; `None` when the change has no change row.
-pub fn recorded_author_of(
+pub(crate) fn recorded_author_of(
     project: &str,
-    roll: &crate::RollCoordinator,
+    roll: &crate::roll::roll_coordinator::RollCoordinator,
     seq: u64,
     cx: &App,
-) -> Result<Option<crate::roll_mark::RecordedAuthor>> {
+) -> Result<Option<crate::core::roll_error::RecordedAuthor>> {
     let changes = roll.changes().map_err(|error| anyhow!(error))?;
     let Some(change) = changes.into_iter().find(|change| change.seq == seq) else {
         return Err(anyhow!("change {seq} is not classified"));
@@ -529,10 +531,12 @@ pub fn recorded_author_of(
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        .ok_or_else(|| crate::core::heal_error::HealError::NotOpenHere {
+            project: project.to_string(),
+        })?;
     Ok(repo
         .change(&change.change_id)?
-        .map(|row| crate::roll_mark::RecordedAuthor {
+        .map(|row| crate::core::roll_error::RecordedAuthor {
             kind: row.author.kind(),
             name: row.author.name,
         }))
@@ -585,10 +589,12 @@ pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        .ok_or_else(|| crate::core::heal_error::HealError::NotOpenHere {
+            project: project.to_string(),
+        })?;
     write_hand_off(
         &StoreSupervision::new(repo),
-        crate::supervision_participant::system_clock()(),
+        crate::watch::supervision_participant::system_clock()(),
         cx,
     )
 }

@@ -5,7 +5,7 @@ use gpui::{Keymap, TestAppContext};
 use settings::{BaseKeymap, MACOS_RESERVED_CHORDS, MetaModifier};
 
 use super::keybinding_profile_tests::{EDITOR, TERMINAL, first, load_profile};
-use super::meta_key_keymap_tests::{mac_emacs, normalize_keys, rows};
+use super::keymap_test_helpers::{mac_emacs, normalize_keys, rows};
 use super::tests::init_keymap_test;
 
 const STAND_INS: [(&str, &str); 2] = [

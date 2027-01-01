@@ -1,9 +1,10 @@
 //! Lane job pools: the lane table keys this feature reads, and the job hook that holds a
 //! lane binding's `pools` for the whole of each job.
 //!
-//! - The keys `kind.pulls`, `kind.binding.pools` and `kind.binding.hooks` are accepted by the lane
-//!   table while `pools.enabled` is on ([`sync_keys`]). Their values are read with
-//!   [`lane_fields`] from `lanes/lanes.toml` at the job's definition commit. Only `pools` acts
+//! - The keys `kind.pulls`, `kind.binding.pools` and `kind.binding.hooks` are accepted by the
+//!   lane table while `pools.enabled` is on (the pools contributor declares them with
+//!   `extends`). Their values are read with [`lane_fields`] from `lanes/lanes.toml` at the
+//!   job's definition commit. Only `pools` acts
 //!   here; `hooks` run through [`crate::hooks`], plugged in with [`JobPools::set_after_grant`],
 //!   [`JobPools::set_job_end`] and [`JobPools::set_tree_created`], and `pulls` is read by
 //!   [`crate::queues::QueuePulls`] in the picks.
@@ -33,7 +34,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use bongos_lanes::{BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks, LaneTableFields};
+use bongos_lanes::{BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 use bongos_lanes_model::{JobRecord, LaneId, RunSubject, WaitReason};
 use bongos_pools_model::{
     Blocked, Holder, HolderLabel, HolderPath, HostRef, Level, Need, NeedMode, OwnerKey, PoolKind,
@@ -45,18 +46,6 @@ use gpui::{App, AppContext as _, ForegroundExecutor, Global, Task};
 use crate::broker::{Lease, PoolBroker, Refused, Request, StatusSource, WaitStatus51};
 use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
-use crate::references::LANE_TABLE_KEYS;
-
-/// Accepts this feature's lane table keys while `enabled`, refuses them again otherwise.
-pub fn sync_keys(enabled: bool, cx: &mut App) {
-    for key in LANE_TABLE_KEYS {
-        if enabled {
-            LaneTableFields::register(key, cx);
-        } else {
-            LaneTableFields::unregister(key, cx);
-        }
-    }
-}
 
 /// The parsed `pools` of lane kind `kind` in the lane table `lanes_toml`; empty when the kind or
 /// its binding names none. An entry that does not parse is an error naming its line (the

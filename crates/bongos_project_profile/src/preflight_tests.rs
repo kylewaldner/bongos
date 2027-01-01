@@ -806,6 +806,152 @@ async fn a_participant_whose_label_does_not_match_runs_no_install_action(cx: &mu
     assert!(installer.ran().is_empty());
 }
 
+/// `profile` is master's `desk` at the verified commit, and this machine has no pointer; `@`
+/// stands for the machine's folder.
+fn commit_without_pointer(m: &Machine, profile: &str) {
+    let profile = profile.replace('@', &m.root.to_string_lossy());
+    m.harness.repos.commit("c1", files(&profile));
+    m.harness.repos.verify("c1");
+}
+
+/// This machine is a hosted runner labeled `label`.
+fn hosted_runner(m: &Machine, label: &str) {
+    m.harness.source.set_runner_label(Some(label.to_string()));
+    m.harness.source.set_hosted(true);
+}
+
+/// The profile check of the verify job on this machine.
+fn runner_verify(m: &Machine, cx: &mut TestAppContext) -> Result<String, String> {
+    let task = cx.update(|cx| m.harness.source.runner_verify(PROJECT, cx));
+    cx.run_until_parked();
+    futures::executor::block_on(task)
+}
+
+#[gpui::test]
+async fn a_hosted_runner_with_no_pointer_installs_and_verifies_the_profile_of_its_label(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"ubuntu-24.04\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    let message = runner_verify(&m, cx).unwrap();
+
+    assert_eq!(installer.ran(), ["first", "second"]);
+    assert!(
+        message.starts_with("profile desk: 2 install steps ran; verify --deep passed ("),
+        "{message}"
+    );
+    assert!(message.ends_with(" requirements)"), "{message}");
+    assert!(!message.contains("(0 requirements)"), "{message}");
+    assert!(!message.contains("installed"), "{message}");
+}
+
+#[gpui::test]
+async fn a_hosted_runner_whose_label_no_profile_lists_fails_its_profile_check(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"mac\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    let error = runner_verify(&m, cx).unwrap_err();
+
+    assert!(
+        error.contains("no profile lists runner label ubuntu-24.04 in [runner] labels"),
+        "{error}"
+    );
+    assert!(installer.ran().is_empty());
+}
+
+#[gpui::test]
+async fn a_hosted_runner_whose_label_several_profiles_list_fails_its_profile_check(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    let profile = desk_with_runner("\"ubuntu-24.04\"").replace('@', &m.root.to_string_lossy());
+    m.harness.repos.commit(
+        "c1",
+        crate::definition_files::DefinitionFiles::new([
+            (
+                "lanes/lanes.toml".to_string(),
+                crate::test_support::LANES.to_string(),
+            ),
+            ("profiles/desk/profile.toml".to_string(), profile.clone()),
+            ("profiles/lab/profile.toml".to_string(), profile),
+        ]),
+    );
+    m.harness.repos.verify("c1");
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    let error = runner_verify(&m, cx).unwrap_err();
+
+    assert!(
+        error.contains(
+            "several profiles list runner label ubuntu-24.04 in [runner] labels: desk, lab"
+        ),
+        "{error}"
+    );
+    assert!(installer.ran().is_empty());
+}
+
+#[gpui::test]
+async fn a_machine_that_is_not_hosted_with_no_pointer_checks_and_installs_nothing(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(preflight(&m, PreflightScope::Dispatcher, cx), Ok(()));
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    let report = m.verify(crate::verify::VerifyScope::Deep, cx);
+    assert!(report.results.is_empty(), "{:#?}", report.results);
+    assert!(installer.ran().is_empty());
+}
+
+#[gpui::test]
+async fn a_failing_install_step_of_a_hosted_runner_fails_its_profile_check_naming_the_step(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"ubuntu-24.04\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, Some("first"));
+    m.harness.source.set_installer(installer.clone());
+
+    let error = runner_verify(&m, cx).unwrap_err();
+
+    assert_eq!(installer.ran(), ["first"]);
+    assert_eq!(
+        error,
+        "the profile's install and preflight: install action first failed: exited with 1"
+    );
+}
+
+#[gpui::test]
+async fn the_dispatcher_preflight_of_a_hosted_runner_with_no_pointer_runs_the_install_steps(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"ubuntu-24.04\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    // The drive is only there once the install steps ran, so the fast set ran after them.
+    assert_eq!(preflight(&m, PreflightScope::Dispatcher, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
 /// A runner's installer whose first action waits until the test opens its gate.
 struct GatedInstaller {
     ran: std::sync::Mutex<Vec<String>>,
@@ -1049,6 +1195,42 @@ mod command_timeout {
             failure,
             "install action hang (scripts/hang.sh) did not finish within 1 s and was stopped"
         );
+    }
+
+    #[test]
+    fn a_failed_step_reports_the_last_lines_of_its_output_not_only_the_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let noisy = script(
+            &dir,
+            "noisy.sh",
+            "echo 'downloading banner'\nfor i in $(seq 1 200); do echo \"progress line $i\"; done\n\
+             echo 'error: the real cause' >&2\nexit 1",
+        );
+        let failure = run(noisy, &dir, Duration::from_secs(120)).unwrap_err();
+        assert!(
+            failure.starts_with("scripts/hang.sh exited with 1: "),
+            "{failure}"
+        );
+        assert!(failure.contains("progress line 200"), "{failure}");
+        assert!(failure.contains("error: the real cause"), "{failure}");
+    }
+
+    #[test]
+    fn a_timed_out_step_reports_the_output_it_wrote_before_it_was_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(
+            &dir,
+            "slow.sh",
+            "echo 'progress before the stall'\nexec sleep 600",
+        );
+        let failure = run(slow, &dir, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            failure.starts_with(
+                "install action hang (scripts/hang.sh) did not finish within 1 s and was stopped"
+            ),
+            "{failure}"
+        );
+        assert!(failure.contains("progress before the stall"), "{failure}");
     }
 
     #[test]

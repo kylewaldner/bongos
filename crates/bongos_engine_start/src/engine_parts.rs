@@ -562,7 +562,11 @@ impl Bodies {
             Part::ProjectCheck => crate::project_check::init(cx),
             Part::Unattended => bongos_unattended::init(cx),
             Part::Supervision => bongos_supervision::init(cx),
-            Part::SupervisionWriter => bongos_supervision::init_writer(self.is_window(), cx),
+            Part::SupervisionWriter => bongos_supervision::init_writer(
+                self.is_window(),
+                Arc::new(bongos_core::time::SystemClock),
+                cx,
+            ),
             Part::EngineHost => bongos_engine_host::init(cx),
             Part::Authority => {
                 // The returned context is dropped on purpose: the settings observer `init`

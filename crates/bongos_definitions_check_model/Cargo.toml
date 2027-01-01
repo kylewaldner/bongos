@@ -13,5 +13,6 @@ path = "src/bongos_definitions_check_model.rs"
 doctest = false
 
 [dependencies]
+bongos_project_repo_model.workspace = true
 serde.workspace = true
 serde_json.workspace = true

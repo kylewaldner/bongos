@@ -1,0 +1,51 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/policy/default.toml",
+      "line": 1,
+      "rule": "policy",
+      "message": "unknown field `schema`, expected `mode` or `rules`",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/policy/notes.txt",
+      "line": null,
+      "rule": "policy",
+      "message": "the `policy` folder holds only `<name>.toml` files",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 2,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

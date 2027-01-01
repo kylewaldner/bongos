@@ -1,0 +1,2 @@
+pools/pools.toml: line 2: unknown key "bogus" in the file
+pools/pools.toml: line 6: pool `jobs`: kind must be slots, rw, mutex or guard, not "weird"

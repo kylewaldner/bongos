@@ -9,6 +9,7 @@ pub mod checks;
 pub mod convert;
 mod declared;
 mod definitions;
+pub mod diagnostic;
 pub mod documents;
 pub mod hosted_approvals;
 pub mod layout;
@@ -19,6 +20,7 @@ mod remote;
 pub mod removal;
 mod split;
 mod summary;
+mod token_grants;
 
 pub use bongos_work_model::{Author, AuthorKind, PersonAtKeyboard};
 pub use change_record::{
@@ -27,18 +29,21 @@ pub use change_record::{
 };
 pub use declared::{
     CODE_REPOSITORY_TABLE, DeclaredRepository, GATE_LAYERS, GATES_TABLE, GateRule, MERGE_METHODS,
-    declaration_problems, declared_repositories, gate_rules,
+    RepositoryToken, TOKEN_GRANTS_TABLE, TokenGrant, declaration_problems, declaration_warnings,
+    declared_repositories, gate_rules, token_grants,
 };
 pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
     work_tree_from,
 };
+pub use diagnostic::{Diagnostic, MachineDependence, Severity, Span};
 pub use remote::repo_ref_of_url;
 pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,
     reserved_keys_in, split,
 };
 pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
+pub use token_grants::{Choice, Held, Refusal, StaleGrant, TokenFacts, choose, held};
 
 #[cfg(test)]
 mod authority_tests;
@@ -52,6 +57,8 @@ mod convert_tests;
 mod declared_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod diagnostic_tests;
 #[cfg(test)]
 mod documents_tests;
 #[cfg(test)]
@@ -70,3 +77,5 @@ mod split_tests;
 mod summary_tests;
 #[cfg(test)]
 mod test_trees;
+#[cfg(test)]
+mod token_grants_tests;

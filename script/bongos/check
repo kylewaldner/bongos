@@ -150,6 +150,14 @@ one_redaction_service() {
 }
 run_check "one redaction service" one_redaction_service
 
+run_check "string errors self-test" python3 "$here/fixtures/string_errors_check_test.py"
+
+# Result<_, String> types and message-text matches are counted per crate against a table that only goes down.
+string_errors() {
+  python3 "$here/string-errors-check" "$BONGOS_ROOT/crates"
+}
+run_check "string errors" string_errors
+
 run_check "shared files self-test" python3 "$here/fixtures/shared_files_check_test.py"
 
 # One owner for each shared file: no palette sync copies, the importer's literal tail, the workspace glob.
@@ -162,6 +170,30 @@ run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
 
 run_check "hosted seam" python3 "$here/hosted-seam-check"
 
+# Copies of the helpers bongos_core owns stay under their recorded ceilings (core-helpers-ceilings).
+run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
+run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
+
+# Supervision seams: trait count, DesktopNotifier and direct bongos_notify::notify uses stay under their ceilings.
+run_check "supervision seams" python3 "$here/supervision-seams-check" "$BONGOS_ROOT"
+run_check "supervision seams self-test" python3 "$here/supervision-seams-check" --self-test
+
+# Functions in crates/bongos_checks/src stay under their recorded maximum length (long-functions.toml).
+run_check "long functions" python3 "$here/long-functions-check" "$BONGOS_ROOT"
+run_check "long functions self-test" python3 "$here/long-functions-check" --self-test
+
+# Engine protocol knowledge stays in bongos_engine_protocol (engine-protocol-ceilings).
+run_check "engine protocol guard" python3 "$here/engine-protocol-check" "$BONGOS_ROOT"
+run_check "engine-protocol-check self-test" python3 "$here/fixtures/engine_protocol_check_test.py"
+
+# Raw git and gh spawns stay under their recorded ceilings (git-layer-ceilings): one git and gh layer.
+run_check "git layer check self-test" python3 "$here/fixtures/git_layer_check_test.py"
+run_check "one git and gh layer" python3 "$here/git-layer-check" "$BONGOS_ROOT"
+
+# HTTP integrations, Markdown structure and server downloads stay in their shared crates.
+run_check "integration core self-test" python3 "$here/fixtures/integration_core_check_test.py"
+run_check "integration core guard" python3 "$here/integration-core-check" "$BONGOS_ROOT"
+
 run_check "retired code self-test" python3 "$here/fixtures/retired_code_test.py"
 
 # Claude is the one agent runtime: no Codex variants or runner, and no empty exported placeholder in a bongos crate.
@@ -169,6 +201,22 @@ no_retired_code() {
   python3 "$here/retired-code-check" "$BONGOS_ROOT/crates"
 }
 run_check "no retired runtime or empty stubs" no_retired_code
+
+run_check "definition rules self-test" python3 "$here/fixtures/definition_rules_check_test.py"
+
+# Definition rules hold no shared state and no text parsing; see "# Definition rules" in CLAUDE.md.
+definition_rules() {
+  python3 "$here/definition-rules-check" "$BONGOS_ROOT"
+}
+run_check "definition rules guard" definition_rules
+
+run_check "forge check self-test" python3 "$here/fixtures/forge_check_test.py"
+
+# The code-hosting provider stays behind bongos_forge; the ceilings are in script/bongos/forge-ceilings.txt.
+forge_check() {
+  python3 "$here/forge-check" "$BONGOS_ROOT"
+}
+run_check "forge ceilings and deny patterns" forge_check
 
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
@@ -187,5 +235,9 @@ run_check "headless graph" headless_excluded
 # No new global or static registry beyond the recorded per-crate baseline; use bongos_registry and an engine context.
 run_check "engine wiring self-test" python3 "$here/fixtures/engine_wiring_check_test.py"
 run_check "engine wiring" python3 "$here/engine-wiring-check" "$BONGOS_ROOT/crates" "$here/engine-wiring-baseline"
+
+run_check "test-support self-test" python3 "$here/fixtures/test_support_check_test.py"
+
+run_check "test-support guard" "$here/test-support-check"
 
 SUMMARY="all checks ok"

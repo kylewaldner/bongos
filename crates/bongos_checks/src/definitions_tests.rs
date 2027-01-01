@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bongos_project_repo::LandingResult;
+use bongos_project_repo::{FolderValidator, LandingResult};
 use gpui::TestAppContext;
 use tempfile::TempDir;
 
-use crate::definitions::{CHECKS_VALID, ChecksValid, validate_folder};
+use crate::definitions::{CHECKS_VALID, ChecksValid, folder_diagnostics};
 use crate::test_support::{
     definition_toml, fixture_project, land, main_commit, new_copy, person, refusals,
     write_definition,
@@ -14,6 +14,14 @@ use crate::test_support::{
 /// A named set with one good check and one with both `run` and `command`, the bad one on line 6.
 const BAD_SET: &str = "[[check]]\nname = \"good\"\ncommand = [\"make\", \"test\"]\n\n\
                        [[check]]\nname = \"both\"\nrun = \"checks/a\"\ncommand = [\"b\"]\n";
+
+/// The problems of one file of the `checks` folder, as the folder's diagnostics print them.
+fn validate_folder(path: &Path, text: &str) -> Vec<bongos_project_repo_model::Problem> {
+    folder_diagnostics(path, text)
+        .iter()
+        .map(bongos_project_repo_model::Diagnostic::to_problem)
+        .collect()
+}
 
 const GOOD_SET: &str = "[[check]]\nname = \"tests\"\ncommand = [\"make\", \"test\"]\n";
 
@@ -39,6 +47,37 @@ fn checks_the_folder_validator_names_the_file_and_line_of_a_bad_set() {
         problems[0].reason,
         "line 5, check both: both run and command are given; give exactly one"
     );
+}
+
+#[test]
+fn the_folder_diagnostics_print_the_text_the_problems_always_had() {
+    use bongos_checks_model::{Finding, Severity};
+
+    let found = crate::definitions::folder_diagnostics(Path::new("checks/sets/rust.toml"), BAD_SET);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].to_problem().path, "checks/sets/rust.toml");
+    assert_eq!(
+        found[0].to_problem().reason,
+        "line 5, check both: both run and command are given; give exactly one"
+    );
+    let finding = |line, check: Option<&str>| Finding {
+        severity: Severity::Error,
+        file: "checks/sets/x.toml".to_string(),
+        line,
+        check: check.map(str::to_string),
+        message: "m".to_string(),
+    };
+    let reason = |line, check| {
+        crate::definitions::diagnostic(&finding(line, check))
+            .to_problem()
+            .reason
+    };
+    assert_eq!(reason(Some(3), None), "line 3: m");
+    assert_eq!(reason(Some(3), Some("c")), "line 3, check c: m");
+    assert_eq!(reason(None, None), "line unknown: m");
+    assert_eq!(reason(None, Some("c")), "line unknown, check c: m");
+    let spanned = crate::definitions::diagnostic(&finding(Some(3), None));
+    assert_eq!(spanned.span.map(|span| span.line), Some(3));
 }
 
 #[test]
@@ -83,7 +122,15 @@ fn checks_a_set_with_only_a_warning_is_accepted() {
 fn registered_repo(root: &TempDir) -> bongos_project_repo::ProjectRepo {
     let repo = fixture_project(root);
     repo.add_landing_check(Arc::new(ChecksValid));
-    repo.add_definition_folder(crate::CHECKS_FOLDER, validate_folder);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            crate::CHECKS_FOLDER,
+            FolderValidator::new(
+                std::any::type_name_of_val(&folder_diagnostics),
+                |path, text, _| folder_diagnostics(path, text),
+            ),
+        );
+    });
     repo
 }
 
@@ -223,7 +270,7 @@ fn init_registers_the_folder_and_the_landing_check(cx: &mut TestAppContext) {
 fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
     use std::collections::BTreeSet;
 
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_problems};
+    use bongos_project_repo::{DefinitionRuleSet, OwnedTreeFiles, outcome_diagnostics};
 
     use crate::definitions::{check_task_sets, contribute};
     use crate::test_support::PROJECT_TOML;
@@ -237,23 +284,70 @@ fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
         ]
         .map(|(path, text)| (path.to_string(), text.into_bytes())),
     );
-    let mut set = DefinitionRuleSet::new();
-    contribute(&mut set, &CheckSettings::empty());
-    let found = set.tree_problems(&files.view());
+    let mut set = DefinitionRuleSet::default();
+    contribute(&mut set, &bongos_project_repo::RuleContext::default());
+    let found = set.tree_diagnostics(&files.view());
 
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, CHECKS_VALID);
     assert!(
-        found[0]
-            .problem
-            .reason
-            .contains("both run and command are given"),
+        found[0].message.contains("both run and command are given"),
         "{found:?}"
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
     let landing = check_task_sets(&files.view(), Some(&BTreeSet::from(["l1".to_string()])));
-    assert_eq!(outcome_problems(CHECKS_VALID, &landing), found);
+    assert_eq!(outcome_diagnostics(CHECKS_VALID, &landing), found);
 
     let broken = OwnedTreeFiles::from_files([("task.toml".to_string(), b"= not toml".to_vec())]);
-    assert!(set.tree_problems(&broken.view()).is_empty());
+    assert!(set.tree_diagnostics(&broken.view()).is_empty());
+}
+
+fn finding(line: Option<usize>, check: Option<&str>) -> bongos_checks_model::Finding {
+    bongos_checks_model::Finding {
+        severity: bongos_checks_model::Severity::Error,
+        file: "tasks/a/task.toml".to_string(),
+        line,
+        check: check.map(str::to_string),
+        message: "bad".to_string(),
+    }
+}
+
+/// What the tree rule prints for one finding: file, line and message.
+fn tree_text(finding: bongos_checks_model::Finding) -> (String, Option<u32>, String) {
+    let found = crate::definitions::checks_valid_diagnostics(&[finding]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, CHECKS_VALID);
+    (
+        found[0].file.clone(),
+        found[0].span.map(|span| span.line),
+        found[0].message.clone(),
+    )
+}
+
+#[test]
+fn the_tree_rule_prints_a_line_only_finding_with_the_file_clean_and_the_line_as_span() {
+    assert_eq!(
+        tree_text(finding(Some(3), None)),
+        ("tasks/a/task.toml".to_string(), Some(3), "bad".to_string())
+    );
+}
+
+#[test]
+fn the_tree_rule_keeps_the_text_of_findings_with_a_check_name_or_no_line() {
+    assert_eq!(
+        tree_text(finding(Some(3), Some("tests"))),
+        (
+            "tasks/a/task.toml, line 3, check tests".to_string(),
+            None,
+            "bad".to_string()
+        )
+    );
+    assert_eq!(
+        tree_text(finding(None, None)),
+        (
+            "tasks/a/task.toml, line unknown".to_string(),
+            None,
+            "bad".to_string()
+        )
+    );
 }

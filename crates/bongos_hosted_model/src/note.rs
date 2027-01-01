@@ -17,6 +17,17 @@ pub const RUN_ATTEMPT_ENV: &str = "BONGOS_HOSTED_RUN_ATTEMPT";
 /// The variable that carries the address where a person sees that run.
 pub const RUN_URL_ENV: &str = "BONGOS_HOSTED_RUN_URL";
 
+/// The start of the name of a claim marker, `claimed-<run id>`, under `hosted/`: written in the
+/// swap of a hosted run's task claim and kept after the claim is given back, so the dispatcher's
+/// next pass knows the run claimed work even when it never saw the claim held. The pass deletes
+/// it once its own record names the run.
+pub const CLAIMED_PREFIX: &str = "claimed-";
+
+/// The name, under `hosted/`, of the claim marker of the hosted run `run_id`.
+pub fn claimed_name(run_id: &str) -> String {
+    format!("{CLAIMED_PREFIX}{run_id}")
+}
+
 /// The hosted run that took a claim: its id, its attempt and where a person sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedRun {
@@ -57,6 +68,9 @@ pub enum EndClass {
     UsageLimit,
     /// A fan-out found no free hosted job under its wait policy, and the run was given back.
     FanWaited,
+    /// The workflow reached a `give_back` end: the task goes back to the queue, and the try does
+    /// not count.
+    GivenBack,
 }
 
 /// The note a given-back task keeps on its claim for the next run.
@@ -81,6 +95,14 @@ pub struct HostedNote {
     /// kept across tree changes until an end of another kind; 0 when none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub limit_ends: u32,
+    /// The usage-limit ends with no reset time in a row on this task, kept across tree changes;
+    /// 0 when none. A usage limit with a reset time and any counted end clear it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub usage_ends: u32,
+    /// The workflow give-backs in a row on this task, kept across tree changes; 0 when none.
+    /// Any other end clears it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub give_backs: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -97,6 +119,22 @@ pub struct RunEnd {
     /// A cancel record existed for the run: the end is a cancel, whatever its class. The first
     /// cancel since the tree last changed does not count; later ones do.
     pub cancel_recorded: bool,
+    /// Whether a usage limit ([`EndClass::UsageLimit`]) that ended the run named its reset time.
+    pub reset: UsageReset,
+}
+
+/// Whether the usage limit that ended a run named when it resets, as [`after`] counts it in
+/// `usage_ends`. Read only for an [`EndClass::UsageLimit`] end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsageReset {
+    /// It named a reset time (or the end was no usage limit): `usage_ends` is cleared.
+    #[default]
+    Named,
+    /// It named none: the end adds one to `usage_ends`.
+    NotNamed,
+    /// Whether it named one is not known (a later job gives back a dead run's claim): the end
+    /// does not count, and `usage_ends` is kept.
+    Unknown,
 }
 
 /// The note after a run that ended as `end` with the task at `tree`, given the note `prev` the
@@ -123,7 +161,7 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         (0, 0, carried_limit_ends.saturating_add(1))
     } else {
         let limit_ends = if progressed { 0 } else { carried_limit_ends };
-        let (attempts, cancels) = if end.usage_limit {
+        let (attempts, cancels) = if end.usage_limit || end.class == EndClass::GivenBack {
             (attempts, cancels)
         } else if end.cancel_recorded {
             let cancels = cancels.saturating_add(1);
@@ -138,6 +176,18 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         };
         (attempts, cancels, limit_ends)
     };
+    let carried_usage_ends = prev.map_or(0, |prev| prev.usage_ends);
+    let usage_ends = match (end.class, end.reset) {
+        (EndClass::UsageLimit, UsageReset::NotNamed) => carried_usage_ends.saturating_add(1),
+        (EndClass::UsageLimit, UsageReset::Unknown)
+        | (EndClass::FanWaited | EndClass::GivenBack, _) => carried_usage_ends,
+        _ => 0,
+    };
+    let give_backs = if end.class == EndClass::GivenBack {
+        prev.map_or(0, |prev| prev.give_backs).saturating_add(1)
+    } else {
+        0
+    };
     HostedNote {
         attempts,
         class: end.class,
@@ -146,13 +196,24 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends,
+        usage_ends,
+        give_backs,
     }
 }
 
-/// Whether the task of `note` has had `max_attempts` tries or more, or `max_limit_ends`
-/// time-limit ends that made progress.
-pub fn reached(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
-    note.attempts >= max_attempts || note.limit_ends >= max_limit_ends
+/// Whether the task of `note` has had `max_attempts` tries or more, `max_limit_ends`
+/// time-limit ends that made progress, or `max_attempts` usage-limit ends in a row with no
+/// reset time, or `max_give_backs` workflow give-backs in a row.
+pub fn reached(
+    note: &HostedNote,
+    max_attempts: u32,
+    max_limit_ends: u32,
+    max_give_backs: u32,
+) -> bool {
+    note.attempts >= max_attempts
+        || note.limit_ends >= max_limit_ends
+        || note.usage_ends >= max_attempts
+        || note.give_backs >= max_give_backs
 }
 
 #[cfg(test)]
@@ -164,6 +225,14 @@ mod tests {
             class,
             usage_limit: false,
             cancel_recorded: false,
+            reset: UsageReset::Named,
+        }
+    }
+
+    fn no_reset_limit() -> RunEnd {
+        RunEnd {
+            reset: UsageReset::NotNamed,
+            ..usage_limit()
         }
     }
 
@@ -212,6 +281,8 @@ mod tests {
                 held_by: Some("fixes#3".to_string()),
                 ending: Some(ending),
                 limit_ends: 2,
+                usage_ends: 1,
+                give_backs: 2,
             };
             let json = serde_json::to_string(&note).unwrap();
             assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), note);
@@ -238,7 +309,7 @@ mod tests {
     }
 
     fn reached_with(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
-        reached(note, max_attempts, max_limit_ends)
+        reached(note, max_attempts, max_limit_ends, 3)
     }
 
     #[test]
@@ -294,14 +365,82 @@ mod tests {
     }
 
     #[test]
+    fn three_usage_limit_ends_with_no_reset_time_reach_the_stop() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        for step in 1..=3 {
+            assert_eq!(reached(&note, 3, 6, 3), step == 3, "after end {step}");
+            assert_eq!((note.attempts, note.usage_ends), (0, step));
+            if step < 3 {
+                note = after(Some(&note), no_reset_limit(), "tree-a");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fan_wait_keeps_attempts_and_usage_ends() {
+        let first = after(None, end(EndClass::RunnerLost), "tree-a");
+        let limited = after(Some(&first), no_reset_limit(), "tree-a");
+        let fan = RunEnd {
+            usage_limit: true,
+            ..end(EndClass::FanWaited)
+        };
+        let waited = after(Some(&limited), fan, "tree-a");
+        assert_eq!((waited.attempts, waited.usage_ends), (1, 1));
+    }
+
+    #[test]
+    fn given_back_ends_are_not_tries_and_reach_max_give_backs() {
+        let first = after(None, end(EndClass::RunnerLost), "tree-a");
+        assert_eq!(first.give_backs, 0);
+        let mut note = first;
+        for step in 1..=3u32 {
+            note = after(Some(&note), end(EndClass::GivenBack), "tree-a");
+            assert_eq!((note.attempts, note.give_backs), (1, step));
+            assert_eq!(reached(&note, 9, 9, 3), step == 3, "after give-back {step}");
+        }
+        let other = after(Some(&note), end(EndClass::RunnerLost), "tree-a");
+        assert_eq!((other.attempts, other.give_backs), (2, 0));
+        assert!(!reached(&other, 9, 9, 3));
+    }
+
+    #[test]
+    fn a_usage_limit_with_a_reset_time_does_not_reach_and_resets_usage_ends() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        note = after(Some(&note), no_reset_limit(), "tree-a");
+        assert_eq!(note.usage_ends, 2);
+        let reset = after(Some(&note), usage_limit(), "tree-a");
+        assert_eq!(reset.usage_ends, 0);
+        assert!(!reached(&reset, 3, 6, 3));
+    }
+
+    #[test]
+    fn a_usage_limit_whose_reset_time_is_not_known_keeps_usage_ends_and_does_not_count() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        note = after(Some(&note), no_reset_limit(), "tree-a");
+        let unknown = RunEnd {
+            reset: UsageReset::Unknown,
+            ..usage_limit()
+        };
+        let kept = after(Some(&note), unknown, "tree-a");
+        assert_eq!((kept.attempts, kept.usage_ends), (0, 2));
+    }
+
+    #[test]
+    fn a_note_without_usage_ends_round_trips() {
+        let note: HostedNote = serde_json::from_str(OLD_JSON).unwrap();
+        assert_eq!(note.usage_ends, 0);
+        assert_eq!(serde_json::to_string(&note).unwrap(), OLD_JSON);
+    }
+
+    #[test]
     fn three_ends_on_one_tree_reach_three_attempts() {
         let first = after(None, end(EndClass::JobTimeLimit), "tree-a");
         let second = after(Some(&first), end(EndClass::RunnerLost), "tree-a");
         let third = after(Some(&second), end(EndClass::JobTimeLimit), "tree-a");
         assert_eq!([first.attempts, second.attempts, third.attempts], [1, 2, 3]);
         assert_eq!(third.class, EndClass::JobTimeLimit);
-        assert!(!reached(&second, 3, 6));
-        assert!(reached(&third, 3, 6));
+        assert!(!reached(&second, 3, 6, 3));
+        assert!(reached(&third, 3, 6, 3));
     }
 
     #[test]

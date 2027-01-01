@@ -11,17 +11,8 @@
 use std::io;
 use std::os::unix::net::UnixStream;
 
-use serde::{Deserialize, Serialize};
-
 /// What a client of the project's socket says it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClientKind {
-    /// A bongos window.
-    Window,
-    /// The command-line client, which has no way to send a person's claim.
-    Cli,
-}
+pub use bongos_engine_protocol::wire::ClientKind;
 
 /// The peer of one accepted connection. Built only by [`peer_identity`].
 #[derive(Clone, Debug, PartialEq, Eq)]

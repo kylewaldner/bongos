@@ -18,8 +18,7 @@ use crate::evidence_store::{DoneRecord, done_record, put_done, scan_records, sto
 use crate::pools_tests::FakeClock;
 use crate::retention::{SWEEP_INTERVAL, sweep_output};
 use crate::settings::TaskChecksSettings;
-use crate::task_source::TaskSource;
-use crate::task_tree::RunWorktrees;
+use crate::test_support::fakes::{FakeTaskSource, NoRuns};
 use crate::test_support::{fixture_project, record, writer};
 
 fn settings(output_dir: Option<PathBuf>) -> TaskChecksSettings {
@@ -256,26 +255,6 @@ fn retention_uses_the_configured_output_dir_and_landing_folder() {
     assert!(configured.join("t1").exists());
 }
 
-struct NoTasks;
-
-impl TaskSource for NoTasks {
-    fn task(&self, _: &str, _: &gpui::App) -> Option<crate::task_source::TaskChecks> {
-        None
-    }
-}
-
-struct NoRuns;
-
-impl RunWorktrees for NoRuns {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-}
-
 #[gpui::test]
 async fn retention_runs_at_start_and_again_every_24_hours_on_the_engine_clock(
     cx: &mut TestAppContext,
@@ -301,7 +280,7 @@ async fn retention_runs_at_start_and_again_every_24_hours_on_the_engine_clock(
         });
         ChecksEngine::install(
             ChecksEngine::new(
-                Rc::new(NoTasks),
+                Rc::new(FakeTaskSource::default()),
                 Rc::new(NoRuns),
                 clock.clone(),
                 Arc::new(move || text(*reading.lock().unwrap())),
@@ -355,7 +334,7 @@ async fn retention_skips_while_task_checks_are_off(cx: &mut TestAppContext) {
         });
         ChecksEngine::install(
             ChecksEngine::new(
-                Rc::new(NoTasks),
+                Rc::new(FakeTaskSource::default()),
                 Rc::new(NoRuns),
                 clock.clone(),
                 Arc::new(|| text(now())),

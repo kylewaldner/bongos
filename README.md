@@ -132,11 +132,23 @@ never shows, and the setup commands and General Settings say that setup is off.
 
 ## Settings editor
 
-The settings editor is a page in the center pane that shows every setting with its description, its
-default and a control to change it. Open it from the bongos menu (Settings, then Settings Editor) or
-run `settings: open editor` from the command palette. The palette also has `settings: save`,
+The settings editor is the one settings screen: a page in the center pane that shows every setting
+with its description, its default and a control to change it. There is no second settings window.
+Open it with `ctrl-,` (`cmd-,` on macOS), from the bongos menu (Settings, then Settings Editor) or by running
+`settings: open editor` from the command palette. The palette also has `settings: save`,
 `settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
-to `false` to turn it off, and the four commands leave the palette.
+to `false` to turn it off. The four commands leave the palette, and opening the editor shows a line
+that says it is off and how to turn it on.
+
+**Links.** `bongos://settings/<path>` opens the editor at one setting, for example
+`bongos://settings/emacs.macos_meta_key`. A path that names no setting shows "No setting named" and
+the path.
+
+**Language Models.** This section lists the language model providers. Sign-in and keys here take
+effect at once and are not staged. An API key, for an OpenAI-compatible provider or any other, is kept
+in the system credentials store, never in your settings file. The edit prediction providers have
+their key rows in the editor too, with the same storage. A provider's Configure sub page closes with `C-g`, and every key field and
+Reset button on it is reachable with Tab.
 
 **Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
 settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file
@@ -164,6 +176,8 @@ an unknown key) is listed as a problem, and its row shows the raw value.
   with it;
 - `x-hidden` only with a non-empty reason, and the setting added to the pinned list in
   `coverage_tests.rs`.
+
+A schema entry is all a setting needs: the settings page builds its row from it, with no page code to write.
 
 ## Importing settings
 
@@ -2158,8 +2172,8 @@ it is off nothing here is used and the four commands refuse.
 - **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
   remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
   (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
-- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 5, `retry_base_delay_ms`
-  200 and `retry_max_delay_ms` 5000 (a refused write is retried this way; a project's
+- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 12, `retry_base_delay_ms`
+  200 and `retry_max_delay_ms` 20000 (a refused write is retried this way; a project's
   `state.retry_max`, `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win);
   `fresh_seconds` 10 (a value fetched within this is shown as remote, an older one as cache);
   `refresh_interval_seconds` 60 (how often the cache is refreshed from the remote);
@@ -2193,10 +2207,16 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     `read_token`, `default_branch` and `merge_method`, and optional `[[gates]]` rules.
   - `definitions/github/github.toml`: `schema = 1`, `workflow_host` (a code repository name; leave it
     out to host in the project repository), `release_source` (where hosted jobs download
-    `bongos-headless`), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
+    `bongos-headless`: a GitHub releases address, `https://<host>/<owner>/<repo>/releases`, also
+    with `/latest` or `/latest/download`, or one tag's `.../releases/download/v<version>`; a job
+    resolves the release once, to its tag `v<X.Y.Z>`, and downloads `SHA256SUMS` and the archive
+    from `<releases>/download/<tag>/`. A release pin in `project.toml` needs such an address, and
+    the definitions check refuses a pin that a plain directory source cannot serve), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
     `total` 16, `kind = { implement = 4 }`, 1 per kind otherwise), `[tokens]` (secret names only:
     `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
-    `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
+    `verify_minutes` 60, the length of the verify job, at least 1 and within
+    `provider_job_limit_minutes`; `dispatch_job_minutes` 15, the length of the dispatcher job
+    (its install and clone steps get at most 5 of them), same bounds; `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
     (`definitions/watchers/*.toml`, the `stall` and `overrun` built-ins) judge hosted runs from the
     progress they publish.
 - **Set up.** `github: requirements` lists what must exist outside bongos (secret names, the
@@ -2276,7 +2296,10 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     Another name is a token with Actions write on the workflow host, to start and cancel runs.
   - `tokens.wake` (only with a separate host, stored in the project repository): permission to send
     a repository dispatch to the host, nothing else.
-  - each `code_repository` `token`: contents and pull requests of that repository, read and write.
+  - each `code_repository` `token`: contents, pull requests and commit statuses of that repository,
+    read and write; changing workflow files needs the workflows permission, which a project may
+    leave out. The verify job probes that the token can write and fails `push <name>` with the
+    missing permission when it cannot.
     `read_token`: contents of it, read only. Give each repository its own token, not the project's.
   - `tokens.agent`: whatever the agent's provider issues. Profile secrets: what their tools need.
 - **Worked example.** The project `acme/atlas-app` is private. Its jobs run in the public repository
@@ -2955,6 +2978,81 @@ An issue closed by a person while its need stands is opened again by the next pa
 - Every engine (the dispatcher's runner and every lane's) must be on this release before you turn
   alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
   none, and two engines on different releases would disagree about the alerts.
+
+### Named tokens
+
+A code repository can declare more than one token in `definitions/project.toml`, in place of the one
+`token`. A repository declares either `token` or a `tokens` table, never both:
+
+```toml
+[code_repository.app]
+url = "https://github.com/owner/app.git"
+
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "push work branches and open pull requests"
+default = true
+
+[code_repository.app.tokens.ship]
+secret = "APP_SHIP_TOKEN"
+purpose = "merge pull requests to the default branch"
+merges = true
+```
+
+The default token (`work` here) goes to every node, as before. Any other token goes only to a
+workflow version that holds a grant for it, and a node uses exactly one token of a repository. A
+workflow or a node asks for a token by name with `token = "ship"`; the ask never adds a token, so a
+node asking for one its workflow does not hold fails before it starts, with `token ship of app is
+not held by workflow <name> (<layer> layer)`. A name the repository does not declare is refused when
+the run starts. A job that changes a repository, its tokens or `[[token_grants]]` is refused by the
+landing checks: only a person can change them.
+
+A repository with its one `token` and no `tokens` table works as before: a node that asks for a
+token by name uses that token, even while the engine cannot read the grants. For a repository with a
+`tokens` table, a node that asks for a token by name while the grants cannot be read (the engine does
+not hold the project's verified definitions) fails before it starts, naming why.
+
+The shipped merge step of "ship PR", "babysit PR" and "ship group" asks for `ship`. A project that
+uses them writes three grants, each at the definition hash that `github requirements` shows as
+`current hash`, so editing a workflow (or copying it into the project layer) takes its grant away
+until a person grants the new version:
+
+```toml
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship PR"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "babysit PR"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship group"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+```
+
+The runner's profile binds each secret to a variable (`[[variable]]` with `secret = "APP_WORK_TOKEN"`
+for `GH_TOKEN`, and one for `ship`, for the lane kinds that merge). `github requirements` ends with a
+token section: each token with its purpose, scope, holders (`stale` when a grant is for another
+definition) and the lane kinds that bind it, then the rules to set at the provider:
+
+- Protect `main`: require a pull request and the named checks, and forbid direct and force pushes by
+  the `work` token.
+- Allow only the `ship` token (or its owner) to merge.
+- Give `work` only the scope to push non-main branches and open pull requests, and `ship` the narrowest
+  scope that still merges, limited to the repository.
+
+`workflows.scoped_tokens` is on by default; set it to `false` to give every node the tokens the profile
+binds, as before.
 
 ## Active runners
 
@@ -4553,7 +4651,7 @@ To run a Kotlin server build other than the one pinned in your bongos release (a
 build, say), put a file named `kotlin-server-manifest.toml` in the config directory, next to
 `settings.json` (`~/.config/bongos/` on Linux). It is optional; bongos reads it at start.
 
-The schema is that of `crates/bongos_kotlin/servers.toml`. There is one table per server,
+The schema is that of `crates/bongos_server_install/servers.toml`. There is one table per server,
 `kotlin-lsp` or `intellij`:
 
 - `version`: the build's version.
@@ -4616,7 +4714,7 @@ JetBrains and stay under JetBrains' terms.
 
 - kotlin-lsp (partly closed source) is downloaded on first need from `download.jetbrains.com`,
   under JetBrains' terms. The pinned build and its SHA-256 are in
-  `crates/bongos_kotlin/servers.toml`, and the download is checked against that digest.
+  `crates/bongos_server_install/servers.toml`, and the download is checked against that digest.
 - The IntelliJ language server is proprietary and is never downloaded unless the setting
   `kotlin.intellij.download` is `true` (default `false`). It is under the JetBrains EULA, which you
   must accept before it runs; until you do, bongos uses kotlin-lsp. With the setting off, you can
@@ -4679,6 +4777,16 @@ with hits that is not listed, and a line with a missing kind or reason all fail 
 or a listed file with no hits is only reported: lower the max, or delete the line. `check-strings --list`
 prints every count found, and `check-strings --self-test` runs the scanner on the fixtures.
 
+### The shared core helpers check
+
+`script/bongos/core-helpers-check` keeps new copies of the `bongos_core` helpers out of the other crates. It
+counts, in `crates/` outside `bongos_core` and Zed's `fs` crate, the atomic file writers, inline
+`fs::rename(` calls, clock traits, fake clocks, age and duration formatters, process probes and stop or cancel
+handles, and compares each count with its ceiling in `script/bongos/core-helpers-ceilings` (a line reads
+`<kind> <max>: <reason>`). A count above its ceiling fails with "use bongos_core (see CLAUDE.md, Shared core
+helpers)". A lower count passes and prints the number to record: lower the ceiling in the same change.
+`script/bongos/fixtures/core_helpers_check_test.py` is its self-test; `script/bongos/check` runs both.
+
 ### Shared files
 
 A few files that every feature once edited by hand each have one source:
@@ -4689,24 +4797,17 @@ A few files that every feature once edited by hand each have one source:
 
 To regenerate, edit the source and run `script/bongos/assemble-settings` or `script/bongos/emacs-macos-keymap`; each writes only when the output changes. With `--check` each writes nothing and exits 1 with a diff when the output is stale, which is what `script/bongos/check` runs. A leftover folder under `crates/` with no `Cargo.toml` stops cargo; delete it.
 
-### Settings row guards
-
-The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
-from coming back as rows:
-
-- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
-  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
-- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
-
-Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
-
 ## Layout
 
 | Path | What |
 |---|---|
+| `crates/bongos_core/` | Helpers the bongos crates share: atomic file writes, ids, paths, cancel token, clocks and time formatters, process identity, lock files and JSON lines. |
+| `crates/bongos_engine_protocol/` | The engine host's protocol: the hello and request wire messages, command output, exit classes, and the typed client that speaks them (the `github` verb types are in `crates/bongos_hosted_model/`). |
 | `script/bongos/` | Build, test and smoke scripts, and the workspace environment. |
 | `assets/sources/` | The sources of generated files: `settings/` (sections of `default.json`) and `keymaps/` (the macOS Emacs keymap's edits). |
 | `docs/` | Generated reference pages, such as the keybindings of each profile. |
+
+Guards: `script/bongos/check` fails on a new copy of a shared helper (`core-helpers-check`) and on a hand-built engine message, a read of a request's verb outside the protocol crate, or a new exit-code literal (`engine-protocol-check`).
 
 ## References
 

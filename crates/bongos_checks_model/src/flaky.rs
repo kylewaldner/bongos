@@ -34,32 +34,39 @@ pub struct Entry {
     pub first_seen: Option<String>,
     pub evidence: Vec<String>,
     pub item: Option<String>,
+    /// The platform the entry is for; the registry file names none, so it is the default.
+    pub platform: Platform,
     /// The line of the entry's table in the file.
     pub line: usize,
 }
 
 impl Registry {
-    /// The entry for exactly this check and key: byte-equal, with no trimming, case folding,
-    /// prefix match or other normalization.
-    pub fn lookup(&self, check: &str, key: &str) -> Option<&Entry> {
-        self.tests
-            .iter()
-            .find(|entry| entry.check == check && entry.key == key)
+    /// The entry for exactly this check and key on this platform: byte-equal, with no trimming,
+    /// case folding, prefix match or other normalization. An entry of another platform is ignored.
+    pub fn lookup(&self, id: &FlakeId, platform: Platform) -> Option<&Entry> {
+        self.tests.iter().find(|entry| {
+            entry.platform == platform && entry.check == id.check && entry.key == id.key
+        })
     }
-}
 
-/// `"flaky-"` and the first 16 hex digits of the SHA-256 of `check`, a 0 byte and `key`.
-pub fn signature(check: &str, key: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(check.as_bytes());
-    hasher.update([0u8]);
-    hasher.update(key.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::from("flaky-");
-    for byte in digest.iter().take(8) {
-        out.push_str(&format!("{byte:02x}"));
+    /// `"flaky-"` and the first 16 hex digits of the SHA-256 of the check, a 0 byte and the key.
+    /// The default platform adds nothing to the hash, so its signature is the one always written.
+    pub fn signature(id: &FlakeId, platform: Platform) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(id.check.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(id.key.as_bytes());
+        if !platform.is_default() {
+            hasher.update([0u8]);
+            hasher.update(platform.label().as_bytes());
+        }
+        let digest = hasher.finalize();
+        let mut out = String::from("flaky-");
+        for byte in digest.iter().take(8) {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
     }
-    out
 }
 
 #[derive(Deserialize)]
@@ -242,6 +249,7 @@ pub fn parse(text: &str) -> (Registry, Vec<Finding>) {
             first_seen,
             evidence,
             item,
+            platform: Platform::default(),
             line,
         });
     }
@@ -388,9 +396,11 @@ pub struct Rerun {
     pub result: RerunResult,
 }
 
-/// The flake history of registered tests: signature to outcomes of past runs, newest last,
-/// true when the test flaked.
-pub type FlakeHistory = BTreeMap<String, Vec<bool>>;
+/// The flake history of registered tests on the default platform: each test's [`FlakeId`] to the
+/// outcomes of its past runs, newest last, true when the test flaked. What is stored and frozen
+/// stays keyed by the test's signature ([`Registry::signature`] of the id on the default
+/// platform); this map is only the in-memory form.
+pub type FlakeHistory = BTreeMap<FlakeId, Vec<bool>>;
 
 /// Where a registered test's fix queue item stands, as the list shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,9 +452,9 @@ impl FlakyRow {
     }
 }
 
-/// The rows of the flaky test list, one per registry entry, ordered by check and then key. The
-/// maps are keyed by test signature: `items` holds the state of the item of each entry, and
-/// `histories` the flake outcomes of each test, newest last, `true` for a flake. An entry absent
+/// The rows of the flaky test list, one per registry entry, ordered by check and then key.
+/// `items` is keyed by test signature and holds the state of the item of each entry; `histories`
+/// holds the flake outcomes of each test, newest last, `true` for a flake. An entry absent
 /// from `items` has no known state; one absent from `histories` has no runs. Pure.
 pub fn rows(
     registry: &Registry,
@@ -455,8 +465,9 @@ pub fn rows(
         .tests
         .iter()
         .map(|entry| {
-            let signature = signature(&entry.check, &entry.key);
-            let history = histories.get(&signature).map_or(&[][..], Vec::as_slice);
+            let id = FlakeId::new(&entry.check, &entry.key);
+            let signature = Registry::signature(&id, Platform::default());
+            let history = histories.get(&id).map_or(&[][..], Vec::as_slice);
             FlakyRow {
                 check: entry.check.clone(),
                 key: entry.key.clone(),
@@ -526,23 +537,35 @@ pub struct PlanInput<'a> {
     pub base: &'a BTreeMap<String, Vec<Rerun>>,
 }
 
-fn registered_signature(registry: &Registry, check: &str, key: &str) -> (bool, String) {
-    match registry.lookup(check, key) {
-        Some(entry) => (true, signature(&entry.check, &entry.key)),
-        None => (false, signature(check, key)),
+/// Whether the test is registered, its id and its signature.
+fn registered_signature(registry: &Registry, check: &str, key: &str) -> (bool, FlakeId, String) {
+    let id = FlakeId::new(check, key);
+    match registry.lookup(&id, Platform::default()) {
+        Some(entry) => {
+            let signature = Registry::signature(&id, entry.platform);
+            (true, id, signature)
+        }
+        None => {
+            let signature = Registry::signature(&id, Platform::default());
+            (false, id, signature)
+        }
     }
 }
 
-fn is_over(history: &FlakeHistory, signature: &str, policy: &FlakyPolicy) -> bool {
+fn is_over(history: &FlakeHistory, id: &FlakeId, policy: &FlakyPolicy) -> bool {
     history
-        .get(signature)
+        .get(id)
         .is_some_and(|past| over_threshold(past, policy))
 }
 
 fn unregistered_count(registry: &Registry, check: &str, failing: &[String]) -> usize {
     failing
         .iter()
-        .filter(|key| registry.lookup(check, key).is_none())
+        .filter(|key| {
+            registry
+                .lookup(&FlakeId::new(check, key), Platform::default())
+                .is_none()
+        })
         .count()
 }
 
@@ -563,9 +586,9 @@ pub fn plan_reruns(input: &PlanInput) -> BTreeMap<String, RerunPlan> {
     let none: Vec<Rerun> = Vec::new();
     let mut plans = BTreeMap::new();
     for key in input.failing {
-        let (registered, sig) = registered_signature(input.registry, input.check, key);
+        let (registered, id, _) = registered_signature(input.registry, input.check, key);
         let mut plan = RerunPlan::default();
-        let skip = registered && (!policy.rerun_registered || is_over(input.history, &sig, policy));
+        let skip = registered && (!policy.rerun_registered || is_over(input.history, &id, policy));
         if !skip {
             let tip = input.tip.get(key).unwrap_or(&none);
             plan.tip = remaining(policy.tip_reruns, tip);
@@ -615,9 +638,9 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
     let none: Vec<Rerun> = Vec::new();
     let mut tests = Vec::new();
     for key in input.failing {
-        let (registered, sig) = registered_signature(input.registry, input.check, key);
+        let (registered, id, sig) = registered_signature(input.registry, input.check, key);
         let tip = input.tip.get(key).unwrap_or(&none);
-        let verdict = if registered && is_over(input.history, &sig, policy) {
+        let verdict = if registered && is_over(input.history, &id, policy) {
             TestVerdict::NotAccepted {
                 why: "flaking too often to hide".to_string(),
             }
@@ -754,4 +777,54 @@ pub fn watch_result(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> Opt
         _ => false,
     };
     fits.then(|| RerunResult::of(record, key))
+}
+
+/// The identity of a flaky test: the check that runs it and the test's key within that check.
+/// This is the pair a registry entry and a signature are made from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FlakeId {
+    /// The check that runs the test.
+    pub check: String,
+    /// The test's key within the check.
+    pub key: String,
+}
+
+/// The platform a flaky test was seen on. Only the one platform exists today; it is the default,
+/// so a record that names no platform reads as this one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Platform {
+    /// Linux on x86-64.
+    #[default]
+    #[serde(rename = "linux-x86_64")]
+    LinuxX86_64,
+    /// A platform no entry is for, so a test can tell one platform's entry from another's.
+    #[cfg(any(test, feature = "test-support"))]
+    #[serde(rename = "test-other")]
+    TestOther,
+}
+
+impl FlakeId {
+    pub fn new(check: impl AsRef<str>, key: impl AsRef<str>) -> Self {
+        FlakeId {
+            check: check.as_ref().to_owned(),
+            key: key.as_ref().to_owned(),
+        }
+    }
+}
+
+impl Platform {
+    /// Whether this is the default platform; for `skip_serializing_if`, so the default is left
+    /// out of what is written.
+    pub fn is_default(&self) -> bool {
+        *self == Platform::default()
+    }
+
+    /// The platform's stable name, the one it is written as.
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::LinuxX86_64 => "linux-x86_64",
+            #[cfg(any(test, feature = "test-support"))]
+            Platform::TestOther => "test-other",
+        }
+    }
 }

@@ -81,6 +81,64 @@ pub fn parse(text: &str) -> Result<Option<ReleasePin>, PinError> {
     }
 }
 
+/// Where the release assets of a `release_source` are fetched from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseAddress {
+    /// A repository's releases page (`.../releases`, `.../releases/latest`,
+    /// `.../releases/latest/download`): a release is addressed by its tag under
+    /// `<releases>/download/<tag>`.
+    Repository { releases: String },
+    /// One release's download directory (`.../releases/download/<tag>`).
+    Tagged { base: String },
+    /// A plain directory that holds the assets.
+    Directory,
+}
+
+/// How `source` addresses its release, and whether `pin` (`X.Y.Z`, tagged `vX.Y.Z`) can be
+/// downloaded from it.
+pub fn release_address(source: &str, pin: Option<&str>) -> Result<ReleaseAddress, String> {
+    let source = source.trim_end_matches('/');
+    let address = address_of(source);
+    let Some(pin) = pin else {
+        return Ok(address);
+    };
+    let refuse = |why: String| {
+        Err(format!(
+            "release pin {pin} cannot be downloaded from release_source {source}: {why}; use a \
+             GitHub releases address (https://<host>/<owner>/<repo>/releases)"
+        ))
+    };
+    match address {
+        ReleaseAddress::Directory => refuse("it is not a releases address".to_string()),
+        ReleaseAddress::Tagged { base }
+            if base.rsplit('/').next() != Some(format!("v{pin}").as_str()) =>
+        {
+            refuse("it addresses another release".to_string())
+        }
+        address => Ok(address),
+    }
+}
+
+fn address_of(source: &str) -> ReleaseAddress {
+    let Some(rest) = source.strip_prefix("https://") else {
+        return ReleaseAddress::Directory;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    // host, owner, repository, `releases`, then what follows it.
+    if parts.len() < 4 || parts[..4].iter().any(|part| part.is_empty()) || parts[3] != "releases" {
+        return ReleaseAddress::Directory;
+    }
+    match &parts[4..] {
+        [] | ["latest"] | ["latest", "download"] => ReleaseAddress::Repository {
+            releases: format!("https://{}", parts[..4].join("/")),
+        },
+        ["download", tag] if !tag.is_empty() => ReleaseAddress::Tagged {
+            base: source.to_string(),
+        },
+        _ => ReleaseAddress::Directory,
+    }
+}
+
 fn is_triple(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     parts.len() == 3

@@ -435,7 +435,7 @@ fn a_second_clear_or_a_clear_of_an_earlier_wait_is_refused_and_reruns_nothing() 
     ));
     assert!(matches!(
         runtime.record_recheck(RUN, &wait, 1, false, "late".to_string()),
-        Err(RuntimeError::NotWaiting(..))
+        Err(RuntimeError::NoWaitHeld(..))
     ));
     ticks(&mut runtime, 3);
     assert_eq!(started(&runtime), ["work#1", "work#1"], "one rerun");

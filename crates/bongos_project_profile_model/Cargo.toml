@@ -13,6 +13,7 @@ path = "src/bongos_project_profile_model.rs"
 doctest = false
 
 [dependencies]
+bongos_definition_reader.workspace = true
 bongos_lanes_model.workspace = true
 bongos_pools_model.workspace = true
 bongos_project_repo_model.workspace = true

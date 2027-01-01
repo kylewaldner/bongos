@@ -46,6 +46,8 @@ pub struct AddExistingRequest {
     pub remote: Option<String>,
     /// The checks registered in the app; the built-in ones when `None`.
     pub checks: Option<CheckRegistry>,
+    /// The definition rules installed in the app, read with `checks`; none are known when `None`.
+    pub rules: Option<Arc<crate::DefinitionRuleSet>>,
     /// Gives up a clone or fetch when it resolves; the push timeout when `None`.
     pub timeout: Option<PushTimeout>,
     /// The patterns withheld from the text of a failed clone or fetch.
@@ -325,7 +327,8 @@ impl ProjectRepo {
         let repo = ProjectRepo::new(location.clone(), git.clone())
             .with_state(StateHandle::Writer(writer.clone()));
         if let Some(checks) = request.checks {
-            *repo.engine.registered.lock() = checks;
+            *repo.engine.registered.lock() =
+                crate::landing_checks::Registered::of(checks, request.rules);
         }
         let problems: Vec<String> = repo
             .schema_problems_at(&main)

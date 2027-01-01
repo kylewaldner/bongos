@@ -43,6 +43,7 @@ pub mod group_state;
 pub mod landing;
 pub mod launch_extras;
 pub mod launch_state;
+pub mod layer_dirs;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;
@@ -81,6 +82,8 @@ pub mod summary;
 pub mod task_link;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_world;
+pub mod token_policy;
+mod token_preflight;
 pub mod tool_policy;
 mod view_hooks;
 pub mod wait_arrival;
@@ -92,10 +95,10 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use admission::{
-    Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
+    Admission, NEEDS_NOT_AVAILABLE, NodeAdmission, NodeWait, check_needs, needs_not_available,
     register_admission,
 };
-pub use bongos_workflow_model::ValidationHook;
+pub use bongos_workflow_model::NamedHook;
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
@@ -281,6 +284,8 @@ mod start_gate_tests;
 mod summary_tests;
 #[cfg(test)]
 mod test_mode_tests;
+#[cfg(test)]
+mod token_policy_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
 #[cfg(test)]

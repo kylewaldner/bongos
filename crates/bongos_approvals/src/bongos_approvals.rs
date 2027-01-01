@@ -73,11 +73,6 @@ pub(crate) fn lock_keys(approvals_dir: &Path) -> std::io::Result<std::fs::File> 
 /// Replaces `path` with `contents`: written to a temporary file in the same directory, synced,
 /// renamed over `path`, then the directory synced. Owner-only on unix.
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
     let dir = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -85,31 +80,13 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<
         )
     })?;
     std::fs::create_dir_all(dir)?;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp = dir.join(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let written = (|| {
-        let mut file = options.open(&temp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    if let Err(error) = written {
-        std::fs::remove_file(&temp).ok();
-        return Err(error);
-    }
-    std::fs::File::open(dir)?.sync_all()
+    bongos_core::fs::write_atomic_with_options(
+        path,
+        contents,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::AlwaysPrivate,
+        },
+    )
 }
 
 /// Whether `content` still sets `approval_integrity.enforce`, a removed setting: signed

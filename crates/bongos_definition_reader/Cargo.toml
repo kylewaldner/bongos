@@ -1,0 +1,17 @@
+[package]
+name = "bongos_definition_reader"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_definition_reader.rs"
+doctest = false
+
+[dependencies]
+toml.workspace = true
+toml_edit.workspace = true

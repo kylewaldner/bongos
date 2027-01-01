@@ -7,17 +7,16 @@
 //!   parked when nothing else of it can go on), `Refused` fails the try like a runner's start
 //!   failure, with [`FailureReason::PoolRefused`](bongos_workflow_model::FailureReason). With no
 //!   admission set every start goes.
-//! - [`NodeNeeds`] is the validator of a node's `needs`. With none set, validation (`workflow:
-//!   validate`, the landing check, the start path) reports every node that has `needs` as not
-//!   available.
+//! - [`check_needs`] judges a node's `needs` with the rule the validation context carries (the
+//!   one a contributor declared for the node key). With none, validation (`workflow: validate`,
+//!   the landing check, the start path) reports every node that has `needs` as not available.
 
 use bongos_workflow_model::definition::Node;
-use bongos_workflow_model::{Definition, Diagnostic, NodeKey, Severity};
+use bongos_workflow_model::{Definition, Diagnostic, NodeKey, NodeKeyRule, Severity};
 use gpui::App;
 
 use crate::WorkflowEngine;
 use crate::extensions::EngineExtensions;
-use crate::extensions::EngineWiring;
 use crate::process::ProcessRecord;
 
 /// Why a key does not start yet: what the run view and the stall watcher show.
@@ -67,53 +66,32 @@ pub trait NodeAdmission: Send {
     fn run_ended(&mut self, run: &str);
 }
 
-pub use bongos_workflow_model::NeedsValidator;
-
-/// The message for a node with `needs` while nothing reads it.
+/// The message for a node with `needs` while no contributor declares the key.
 pub const NEEDS_NOT_AVAILABLE: &str = "`needs` is not available (pools are off: pools.enabled)";
 
-/// The validation of the nodes' `needs`.
-pub struct NodeNeeds;
+/// The error that refuses `node`'s `needs` while no contributor declares the key.
+pub fn needs_not_available(node: &Node) -> Option<Diagnostic> {
+    let needs = node.needs.as_ref()?;
+    Some(Diagnostic {
+        node: Some(node.name.clone()),
+        line: needs.line,
+        severity: Severity::Error,
+        message: NEEDS_NOT_AVAILABLE.to_string(),
+    })
+}
 
-impl NodeNeeds {
-    /// Judges every node's `needs` with `validator` from now on, in `wiring`'s engine.
-    pub fn set(wiring: &EngineWiring, validator: NeedsValidator) {
-        wiring.set_needs_validator(validator);
-    }
-
-    /// The error that refuses `node`'s `needs` while nothing reads it.
-    pub fn not_available(node: &Node) -> Option<Diagnostic> {
-        let needs = node.needs.as_ref()?;
-        Some(Diagnostic {
-            node: Some(node.name.clone()),
-            line: needs.line,
-            severity: Severity::Error,
-            message: NEEDS_NOT_AVAILABLE.to_string(),
+/// The diagnostics of every node of `definition` that has `needs`: the `rule`'s, or "not
+/// available" when no contributor declared one.
+pub fn check_needs(definition: &Definition, rule: Option<&NodeKeyRule>) -> Vec<Diagnostic> {
+    definition
+        .nodes
+        .iter()
+        .filter(|node| node.needs.is_some())
+        .flat_map(|node| match rule {
+            Some(rule) => rule(node),
+            None => needs_not_available(node).into_iter().collect(),
         })
-    }
-
-    /// The diagnostics of every node of `definition` that has `needs`: the validator `wiring`
-    /// has, or "not available" when none is set.
-    pub fn check(wiring: &EngineWiring, definition: &Definition) -> Vec<Diagnostic> {
-        Self::check_with(definition, wiring.needs_validator())
-    }
-
-    /// [`NodeNeeds::check`] with `validator` instead of the one a wiring has: "not available"
-    /// when it is `None`.
-    pub fn check_with(
-        definition: &Definition,
-        validator: Option<NeedsValidator>,
-    ) -> Vec<Diagnostic> {
-        definition
-            .nodes
-            .iter()
-            .filter(|node| node.needs.is_some())
-            .flat_map(|node| match validator {
-                Some(validator) => validator(node),
-                None => Self::not_available(node).into_iter().collect(),
-            })
-            .collect()
-    }
+        .collect()
 }
 
 /// Sets `admission` on the app's engine's runtime, now when the engine exists, else when it is

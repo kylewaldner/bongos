@@ -34,6 +34,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use bongos_lanes::{
@@ -147,43 +148,7 @@ fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
     // fast set), then the deep verify; a required requirement that fails fails it.
     let verify = source.clone();
     bongos_lanes::github_host::set_runner_verify(
-        std::rc::Rc::new(move |project, cx| {
-            let preflight = verify.preflight(project, PreflightScope::Dispatcher, cx);
-            let this = verify.clone();
-            let project = project.to_string();
-            cx.spawn(async move |cx| {
-                preflight.await.map_err(|problems| {
-                    let text: Vec<String> = problems
-                        .iter()
-                        .map(|problem| problem.message.clone())
-                        .collect();
-                    format!("the profile's install and preflight: {}", text.join("; "))
-                })?;
-                let deep =
-                    cx.update(|cx| this.verify(&project, crate::verify::VerifyScope::Deep, cx));
-                let report = deep.await;
-                let failed: Vec<String> = report
-                    .results
-                    .iter()
-                    .filter(|result| !result.advisory)
-                    .filter_map(|result| match &result.status {
-                        crate::verify::Status::Failed { .. } => Some(result.id.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                if failed.is_empty() {
-                    Ok(format!(
-                        "installed; profile verify --deep passed ({} requirements)",
-                        report.results.len()
-                    ))
-                } else {
-                    Err(format!(
-                        "profile verify --deep failed: {}",
-                        failed.join(", ")
-                    ))
-                }
-            })
-        }),
+        std::rc::Rc::new(move |project, cx| verify.runner_verify(project, cx)),
         cx,
     );
 }
@@ -271,6 +236,9 @@ struct Shared {
     engine_only: RwLock<EngineOnlySecrets>,
     /// The label of this participant among the profile's `[runner]` labels; `None` has none.
     runner_label: RwLock<Option<String>>,
+    /// Whether this process runs on a hosted runner: with no pointer there, the profile whose
+    /// `[runner]` labels hold the runner label is the active one.
+    hosted: AtomicBool,
     /// What runs a runner's install actions before its verify.
     installer: RwLock<Arc<dyn RunnerInstaller>>,
     /// The runner installs of this process: the ones that succeeded and the ones running.
@@ -304,6 +272,7 @@ impl ProfileLaneSource {
             scheduler: RwLock::new(Arc::new(RealRunner)),
             engine_only: RwLock::new(EngineOnlySecrets::default()),
             runner_label: RwLock::new(None),
+            hosted: AtomicBool::new(false),
             installer: RwLock::new(Arc::new(RealRunnerInstaller)),
             runner_installs: Mutex::new(RunnerInstalls::default()),
         }));
@@ -397,13 +366,137 @@ impl ProfileLaneSource {
 
     /// The plan of this participant for `profile`.
     pub fn plan_for(&self, profile: &Profile) -> RunnerPlan {
-        let label = self
-            .0
+        let label = self.runner_label();
+        RunnerPlan::for_participant(profile, label.as_deref())
+    }
+
+    fn runner_label(&self) -> Option<String> {
+        self.0
             .runner_label
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        RunnerPlan::for_participant(profile, label.as_deref())
+            .clone()
+    }
+
+    /// Sets whether this process runs on a hosted runner, where a project with no pointer
+    /// takes the profile whose `[runner]` labels hold the runner label.
+    pub fn set_hosted(&self, hosted: bool) {
+        self.0.hosted.store(hosted, Ordering::SeqCst);
+    }
+
+    /// The runner label of this process when it picks its profile by that label: a hosted
+    /// runner with a label, the feature on, and no pointer for `project`.
+    fn hosted_label(&self, project: &str) -> Option<String> {
+        if !self.0.hosted.load(Ordering::SeqCst) || !self.0.profiles.is_enabled() {
+            return None;
+        }
+        let label = self.runner_label()?;
+        (!self.0.profiles.has_pointer(project)).then_some(label)
+    }
+
+    /// The label of a hosted runner with no pointer, the verified commit of `project`, and the
+    /// slug and name of every profile there whose `[runner]` labels hold the label, by slug.
+    /// `None` when the label does not pick the profile or the verified commit is not read.
+    fn runner_candidates(&self, project: &str) -> Option<(String, String, Vec<(String, String)>)> {
+        let label = self.hosted_label(project)?;
+        let commit = self.repos().verified_commit(project)?;
+        let At::Read(at) = self.0.commits.at(project, &commit) else {
+            return None;
+        };
+        let mut found: Vec<(String, String)> = at
+            .profiles
+            .iter()
+            .filter(|(_, profile)| profile.runner.labels.iter().any(|known| known == &label))
+            .map(|(slug, profile)| (slug.clone(), profile.name.clone()))
+            .collect();
+        found.sort();
+        Some((label, commit, found))
+    }
+
+    /// The profile a hosted runner with no pointer takes: the one profile at the verified commit
+    /// whose `[runner]` labels hold its label.
+    fn runner_selected(&self, project: &str) -> Option<ActiveProfile> {
+        let (_, commit, found) = self.runner_candidates(project)?;
+        let [(slug, name)] = <[(String, String); 1]>::try_from(found).ok()?;
+        Some(ActiveProfile { slug, name, commit })
+    }
+
+    /// Why a hosted runner with no pointer has no profile, once the verified commit is read: no
+    /// profile, or several, list its label.
+    pub(crate) fn runner_unselected(&self, project: &str) -> Option<String> {
+        let (label, _, found) = self.runner_candidates(project)?;
+        match found.len() {
+            0 => Some(format!(
+                "no profile lists runner label {label} in [runner] labels"
+            )),
+            1 => None,
+            _ => {
+                let slugs: Vec<&str> = found.iter().map(|(slug, _)| slug.as_str()).collect();
+                Some(format!(
+                    "several profiles list runner label {label} in [runner] labels: {}",
+                    slugs.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// Whether a profile may be active for `project` here: a pointer names one, or this is a
+    /// hosted runner with a label that picks one.
+    pub fn selects(&self, project: &str) -> bool {
+        self.0.profiles.has_pointer(project)
+            || (self.0.hosted.load(Ordering::SeqCst)
+                && self.0.profiles.is_enabled()
+                && self.runner_label().is_some())
+    }
+
+    /// The profile check of the verify job: the dispatcher's preflight (the install actions,
+    /// then the fast set), then the deep verify; a required requirement that fails fails it,
+    /// and so does a hosted runner whose label picks no profile.
+    pub fn runner_verify(&self, project: &str, cx: &mut App) -> Task<Result<String, String>> {
+        let preflight = self.preflight(project, PreflightScope::Dispatcher, cx);
+        let this = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            preflight.await.map_err(|problems| {
+                let text: Vec<String> = problems
+                    .iter()
+                    .map(|problem| problem.message.clone())
+                    .collect();
+                format!("the profile's install and preflight: {}", text.join("; "))
+            })?;
+            let Some(active) = this.master_values(&project).map(|(active, _)| active) else {
+                return Ok("no project profile is active here; nothing was checked".to_string());
+            };
+            let steps = this
+                .runner_plan(&project)
+                .steps
+                .iter()
+                .filter(|step| matches!(step, crate::preflight::RunnerStep::Install(_)))
+                .count();
+            let deep = cx.update(|cx| this.verify(&project, crate::verify::VerifyScope::Deep, cx));
+            let report = deep.await;
+            let failed: Vec<String> = report
+                .results
+                .iter()
+                .filter(|result| !result.advisory)
+                .filter_map(|result| match &result.status {
+                    crate::verify::Status::Failed { .. } => Some(result.id.clone()),
+                    _ => None,
+                })
+                .collect();
+            if failed.is_empty() {
+                Ok(format!(
+                    "profile {}: {steps} install steps ran; verify --deep passed ({} requirements)",
+                    active.slug,
+                    report.results.len()
+                ))
+            } else {
+                Err(format!(
+                    "profile verify --deep failed: {}",
+                    failed.join(", ")
+                ))
+            }
+        })
     }
 
     /// The scripts a runner runs: the profile folder at the verified commit of main, written to a
@@ -694,9 +787,13 @@ impl ProfileLaneSource {
         crate::preflight::register_trigger(self, cx);
     }
 
-    /// The active profile, when the feature is on and the pointer names a profile master has.
+    /// The active profile, when the feature is on and the pointer names a profile master has;
+    /// with no pointer on a hosted runner, the one profile whose `[runner]` labels hold its label.
     fn active(&self, project: &str) -> Option<ActiveProfile> {
-        self.0.profiles.active(project)
+        self.0
+            .profiles
+            .active(project)
+            .or_else(|| self.runner_selected(project))
     }
 
     /// The commit the job of `lane` is pinned to, else master's; `None` when the lanes' state
@@ -973,9 +1070,9 @@ impl ProfileLaneSource {
     }
 
     /// Reads master now and every new verified commit of `project` from now on, once for each
-    /// project. Only a project with a pointer is read.
+    /// project. Only a project that may have a profile here ([`Self::selects`]) is read.
     pub fn watch(&self, project: &str, cx: &mut App) {
-        if !self.0.profiles.has_pointer(project) {
+        if !self.selects(project) {
             return;
         }
         let first = self
@@ -1001,7 +1098,7 @@ impl ProfileLaneSource {
                 let RepoEvent::VerifiedCommitChanged { commit } = event else {
                     continue;
                 };
-                if this.0.profiles.has_pointer(&project) {
+                if this.selects(&project) {
                     this.refresh(&project, &commit, cx).await;
                 }
             }
@@ -1109,6 +1206,26 @@ impl LaneProfileSource for ProfileLaneSource {
         )
     }
 
+    fn project_env(&self, project: &str) -> Vec<EnvEdit> {
+        let Some((active, at)) = self.master_values(project) else {
+            return Vec::new();
+        };
+        let Some(profile) = at.profiles.get(&active.slug) else {
+            return Vec::new();
+        };
+        ProfileAt {
+            profile,
+            slug: &active.slug,
+            kinds: at.kinds.as_ref(),
+        }
+        .project_env(
+            project,
+            &self.0.machine,
+            &|secret| self.0.secrets.env_value(project, secret),
+            &self.engine_only(),
+        )
+    }
+
     fn floor(&self, project: &str, lane: &LaneId, location: &str) -> Option<u64> {
         let (active, at) = self.job_values(project, lane)?;
         let profile = at.profiles.get(&active.slug)?;
@@ -1145,16 +1262,16 @@ impl LaneProfileSource for ProfileLaneSource {
 
 impl ProfileLaneSource {
     /// What a preflight of `scope` waits for before it checks the machine; `None` when the
-    /// preflight passes at once (no pointer, or a lane with no commit to read). Only the
-    /// dispatcher and lane scopes read commits, and only here: a process that is not the
-    /// writer reads none until something verifies.
+    /// preflight passes at once (no pointer and not a hosted runner with a label, or a lane
+    /// with no commit to read). Only the dispatcher and lane scopes read commits, and only here:
+    /// a process that is not the writer reads none until something verifies.
     pub fn before_preflight(
         &self,
         project: &str,
         scope: &PreflightScope,
         cx: &mut App,
     ) -> Option<Before> {
-        if !self.0.profiles.has_pointer(project) {
+        if !self.selects(project) {
             return None;
         }
         match scope {

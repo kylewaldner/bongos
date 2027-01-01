@@ -14,6 +14,7 @@
 //! While `task_checks.enabled` is false the kind answers no verdict, "task checks are off", and
 //! the hook has no opinion.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -24,14 +25,14 @@ use bongos_checks_model::evidence::{
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_checks_model::{CheckDecl, Severity, decl, effective_set, loosening, validate};
 use bongos_project_repo::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, CheckInput, CheckKinds,
-    CheckOutcome, CheckPhase, LandingCheck, ProjectRepo,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, CheckInput, CheckOutcome,
+    CheckPhase, LandingCheck, ProjectRepo,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
+use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use settings::{Settings as _, SettingsStore};
 
 use crate::definitions::named_sets;
@@ -42,12 +43,13 @@ use crate::flaky_run::{Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry};
-use crate::process::{StopHandle, part_output_path};
+use crate::process::part_output_path;
 use crate::run::{CheckRun, Now};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::trees::EnvBase;
 use bongos_confine::protected::ProtectedLocations;
+use bongos_core::cancel::CancelToken;
 
 /// The key of a `[[landing.checks]]` entry's `run` table that holds a check declaration.
 pub const LANDING_KIND: &str = "check";
@@ -78,10 +80,16 @@ static LANDING_JOBS: OnceLock<smol::channel::Sender<LandingJob>> = OnceLock::new
 /// `task_checks.enabled` of this process, kept by [`register`] for the landing's threads.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Adds the `check` kind to `set`, whatever `settings` say.
+/// The `check` kind as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "checks-landing",
+    contribute,
+};
+
+/// Adds the `check` kind to `set`, whatever the context's settings say.
 pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
-    _settings: &bongos_project_repo::CheckSettings,
+    _context: &bongos_project_repo::RuleContext,
 ) {
     set.add_kind(LANDING_KIND, Arc::new(parse_landing_check));
 }
@@ -89,7 +97,7 @@ pub fn contribute(
 /// Registers the `check` kind and the loosening hook, and makes `engine` receive the kind's
 /// jobs. Runs before any project repository opens, like every landing registration.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
-    CheckKinds::register(LANDING_KIND, Arc::new(parse_landing_check), cx);
+    bongos_project_repo::install_contributor(RULES, cx);
     ApprovalHooks::register(Arc::new(ChecksLoosening::new(&ENABLED)), cx);
     ENABLED.store(TaskChecksSettings::get_global(cx).enabled, Ordering::SeqCst);
     cx.observe_global::<SettingsStore>(|cx| {
@@ -320,9 +328,57 @@ impl bongos_work::group_landing::LandingChecksRun for GroupLandingChecks {
     }
 }
 
+/// The landing checks the engine runs now, and the receiver of their jobs.
+#[derive(Default)]
+pub(crate) struct Landings {
+    /// The runs, by job number.
+    runs: BTreeMap<u64, LandingRun>,
+    next: u64,
+    /// Receives the jobs of landing checks while the engine lives.
+    jobs: Option<Task<()>>,
+}
+
+impl Landings {
+    /// Takes the next job number for a run that `stop` cancels, and records the run.
+    fn start(&mut self, stop: CancelToken) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.runs.insert(
+            id,
+            LandingRun {
+                stop,
+                moving: false,
+            },
+        );
+        id
+    }
+
+    /// Forgets run `id`; whether the engine was moving to the host while it ran.
+    fn finish(&mut self, id: u64) -> bool {
+        self.runs.remove(&id).is_some_and(|run| run.moving)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// Stops every run and marks it as stopped by the move to the host.
+    pub(crate) fn mark_moving(&mut self) {
+        for run in self.runs.values_mut() {
+            run.moving = true;
+            run.stop.cancel();
+        }
+    }
+
+    /// Keeps `task`, which receives the jobs, in place of the last one.
+    fn set_jobs(&mut self, task: Task<()>) {
+        self.jobs = Some(task);
+    }
+}
+
 /// A landing check the engine runs now.
 pub(crate) struct LandingRun {
-    pub(crate) stop: StopHandle,
+    pub(crate) stop: CancelToken,
     /// Set by a drain: the check is answered [`MOVING_TO_HOST`] when its process has ended.
     pub(crate) moving: bool,
 }
@@ -342,7 +398,7 @@ struct LandingPlan {
     protected: ProtectedLocations,
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
-    stop: StopHandle,
+    stop: CancelToken,
 }
 
 impl ChecksEngine {
@@ -352,7 +408,7 @@ impl ChecksEngine {
         receiver: smol::channel::Receiver<LandingJob>,
         cx: &mut Context<Self>,
     ) {
-        self.landing_jobs = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             while let Ok(job) = receiver.recv().await {
                 // A job the engine never takes drops its reply, which the check reads as the
                 // engine having stopped.
@@ -363,13 +419,14 @@ impl ChecksEngine {
                     break;
                 }
             }
-        }));
+        });
+        self.landings.set_jobs(task);
     }
 
     /// Starts the check of `job`, or answers it at once when it cannot run here.
     pub(crate) fn start_landing(&mut self, job: LandingJob, cx: &mut Context<Self>) {
         let settings = TaskChecksSettings::get_global(cx).clone();
-        let refusal = if self.drained {
+        let refusal = if self.is_drained() {
             Some(MOVING_TO_HOST.to_string())
         } else if !settings.enabled {
             Some(CHECKS_OFF.to_string())
@@ -390,16 +447,8 @@ impl ChecksEngine {
             job.reply.send(CheckOutcome::no_verdict(reason)).ok();
             return;
         };
-        let id = self.next_landing;
-        self.next_landing += 1;
-        let stop = StopHandle::default();
-        self.landing.insert(
-            id,
-            LandingRun {
-                stop: stop.clone(),
-                moving: false,
-            },
-        );
+        let stop = CancelToken::default();
+        let id = self.landings.start(stop.clone());
         let LandingJob {
             decl,
             master,
@@ -429,9 +478,9 @@ impl ChecksEngine {
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;
             let outcome = this
-                .update(cx, |engine, _| {
-                    let moving = engine.landing.remove(&id).is_some_and(|run| run.moving);
-                    engine.tell_idle();
+                .update(cx, |engine, cx| {
+                    let moving = engine.landings.finish(id);
+                    engine.tell_idle(cx);
                     if moving {
                         CheckOutcome::NoVerdict {
                             reason: MOVING_TO_HOST.to_string(),
@@ -527,7 +576,7 @@ async fn run_landing(
                 included: &included,
                 rerun_by: None,
             };
-            let rerun = |params: Params, started_by: StartedBy, stop: StopHandle| {
+            let rerun = |params: Params, started_by: StartedBy, stop: CancelToken| {
                 // A landing has no base branch, so a base rerun has no tree to run on.
                 let run = (params.tree != Some(TreeKind::Base)).then(|| {
                     let settings = TaskChecksSettings {
@@ -613,7 +662,7 @@ fn landing_run(
     started_by: StartedBy,
     clean: bool,
     settings: TaskChecksSettings,
-    stop: StopHandle,
+    stop: CancelToken,
 ) -> CheckRun {
     CheckRun {
         task_id: LANDING_PREFIX.to_string(),

@@ -5,17 +5,17 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 use bongos_emacs::actions::UniversalArgument;
 use bongos_minibuffer::{ReadKeyView, SessionView};
 use bongos_navigation::actions::{KillBuffer, SwitchBuffer};
+use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
 use gpui::{
     Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding,
-    TestAppContext, VisualTestContext, WindowHandle,
+    TestAppContext, VisualTestContext,
 };
-use project::{Fs, Project};
-use serde_json::json;
+use project::Fs;
 use settings::SettingsStore;
 use workspace::{
-    AppState, CloseActiveItem, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, SplitDirection,
-    Workspace, WorkspaceHandle as _, item::test::TestItem,
+    CloseActiveItem, MinibufferRouting, Pane, SaveIntent, SplitDirection, Workspace,
+    WorkspaceHandle as _, item::test::TestItem,
 };
 use zed_actions::minibuffer;
 
@@ -40,53 +40,41 @@ async fn setup(cx: &mut TestAppContext) -> World {
 
 /// [`setup`], with the live buffer registry installed when `live` is true.
 async fn setup_with(live: bool, cx: &mut TestAppContext) -> World {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        editor::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_emacs::init(cx);
-        bongos_navigation::init(cx);
-        if live {
-            bongos_buffers_core::init(cx);
-        }
-        crate::init(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
-            KeyBinding::new("f2", Scratch, None),
-            KeyBinding::new("ctrl-x k", crate::actions::KillBuffer, None),
-        ]);
-        params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.scratch_buffers.get_or_insert_default().enabled = Some(true);
-                let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![
-                    "scratch_buffer_name".to_string(),
-                    "switch_buffer".to_string(),
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .files(&[("notes.txt", "notes\n"), ("other.txt", "other\n")])
+            .before(move |cx| {
+                command_palette_hooks::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_emacs::init(cx);
+                bongos_navigation::init(cx);
+                if live {
+                    bongos_buffers_core::init(cx);
+                }
+                crate::init(cx);
+                cx.bind_keys([
+                    KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
+                    KeyBinding::new("f2", Scratch, None),
+                    KeyBinding::new("ctrl-x k", crate::actions::KillBuffer, None),
                 ]);
-                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
-            });
-        });
-    });
-    params
-        .fs
-        .as_fake()
-        .insert_tree(
-            "/root",
-            json!({ "notes.txt": "notes\n", "other.txt": "other\n" }),
-        )
-        .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.scratch_buffers.get_or_insert_default().enabled = Some(true);
+                        let minibuffer = content.minibuffer.get_or_insert_default();
+                        minibuffer.enabled_for = Some(vec![
+                            "scratch_buffer_name".to_string(),
+                            "switch_buffer".to_string(),
+                        ]);
+                        minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
+                    });
+                });
+            }),
+    )
+    .await;
+    let workspace = world.workspace;
+    let fs = world.app_state.fs.clone();
+    let mut cx = world.cx;
     workspace.update_in(&mut cx, |workspace, window, cx| {
         window.focus(&workspace.active_pane().read(cx).focus_handle(cx), cx);
     });
@@ -105,7 +93,7 @@ async fn setup_with(live: bool, cx: &mut TestAppContext) -> World {
         workspace,
         cx,
         messages,
-        fs: params.fs.clone(),
+        fs,
     }
 }
 

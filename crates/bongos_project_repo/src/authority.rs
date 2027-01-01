@@ -89,6 +89,23 @@ impl SourceFacts {
     }
 }
 
+/// Where values of `namespace` shown at `at` come from when the caller just read them fresh
+/// from the shared state. Under a remote authority a fresh read is the remote's, whatever the
+/// cache holds; otherwise the system says. No opened system is live.
+pub fn fresh_read_provenance(
+    system: Option<&dyn AuthoritySystem>,
+    namespace: &str,
+    at: UnixSeconds,
+) -> Provenance {
+    match system {
+        None => Provenance::Live,
+        Some(system) => match system.shared() {
+            SharedWrites::Remote(_) => Provenance::Remote { at },
+            SharedWrites::InTransaction => system.provenance(namespace),
+        },
+    }
+}
+
 /// Runs when a project's opened authority system is let go, so what ran for it can stop.
 pub trait AuthorityDropped: Send + Sync + 'static {
     fn authority_dropped(&self, project_id: &str);
@@ -121,6 +138,12 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     /// (`None` inside when none did yet); `None` while it answers, and always for a system with
     /// no remote.
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
+        None
+    }
+
+    /// The last failure of a refresh from the remote and when it happened (unix seconds); `None`
+    /// once a refresh succeeded, before any ran, and always for a system with no remote.
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
         None
     }
 
@@ -287,11 +310,12 @@ pub struct Swapped {
     pub versions: Vec<(RecordKey, Option<String>)>,
 }
 
-/// One entry added to an engine's ledger.
+/// Entries added to an engine's ledger in one write, oldest first. Each entry is its own ledger
+/// commit, so readers see the same rows whether they came in one append or many.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerAppend {
     pub engine: EngineId,
-    pub entry: String,
+    pub entries: Vec<String>,
 }
 
 /// The ledgers of every engine as one read of the remote found them ([`SharedState::read_ledgers`]).
@@ -333,7 +357,9 @@ pub enum StateError {
     SchemaTooNew { found: u32, known: u32 },
     #[error("the remote cannot be reached: {0}")]
     RemoteUnreachable(String),
-    #[error("the remote refused the write: {0}")]
+    #[error(
+        "the remote refused access (a read or a write; with no git credential for it, a fetch is denied too): {0}"
+    )]
     Denied(String),
     /// The remote holds no shared state (no meta record) for the handoff this engine has.
     #[error("the project has no remote state at this handoff")]

@@ -56,22 +56,26 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::FlakyPolicy;
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy, TreeKind};
-use bongos_checks_model::flaky::{self, Entry, RerunResult, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, Platform, Registry, RerunResult, TestVerdict,
+};
 use bongos_project_repo::{StateHandle, StateWriter};
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 
 use crate::engine::{ChecksEngine, Refusal, RunChecksRequest, base_text, tip_trees_of};
 use crate::evidence_store::{scan_records, task_prefix};
 use crate::flaky_file::Filer;
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, ItemRef};
+use crate::flaky_seams::{FlakyQueue, FlakyQueueRegistry, ItemRef};
 use crate::flaky_state::{
     ClosingRow, ClosingSource, SliceOf, WatchRow, delete_closing, delete_watch, get_closing,
     get_watch, put_closing, put_watch, scan_watch, scan_watch_in,
 };
 use crate::flaky_writer::{Applied, RegistryChange};
+use crate::settings::TaskChecksSettings;
 use crate::subject::run_of_subject;
 use crate::task_git::TaskGit;
 use crate::trees::TaskTreesRegistry;
+use bongos_pools_model::ItemState;
 
 /// The note of an item whose test cannot be run any more.
 pub const CANNOT_VERIFY: &str =
@@ -254,13 +258,13 @@ impl Closer {
         // The signatures of the `Done` items with an entry: only their watch rows stay.
         let mut watched = BTreeSet::new();
         for (item, signature) in items {
-            if item.state != FlakyItemState::Done {
+            if item.state != Some(ItemState::Done) {
                 continue;
             }
-            let entry = master
-                .tests
-                .iter()
-                .find(|entry| flaky::signature(&entry.check, &entry.key) == signature);
+            let entry = master.tests.iter().find(|entry| {
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                    == signature
+            });
             if entry.is_some() {
                 watched.insert(signature.clone());
             }
@@ -338,7 +342,7 @@ impl Closer {
             }
             ended.push((item.id.clone(), closed));
         }
-        if cx.update(|cx| flaky_project_close_on(cx)) {
+        if cx.update(|cx| TaskChecksSettings::flaky_project_close(cx)) {
             drop_unwatched(state, &watched);
         }
         ended
@@ -378,10 +382,10 @@ impl Closer {
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
     ) -> Closing {
-        let project_runs = cx.update(|cx| flaky_project_close_on(cx));
+        let project_runs = cx.update(|cx| TaskChecksSettings::flaky_project_close(cx));
         let task = match latest_sighting(state, entry, project_runs) {
-            Some(Sighting::Task(task)) => task,
-            Some(Sighting::ProjectRun { check, slice }) => {
+            Some(LatestSighting::Task(task)) => task,
+            Some(LatestSighting::ProjectRun { check, slice }) => {
                 return self
                     .watch(
                         project, state, signature, queue_name, item, entry, check, slice, queue, cx,
@@ -603,7 +607,7 @@ impl Closer {
             match self.filer.waits_for_request(project, &sent, cx) {
                 Ok(true) => return Closing::Waiting,
                 Ok(false) => {}
-                Err(error) => return Closing::Failed(error),
+                Err(error) => return Closing::Failed(error.to_string()),
             }
             // The request landed or was abandoned: master tells which.
             row.sent = None;
@@ -682,7 +686,7 @@ impl Closer {
         queue: &dyn FlakyQueue,
     ) -> Option<Closing> {
         match queue.item(queue_name, &item.id).await {
-            Ok(now) if now.state == FlakyItemState::Done && now.attempts == row.attempts => None,
+            Ok(now) if now.state == Some(ItemState::Done) && now.attempts == row.attempts => None,
             Ok(_) => {
                 self.drop_closing(state, signature);
                 Some(Closing::Changed)
@@ -721,7 +725,7 @@ fn drop_unwatched(state: &Arc<StateWriter>, watched: &BTreeSet<String>) {
 
 /// Where the latest sighting of a test was seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Sighting {
+pub enum LatestSighting {
     /// A task's record, by task id.
     Task(String),
     /// A project run's record: its check and, for a run of one slice of a fan, the slice.
@@ -735,7 +739,11 @@ pub enum Sighting {
 /// flaky outcome names the test as a flake. A project run's record counts only when
 /// `project_runs` (the setting `flaky_project_close`) is on; otherwise it is skipped, its subject
 /// having no task or base branch to run the repeats on. `None` when there is none.
-pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -> Option<Sighting> {
+pub fn latest_sighting(
+    state: &StateWriter,
+    entry: &Entry,
+    project_runs: bool,
+) -> Option<LatestSighting> {
     let records = match state.read(|read| scan_records(read, "")) {
         Ok(records) => records,
         Err(error) => {
@@ -763,7 +771,7 @@ pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -
         })
         .max_by(|a, b| a.id.cmp(&b.id))?;
     if record.project_run.is_none() {
-        return Some(Sighting::Task(record.task_id));
+        return Some(LatestSighting::Task(record.task_id));
     }
     let slice = match &record.started_by {
         StartedBy::Run { node_key, .. } => {
@@ -775,7 +783,7 @@ pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -
         }
         _ => None,
     };
-    Some(Sighting::ProjectRun {
+    Some(LatestSighting::ProjectRun {
         check: record.check,
         slice,
     })
@@ -935,29 +943,16 @@ impl Repeats for EngineRepeats {
     }
 }
 
-/// Whether `task_checks.flaky_registry` is on.
-fn flaky_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    crate::settings::TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
-}
-
-/// Whether `task_checks.flaky_project_close` is on.
-fn flaky_project_close_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    crate::settings::TaskChecksSettings::try_get(cx)
-        .is_some_and(|settings| settings.flaky_project_close)
-}
-
 impl ChecksEngine {
     /// The engine's closer, made at its first use.
     fn flaky_closer(&mut self, cx: &mut Context<Self>) -> Rc<Closer> {
-        if let Some(closer) = &self.flaky_closer {
-            return closer.clone();
+        if let Some(closer) = self.flaky.closer() {
+            return closer;
         }
         let filer = self.flaky_filer(cx);
         let repeats = Rc::new(EngineRepeats(cx.entity().downgrade()));
         let closer = Rc::new(Closer::new(filer, repeats));
-        self.flaky_closer = Some(closer.clone());
+        self.flaky.set_closer(closer.clone());
         closer
     }
 
@@ -968,7 +963,7 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
         let closer = self.flaky_closer(cx);
@@ -999,7 +994,10 @@ impl ChecksEngine {
         writer: Option<Arc<StateWriter>>,
         cx: &mut Context<Self>,
     ) {
-        if run_of_subject(task_id).is_none() || !flaky_on(cx) || !flaky_project_close_on(cx) {
+        if run_of_subject(task_id).is_none()
+            || !TaskChecksSettings::flaky(cx)
+            || !TaskChecksSettings::flaky_project_close(cx)
+        {
             return;
         }
         let Some(writer) = writer else {
@@ -1024,7 +1022,7 @@ impl ChecksEngine {
 
     /// After the run of `task_id` ended: the closings that found it busy are tried again.
     pub(crate) fn flaky_close_after_run(&mut self, task_id: &str, cx: &mut Context<Self>) {
-        let Some(closer) = self.flaky_closer.clone() else {
+        let Some(closer) = self.flaky.closer() else {
             return;
         };
         for project in closer.run_ended(task_id) {

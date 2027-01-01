@@ -1,0 +1,28 @@
+Definitions
+definitions/queues/queues.toml:5: queues: queue `fixes`: task_field `task` is not an item field
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+1 problems (definitions 1, machine 0, hosted offline 0)

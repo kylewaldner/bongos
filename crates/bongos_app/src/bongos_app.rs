@@ -1,7 +1,7 @@
 //! Bongos application behavior that sits on top of the inherited editor.
 
+use bongos_core::fs::write_if_absent;
 use gpui::actions;
-use std::{fs, io, io::Write as _, path::Path};
 
 actions!(
     bongos,
@@ -35,30 +35,10 @@ pub fn ensure_config_files() {
     }
 }
 
-/// Creates `path` with `content`, and its parent directory, unless `path` already exists.
-///
-/// Returns whether the file was written.
-pub fn write_if_absent(path: &Path, content: &str) -> io::Result<bool> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => {
-            file.write_all(content.as_bytes())?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[gpui::test]
     fn install_cli_action_dispatches_by_name(cx: &mut gpui::TestAppContext) {

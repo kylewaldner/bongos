@@ -12,11 +12,12 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use crate::snapshot_tests::{project, writer};
+use crate::test_support::{FakeAuthority, FakeState};
 use crate::{
     AUTHORITY_NAMESPACE, AuthorityOpen, AuthoritySettings, AuthoritySystem, AuthoritySystems,
-    Decision, EngineEnvironment, Fresh, LandingRoute, LedgerAppend, LedgerRead, LocalAuthority,
-    ProjectRepo, RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome,
-    Swapped, Versioned, local_record_key, swap_with_retry,
+    Decision, EngineEnvironment, Fresh, LandingRoute, LedgerRead, LocalAuthority, ProjectRepo,
+    RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome, Versioned,
+    local_record_key, swap_with_retry,
 };
 
 fn engine() -> EngineId {
@@ -162,72 +163,6 @@ fn authority_kv_round_trips_and_opens_only_the_authority_namespace() {
             Ok(())
         })
         .unwrap();
-}
-
-/// A shared state that loses the first `losses` swaps and gives each read a new version. The
-/// first `read_losses` reads meet a ref another writer holds locked (contention).
-struct FakeState {
-    losses: Mutex<u32>,
-    read_losses: Mutex<u32>,
-    reads: Mutex<u32>,
-    swaps: Mutex<Vec<Vec<RecordWrite>>>,
-}
-
-impl FakeState {
-    fn losing(losses: u32) -> Self {
-        Self {
-            losses: Mutex::new(losses),
-            read_losses: Mutex::new(0),
-            reads: Mutex::new(0),
-            swaps: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-impl SharedState for FakeState {
-    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
-        let mut read_losses = self.read_losses.lock();
-        if *read_losses > 0 {
-            *read_losses -= 1;
-            return Task::ready(Err(StateError::Contention { attempts: 1 }.into()));
-        }
-        drop(read_losses);
-        let mut reads = self.reads.lock();
-        *reads += 1;
-        let version = format!("v{reads}");
-        let records = keys
-            .iter()
-            .map(|key| {
-                (
-                    key.clone(),
-                    Versioned {
-                        version: version.clone(),
-                        body: format!("body {version}"),
-                    },
-                )
-            })
-            .collect();
-        Task::ready(Ok(Fresh { records }))
-    }
-
-    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
-        self.swaps.lock().push(writes.clone());
-        let mut losses = self.losses.lock();
-        if *losses > 0 {
-            *losses -= 1;
-            return Task::ready(Err(StateError::Contention { attempts: 1 }));
-        }
-        Task::ready(Ok(Swapped {
-            versions: writes
-                .into_iter()
-                .map(|write| (write.key, Some("won".to_string())))
-                .collect(),
-        }))
-    }
-
-    fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
-        Task::ready(Ok(()))
-    }
 }
 
 #[test]
@@ -396,58 +331,6 @@ fn state_errors_say_what_happened() {
     );
 }
 
-/// A system that writes the shared state on a remote, `state`; the rest is the local system's.
-struct RemoteShared {
-    local: LocalAuthority,
-    state: Arc<FakeState>,
-}
-
-impl AuthoritySystem for RemoteShared {
-    fn engine_id(&self) -> &EngineId {
-        self.local.engine_id()
-    }
-
-    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
-        self.local.record()
-    }
-
-    fn sentence(&self) -> String {
-        "kept on a remote".to_string()
-    }
-
-    fn shared(&self) -> SharedWrites {
-        SharedWrites::Remote(self.state.clone())
-    }
-
-    fn landing(&self) -> LandingRoute {
-        self.local.landing()
-    }
-
-    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, namespace: &str) -> Provenance {
-        self.local.provenance(namespace)
-    }
-
-    fn approvals_here(&self) -> bool {
-        false
-    }
-
-    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<crate::Missing>> {
-        self.local.readiness(env)
-    }
-
-    fn refresh(&self) -> Task<Result<crate::RefreshReport>> {
-        self.local.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
-        self.local.handoff()
-    }
-}
-
 #[gpui::test]
 async fn read_fresh_under_a_remote_authority_reads_the_remote_not_the_store(
     _cx: &mut TestAppContext,
@@ -464,10 +347,12 @@ async fn read_fresh_under_a_remote_authority_reads_the_remote_not_the_store(
         })
         .unwrap();
     let state = Arc::new(FakeState::losing(0));
-    repo.use_authority(Arc::new(RemoteShared {
-        local: LocalAuthority::new(engine(), Default::default()),
-        state: state.clone(),
-    }));
+    repo.use_authority(Arc::new(
+        FakeAuthority::new(LocalAuthority::new(engine(), Default::default()))
+            .sentence("kept on a remote")
+            .shared(state.clone())
+            .approvals_here(false),
+    ));
 
     let fresh = repo.read_fresh(&[task_key()]).await.unwrap();
 
@@ -534,75 +419,23 @@ async fn read_fresh_refuses_a_remote_authority_that_is_not_open(_cx: &mut TestAp
     );
 }
 
-/// A remote system that says where its values come from and whether its connection is down.
-struct Noted {
-    inner: RemoteShared,
-    provenance: Provenance,
-    down: Option<Option<u64>>,
-}
+/// A project under a remote system that says where its values come from and whether its
+/// connection is down.
+struct Noted;
 
 impl Noted {
     fn open(root: &TempDir, provenance: Provenance, down: Option<Option<u64>>) -> ProjectRepo {
         let repo = project(root);
-        repo.use_authority(Arc::new(Noted {
-            inner: RemoteShared {
-                local: LocalAuthority::new(engine(), Default::default()),
-                state: Arc::new(FakeState::losing(0)),
-            },
-            provenance,
-            down,
-        }));
+        let mut system = FakeAuthority::new(LocalAuthority::new(engine(), Default::default()))
+            .sentence("kept on a remote")
+            .shared(Arc::new(FakeState::losing(0)))
+            .approvals_here(false)
+            .provenance(provenance);
+        if let Some(last_fetch) = down {
+            system = system.down(last_fetch);
+        }
+        repo.use_authority(Arc::new(system));
         repo
-    }
-}
-
-impl AuthoritySystem for Noted {
-    fn engine_id(&self) -> &EngineId {
-        self.inner.engine_id()
-    }
-
-    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
-        self.inner.record()
-    }
-
-    fn sentence(&self) -> String {
-        self.inner.sentence()
-    }
-
-    fn shared(&self) -> SharedWrites {
-        self.inner.shared()
-    }
-
-    fn landing(&self) -> LandingRoute {
-        self.inner.landing()
-    }
-
-    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, _namespace: &str) -> Provenance {
-        self.provenance
-    }
-
-    fn remote_unreachable(&self) -> Option<Option<u64>> {
-        self.down
-    }
-
-    fn approvals_here(&self) -> bool {
-        false
-    }
-
-    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<crate::Missing>> {
-        self.inner.readiness(env)
-    }
-
-    fn refresh(&self) -> Task<Result<crate::RefreshReport>> {
-        self.inner.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
-        self.inner.handoff()
     }
 }
 
@@ -752,4 +585,12 @@ async fn a_shared_state_lists_no_hosted_records_and_cedes_nothing_by_default(
         .unwrap_err();
     assert!(matches!(error, StateError::Denied(_)), "{error:?}");
     assert!(state.swaps.lock().is_empty());
+}
+
+#[test]
+fn denied_message_does_not_claim_a_write() {
+    assert_eq!(
+        StateError::Denied("x".into()).to_string(),
+        "the remote refused access (a read or a write; with no git credential for it, a fetch is denied too): x"
+    );
 }

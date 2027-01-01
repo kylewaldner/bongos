@@ -1,0 +1,10 @@
+schema = 1
+trigger_kind = "implement"
+[caps]
+kind = { implement = 4 }
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+bogus = 1

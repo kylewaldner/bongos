@@ -20,7 +20,8 @@ use crate::declared_checks::{CheckPlan, plan};
 use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
-use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck};
+use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck, LandingRules};
+use crate::outcome::{CheckFailure, LandingRefusal, LandingWait};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -170,10 +171,14 @@ impl CheckResult {
 
 /// What the results say: refused with every failure, or waiting for the first no verdict.
 pub(crate) fn verdict(results: &[CheckResult]) -> Option<LandingResult> {
-    let failures: Vec<String> = results
+    let failures: Vec<LandingRefusal> = results
         .iter()
         .filter_map(|result| match &result.outcome {
-            CheckOutcome::Fail { message, .. } => Some(format!("{}: {message}", result.check)),
+            CheckOutcome::Fail { message, .. } => Some(LandingRefusal::Check {
+                check: result.check.to_string(),
+                message: message.to_string(),
+                failure: CheckFailure::classify(&result.check.to_string(), &message.to_string()),
+            }),
             _ => None,
         })
         .collect();
@@ -182,7 +187,10 @@ pub(crate) fn verdict(results: &[CheckResult]) -> Option<LandingResult> {
     }
     results.iter().find_map(|result| match &result.outcome {
         CheckOutcome::NoVerdict { reason, .. } => Some(LandingResult::NoVerdict {
-            reason: format!("{}: {reason}", result.check),
+            reason: LandingWait::Check {
+                check: result.check.to_string(),
+                reason: reason.to_string(),
+            },
         }),
         _ => None,
     })
@@ -193,6 +201,8 @@ pub(crate) struct CheckRun {
     pub(crate) change_id: String,
     pub(crate) facts: ChangeFacts,
     pub(crate) registry: CheckRegistry,
+    /// The definition rules every check of the run reads, read with `registry`.
+    pub(crate) rules: std::sync::Arc<crate::DefinitionRuleSet>,
     pub(crate) plan: CheckPlan,
     pub(crate) live: LiveFacts,
     pub(crate) project: ProjectFile,
@@ -228,7 +238,7 @@ impl CheckRun {
             master_root: master_root.path(),
             summary: &self.facts.summary,
             meta: &self.meta,
-            hooks: &self.registry.hooks,
+            rules: &self.rules,
             live: &self.live,
             timer: self.timer.clone(),
             changed: &self.facts.changed,
@@ -236,6 +246,14 @@ impl CheckRun {
             record: self.record.as_ref(),
             git: &self.git,
             repository: &self.repository,
+        }
+    }
+
+    /// The checks and rules the run was prepared with, for the next run of the same landing.
+    pub(crate) fn landing_rules(&self) -> LandingRules {
+        LandingRules {
+            registry: self.registry.clone(),
+            rules: self.rules.clone(),
         }
     }
 
@@ -248,7 +266,7 @@ impl CheckRun {
     fn builtin_input<'a>(&'a self, options: &'a crate::LandOptions) -> BuiltinInput<'a> {
         BuiltinInput {
             facts: &self.facts,
-            registry: &self.registry,
+            rules: &self.rules,
             live: &self.live,
             change_id: &self.change_id,
             meta: &self.meta,
@@ -261,23 +279,27 @@ impl CheckRun {
 }
 
 impl ProjectRepo {
-    /// Reads what the checks of `change_id` at `treeish` against master at `master` need.
+    /// Reads what the checks of `change_id` at `treeish` against master at `master` need, with
+    /// the checks and rules `checks` the landing read when it started.
     pub(crate) async fn prepare_checks(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
         meta: &ChangeMeta,
         author: &Author,
     ) -> Result<CheckRun> {
-        self.prepare_checks_with_live(change_id, master, treeish, meta, author, None)
+        self.prepare_checks_with_live(checks, change_id, master, treeish, meta, author, None)
             .await
     }
 
     /// [`Self::prepare_checks`] whose live facts also read `extra` (the started tasks of a
     /// remote authority, as just fetched) and what the registered prefetches read now.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_checks_with_live(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
@@ -285,12 +307,8 @@ impl ProjectRepo {
         author: &Author,
         extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
-        let registry = self.check_registry();
-        let folders: Vec<String> = registry
-            .folders
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
+        let LandingRules { registry, rules } = checks.clone();
+        let folders: Vec<String> = rules.folder_names().map(str::to_string).collect();
         let facts = ChangeFacts::read(
             &self.git,
             &self.location.repository,
@@ -306,7 +324,7 @@ impl ProjectRepo {
             .as_ref()
             .ok()
             .and_then(|tree| tree.project.clone());
-        let mut plan = plan(master_project.as_ref(), &registry);
+        let mut plan = plan(master_project.as_ref(), &registry, &rules);
         // A change with a document write runs the document checks, which no project's
         // declarations can disable; any other change never sees them.
         let document = self.read_state(|read| read_write(read, change_id))?;
@@ -349,6 +367,7 @@ impl ProjectRepo {
             change_id: change_id.to_string(),
             facts,
             registry,
+            rules,
             plan,
             live,
             project,

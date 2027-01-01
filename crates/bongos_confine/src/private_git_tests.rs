@@ -5,10 +5,12 @@ use std::{
     process::Output,
 };
 
+use bongos_test_support::git::Isolation;
+
 use crate::{
     private_git::{
         BUSY, DETACHED, ImportReport, MARKER, Marker, PrivateGit, RecoverOutcome, UNBORN,
-        next_temporary_counter, prepare_with, recover,
+        prepare_with, recover,
     },
     safe_git::SafeGit,
 };
@@ -27,6 +29,7 @@ struct Fixture {
     tree: PathBuf,
     linked: PathBuf,
     scratch: PathBuf,
+    isolation: Isolation,
 }
 
 impl Fixture {
@@ -51,6 +54,7 @@ impl Fixture {
             tree: base.join("tree"),
             linked: PathBuf::new(),
             scratch,
+            isolation: Isolation::new(),
         };
         let mut init = vec!["init"];
         init.extend_from_slice(init_args);
@@ -88,22 +92,8 @@ impl Fixture {
 
     /// Real git with `args` in `directory`, isolated from the user's and system's configuration.
     fn git_unchecked<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> Output {
-        let mut command = util::command::new_command("git");
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR",
-        ] {
-            command.env_remove(name);
-        }
+        let mut command = self.isolation.command_in(directory);
         command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("HOME", &self.home)
             .args([
                 "-c",
@@ -120,7 +110,9 @@ impl Fixture {
                 "gc.auto=0",
             ])
             .args(args);
-        smol::block_on(command.output()).unwrap()
+        // Blocking is fine: the fixture's git runs between the steps of a test.
+        #[allow(clippy::disallowed_methods)]
+        command.output().unwrap()
     }
 
     /// [`Fixture::git_unchecked`], asserting git succeeded.
@@ -582,7 +574,7 @@ fn private_git_live_owner_refuses_dead_owner_recovered() {
     let original = fixture.dot_git();
     let mut live = fixture.dead_marker();
     live.pid = std::process::id();
-    live.start_time = util::job_roots::process_start_time(live.pid).unwrap_or_default();
+    live.start_time = bongos_core::process::start_time(live.pid).unwrap_or_default();
     fixture.plant_marker(&live);
 
     let error = fixture.prepare_using(None).unwrap_err();
@@ -598,6 +590,56 @@ fn private_git_live_owner_refuses_dead_owner_recovered() {
     assert_eq!(marker.original_dot_git, original);
     private.abandon().unwrap();
     fixture.assert_switched_back(&original);
+}
+
+#[test]
+fn private_git_marker_text_written_by_older_code_parses() {
+    // Written by the code before the shared process identity: the start time is a plain number,
+    // 0 where the platform gave none.
+    let text = "bongos-confined 1\npid 4242\nstart-time 0\ntree 2f74\nprivate-dir 2f70\n\
+                dot-git 78\nend\n";
+    let marker = Marker::decode(text.as_bytes()).unwrap();
+    assert_eq!(marker.pid, 4242);
+    assert_eq!(marker.start_time, 0);
+    assert_eq!(marker.tree, Path::new("/t"));
+    assert_eq!(marker.private_dir, Path::new("/p"));
+    assert_eq!(marker.original_dot_git, b"x");
+    assert_eq!(marker.encode(), text.as_bytes());
+
+    let linux = text.replace("start-time 0", "start-time 123456");
+    assert_eq!(Marker::decode(linux.as_bytes()).unwrap().start_time, 123456);
+}
+
+#[test]
+fn private_git_marker_with_a_wrong_start_for_a_live_pid_is_stale() {
+    let Some(start) = bongos_core::process::start_time(std::process::id()) else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let original = fixture.dot_git();
+    let mut stale = fixture.dead_marker();
+    stale.pid = std::process::id();
+    stale.start_time = start + 1;
+    fixture.plant_marker(&stale);
+
+    let private = fixture.prepare();
+    let marker = Marker::read(&fixture.linked).unwrap().unwrap();
+    assert_eq!(marker.start_time, start);
+    private.abandon().unwrap();
+    fixture.assert_switched_back(&original);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn private_git_marker_with_start_zero_and_a_live_pid_refuses() {
+    let fixture = Fixture::new();
+    let mut live = fixture.dead_marker();
+    live.pid = std::process::id();
+    live.start_time = 0;
+    fixture.plant_marker(&live);
+
+    let error = fixture.prepare_using(None).unwrap_err();
+    assert!(format!("{error:#}").contains(BUSY), "{error:#}");
 }
 
 #[cfg(unix)]
@@ -839,29 +881,6 @@ fn private_git_symlinked_marker_is_refused() {
     assert!(fixture.private_dir().is_dir());
     assert_eq!(fixture.dot_git(), original);
     assert!(elsewhere.is_file());
-}
-
-#[cfg(unix)]
-#[test]
-fn private_git_predictable_temporary_name_is_not_followed() {
-    let fixture = Fixture::new();
-    let original = fixture.dot_git();
-    let sentinel = fixture.base.join("sentinel");
-    fs::write(&sentinel, "keep").unwrap();
-    // Plant a symlink at every temporary name this process could pick next to `.git`.
-    let start = next_temporary_counter();
-    for n in start..start + 64 {
-        symlink(
-            &sentinel,
-            &fixture
-                .tree
-                .join(format!("..git.bongos-{}-{n}", std::process::id())),
-        );
-    }
-    let private = fixture.prepare();
-    private.abandon().unwrap();
-    assert_eq!(fixture.dot_git(), original);
-    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
 }
 
 #[cfg(unix)]

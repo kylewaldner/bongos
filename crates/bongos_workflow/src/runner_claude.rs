@@ -13,8 +13,8 @@
 //! - `time cap hit`: the engine's own timer on `max_minutes` stopped the process;
 //! - `mcp server unavailable: <server>`: a server the node allows reported `failed` at init;
 //! - `agent not installed or logged out`: the program is gone or the CLI says nobody is logged in;
-//! - `permission denied: <tool>`: the first entry of `permission_denials`, even when the agent
-//!   carried on and produced a result;
+//! - `permission denied: <tool>[: <command or path>]`: the first entry of `permission_denials`
+//!   (redacted and cut, plus how many more) when the try ended without a valid result;
 //! - `turn cap hit`, `cost cap hit`: the CLI stopped at `--max-turns` or `--max-budget-usd` (or,
 //!   when the CLI has no budget flag, the cost passed the cap by the end);
 //! - `agent exited nonzero`;
@@ -44,6 +44,7 @@ use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
 use bongos_unattended_model::enforcement::{self, PolicyStart, SETTINGS_FLAG};
 use bongos_unattended_model::policy::Mode as PolicyMode;
+use bongos_unattended_model::secrets::SecretPatterns;
 use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
 use bongos_workflow_model::result::extract;
@@ -213,6 +214,9 @@ impl NodeCaps {
 /// prompt and system text, and where it runs and records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeNode {
+    /// The git credential for the repository token bound to the node, if any: the hosted clone's
+    /// stored helper names the bound variable, which the cleared environment must carry.
+    pub git_credential: Option<crate::repo_access::GitCredential>,
     pub caps: NodeCaps,
     pub output: Vec<OutputField>,
     /// The node's compiled schema; every result is checked against it.
@@ -507,7 +511,7 @@ pub fn launch_env(
     key: &NodeKey,
     node: &ClaudeNode,
 ) -> BTreeMap<String, String> {
-    node_env(
+    let mut env = node_env(
         base,
         run,
         key,
@@ -519,7 +523,11 @@ pub fn launch_env(
             edits: &node.env,
             trees: &[],
         },
-    )
+    );
+    if let Some(credential) = &node.git_credential {
+        crate::repo_access::add_credential_config(&mut env, credential);
+    }
+    env
 }
 
 /// The environment of a confined try: `env` plus `CLAUDE_CONFIG_DIR` set to `<HOME>/.claude`, so
@@ -579,14 +587,7 @@ pub(crate) fn node_env(
     // With sccache in use, hash paths relative to this node's tree, so trees at different
     // paths share cache entries. A value already set wins. Needs a recent sccache (0.12+,
     // unverified on runners).
-    let uses_sccache = env
-        .get("RUSTC_WRAPPER")
-        .is_some_and(|wrapper| wrapper.contains("sccache"))
-        || env.keys().any(|name| name.starts_with("SCCACHE_"));
-    if uses_sccache {
-        env.entry("SCCACHE_BASEDIRS".to_string())
-            .or_insert_with(|| path(node.worktree));
-    }
+    bongos_workflow_model::sccache::set_base_dirs(&mut env, node.worktree);
     env
 }
 
@@ -636,6 +637,61 @@ pub struct Outcome {
     pub limit: Option<LimitStop>,
     /// The session the try resumed could not be found or loaded, with what the CLI said.
     pub session_lost: Option<String>,
+    /// The tools the agent was refused in a try that still ended with a valid result: recorded,
+    /// not failed. Empty for any other try.
+    pub recovered_denials: Vec<String>,
+}
+
+/// How a recovered denial is recorded among a finish's refusals, before the tool's name.
+pub const RECOVERED_DENIAL: &str = "permission denied, recovered: ";
+
+/// The most characters of a refused call's input (its command or path) a record keeps.
+pub(crate) const MAX_DENIAL_CHARS: usize = bongos_unattended_model::secrets::MAX_LOGGED_CHARS;
+
+/// What follows a refused call's input that was cut to [`MAX_DENIAL_CHARS`].
+pub(crate) const DENIAL_CUT: &str = "… [cut]";
+
+/// One entry of the result's `permission_denials` as it is recorded: the tool, then what the CLI
+/// reported it was called with (a Bash `command`, a file tool's `file_path` or `path`), redacted
+/// with the try's secret patterns as the policy hook's log lines are, and cut to
+/// [`MAX_DENIAL_CHARS`]. The tool alone when the CLI reported no such input.
+fn denial_text(denial: &Value, secrets: &SecretPatterns) -> String {
+    let tool = denial
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown tool");
+    let input = denial.get("tool_input");
+    let called = ["command", "file_path", "path"]
+        .iter()
+        .find_map(|field| {
+            input
+                .and_then(|input| input.get(*field))
+                .and_then(Value::as_str)
+        })
+        .filter(|called| !called.trim().is_empty());
+    let Some(called) = called else {
+        return tool.to_string();
+    };
+    let redacted = bongos_unattended_model::secrets::redact(called, secrets);
+    let shown = if redacted.chars().count() > MAX_DENIAL_CHARS {
+        let cut: String = redacted.chars().take(MAX_DENIAL_CHARS).collect();
+        format!("{cut}{DENIAL_CUT}")
+    } else {
+        redacted
+    };
+    format!("{tool}: {shown}")
+}
+
+/// A finish's refusals: the sandbox's, then each recovered denial under [`RECOVERED_DENIAL`].
+pub(crate) fn finish_refusals(sandbox: Vec<String>, recovered: &[String]) -> Vec<String> {
+    sandbox
+        .into_iter()
+        .chain(
+            recovered
+                .iter()
+                .map(|denial| format!("{RECOVERED_DENIAL}{denial}")),
+        )
+        .collect()
 }
 
 /// The runner name a Claude usage limit is recorded under.
@@ -716,6 +772,7 @@ pub fn classify(
         tokens,
         limit: None,
         session_lost: None,
+        recovered_denials: Vec::new(),
     };
     let fail = |reason: FailureReason, detail: String| {
         done(Err(Failure::new(reason, Some(key.clone()), detail)))
@@ -791,20 +848,36 @@ pub fn classify(
             fix_logged_out(Agent::Claude, command),
         );
     }
-    if let Some(tool) = result
+    // A denial fails a try that ends without a valid result, ahead of the reason it would
+    // otherwise fail with; a valid result the agent reached anyway is kept, with the denials.
+    let secrets = node
+        .policy
+        .as_ref()
+        .map(|policy| SecretPatterns::compile(&policy.file.secret_patterns))
+        .unwrap_or_default();
+    let denied: Vec<String> = result
         .get("permission_denials")
         .and_then(Value::as_array)
-        .and_then(|denials| denials.first())
-        .map(|denial| {
-            denial
-                .get("tool_name")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown tool")
-                .to_string()
-        })
-    {
-        return fail(FailureReason::PermissionDenied, tool);
-    }
+        .into_iter()
+        .flatten()
+        .map(|denial| denial_text(denial, &secrets))
+        .collect();
+    let fail = |reason: FailureReason, detail: String| match denied.as_slice() {
+        [] => fail(reason, detail),
+        [only] => fail(FailureReason::PermissionDenied, only.clone()),
+        [first, rest @ ..] => fail(
+            FailureReason::PermissionDenied,
+            format!(
+                "{first} (and {} more refused call{})",
+                rest.len(),
+                if rest.len() == 1 { "" } else { "s" }
+            ),
+        ),
+    };
+    let done = |value: Value| Outcome {
+        recovered_denials: denied.clone(),
+        ..done(Ok(value))
+    };
     let subtype = result.get("subtype").and_then(Value::as_str).unwrap_or("");
     let terminal = result
         .get("terminal_reason")
@@ -872,7 +945,7 @@ pub fn classify(
             .into_iter()
             .filter(|(_, value)| !value.is_null())
             .collect();
-        return done(Ok(Value::Object(kept)));
+        return done(Value::Object(kept));
     }
     let (engine, declared): (Map<String, Value>, Map<String, Value>) = value
         .as_object()
@@ -886,7 +959,7 @@ pub fn classify(
             if let Value::Object(fields) = &mut merged {
                 fields.extend(engine.into_iter().filter(|(_, value)| !value.is_null()));
             }
-            done(Ok(merged))
+            done(merged)
         }
         Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
     }
@@ -1457,7 +1530,9 @@ impl ClaudeRunner {
             session_id: classified
                 .session_id
                 .or_else(|| Some(entry.node.session.id().to_string())),
-            confinement_refusals: settled.refusals,
+            // The tools refused in a try that still ended well are recorded beside the
+            // sandbox's refusals, so the run's log names them.
+            confinement_refusals: finish_refusals(settled.refusals, &classified.recovered_denials),
             agent: AgentEnd {
                 tokens: classified.tokens,
                 limit: classified.limit,

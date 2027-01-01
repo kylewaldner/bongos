@@ -23,12 +23,14 @@ mod definitions;
 pub mod detached_task;
 pub mod edit;
 pub mod engine;
+mod error;
 mod evidence_store;
 mod exporter;
 mod flaky_close;
 mod flaky_file;
 pub mod flaky_guard;
 mod flaky_history;
+mod flaky_registry;
 mod flaky_repo;
 mod flaky_run;
 pub mod flaky_seams;
@@ -51,6 +53,7 @@ mod retained;
 mod retention;
 pub mod run;
 pub mod run_section;
+mod run_table;
 pub mod settings;
 pub mod subject;
 pub mod task_git;
@@ -64,11 +67,12 @@ pub mod workflow_node;
 pub use changed_files::{ChangedFiles, ChangedFilesError, ChangedSet, changed_files};
 pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
-pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, contribute, validate_folder};
+pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, RULES, contribute};
 pub use engine::{
     CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, PreparedRun, Refusal, RunChecksRequest,
     RunOutcome, RunReport,
 };
+pub use error::ChecksError;
 pub use evidence_store::{
     DONE_NAMESPACE, DoneRecord, EVIDENCE_NAMESPACE, LANDING_PREFIX, LAST_NAMESPACE, LIVE_NAMESPACE,
     OWED_NAMESPACE, SEQ_KEY, SEQ_NAMESPACE, delete_done, delete_record, done_record,
@@ -100,7 +104,7 @@ pub use pools::{
     CheckClock, CheckPools, CheckPoolsRegistry, ExecutorClock, Holder, PoolLease, PoolLeaseHandle,
     PoolRequest, PoolWait, WaitStatus,
 };
-pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, run_part};
 pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;
@@ -160,6 +164,8 @@ mod edit_checks_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod error_tests;
+#[cfg(test)]
 mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
@@ -211,8 +217,8 @@ mod run_section_tests;
 mod run_tests;
 #[cfg(test)]
 mod task_git_tests;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tree_key_tests;
 #[cfg(test)]

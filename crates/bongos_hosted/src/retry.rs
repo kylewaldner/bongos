@@ -8,7 +8,7 @@
 //!
 //! The pause and the clock are a [`Clock`], so a test uses a fake one that advances on `sleep`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bongos_forge::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
@@ -19,42 +19,7 @@ use bongos_forge::{
 /// The pause after the first failed attempt; the nth pause is n times this.
 pub const BACKOFF: Duration = Duration::from_secs(1);
 
-/// The time source of the retries.
-pub trait Clock: Send + Sync {
-    /// The time since some fixed start; it only grows.
-    fn now(&self) -> Duration;
-    /// Waits for `duration`.
-    fn sleep(&self, duration: Duration);
-}
-
-/// The real clock: monotonic time and a blocking sleep.
-pub struct SystemClock {
-    start: Instant,
-}
-
-impl SystemClock {
-    pub fn new() -> Self {
-        Self {
-            start: Instant::now(),
-        }
-    }
-}
-
-impl Default for SystemClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock for SystemClock {
-    fn now(&self) -> Duration {
-        self.start.elapsed()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        std::thread::sleep(duration);
-    }
-}
+pub use bongos_core::time::{Clock, SystemClock};
 
 /// Whether asking again can give another answer.
 pub fn is_transient(error: &ForgeError) -> bool {
@@ -87,7 +52,7 @@ impl<'a> RetryingForge<'a> {
     }
 
     fn retry<T>(&self, call: impl Fn() -> Result<T, ForgeError>) -> Result<T, ForgeError> {
-        let started = self.clock.now();
+        let started = self.clock.monotonic();
         let mut attempt = 1;
         loop {
             let error = match call() {
@@ -95,7 +60,7 @@ impl<'a> RetryingForge<'a> {
                 other => return other,
             };
             let pause = BACKOFF * attempt;
-            let spent = self.clock.now().saturating_sub(started);
+            let spent = self.clock.monotonic().saturating_duration_since(started);
             if !self.timeout.is_zero() && spent + pause > self.timeout {
                 return Err(error);
             }
@@ -256,6 +221,16 @@ impl Forge for RetryingForge<'_> {
         git_ref: &str,
     ) -> Result<FileContent, ForgeError> {
         self.retry(|| self.inner.file_view(opts, repo, path, git_ref))
+    }
+
+    fn list_dir(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        // Only a transient error is asked again; an answer, `None` included, is final.
+        self.retry(|| self.inner.list_dir(opts, repo, path))
     }
 
     fn environment_view(

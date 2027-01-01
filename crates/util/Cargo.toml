@@ -19,6 +19,7 @@ test-support = ["rand", "util_macros"]
 
 [dependencies]
 anyhow.workspace = true
+bongos_core.workspace = true
 async_zip.workspace = true
 collections.workspace = true
 dunce.workspace = true

@@ -15,13 +15,11 @@ pub type UnixSeconds = u64;
 
 /// How long before `now` `then` was, as "5m ago".
 pub fn age_ago(now: UnixSeconds, then: UnixSeconds) -> String {
-    let seconds = now.saturating_sub(then);
-    match seconds {
-        0..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86_399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
-    }
+    bongos_core::time::format_age(
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(then).unwrap_or(i64::MAX)),
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(now).unwrap_or(i64::MAX)),
+        bongos_core::time::AgeStyle::Short,
+    )
 }
 
 /// The authority system of a project that has no remote authority.
@@ -508,14 +506,28 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
-            max: 5,
+            max: 12,
             base_delay: Duration::from_millis(200),
-            max_delay: Duration::from_secs(5),
+            max_delay: Duration::from_secs(20),
         }
     }
 }
 
 impl RetryPolicy {
+    /// The most a swap waits in all: the sum of every retry's ceiling.
+    pub fn total_delay(&self) -> Duration {
+        (0..self.max).map(|attempt| self.delay(attempt, 1.0)).sum()
+    }
+
+    /// The policy for a release (a give-back): twice the retries, since losing one leaves a
+    /// claim behind. The delays are the same.
+    pub fn for_release(&self) -> RetryPolicy {
+        RetryPolicy {
+            max: self.max.saturating_mul(2),
+            ..*self
+        }
+    }
+
     /// The wait before retry number `attempt` (0 is the first retry), with full jitter: the
     /// ceiling is `base_delay * 2^attempt` capped at `max_delay`, and the result is that
     /// ceiling times `jitter`. `jitter` is supplied by the caller (0.0 to 1.0; anything else is

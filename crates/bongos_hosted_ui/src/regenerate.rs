@@ -6,16 +6,14 @@
 //! landing through the writes of `github: set up`; when nothing changed, nothing is opened.
 //! The choices are in `bongos_hosted::set_up`.
 
-use bongos_forge::{GhForge, RepoRef};
+use bongos_forge::{CallOptions, Forge};
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, FileChange, PlannedFile, Proposal, RegeneratePlan, Report, apply_regenerate,
     plan_regenerate,
 };
-use bongos_hosted::setup_listing::regenerate_listing;
-use bongos_hosted_model::generate::{FileTarget, WORKFLOWS_DIR};
-use bongos_lanes::github_host::actions_call;
-use smol::process::Command;
+use bongos_hosted::setup_listing::{existing_workflows, regenerate_listing};
+use bongos_hosted_model::generate::FileTarget;
 
 use crate::git_writes::GitWrites;
 
@@ -138,54 +136,39 @@ pub fn report_text(plan: &RegeneratePlan, report: &Report, scrub: &Scrub) -> Str
     crate::set_up::report_text(report, scrub)
 }
 
-/// The bongos workflow files `repo` holds now (paths), by `gh api`. Blocks. A repository with no
-/// workflows folder holds none.
-fn list_workflows(repo: &RepoRef) -> Result<Vec<String>, String> {
-    let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
-    let output = smol::block_on(
-        Command::new("gh")
-            .args(["api", &route, "--jq", ".[].path"])
-            .output(),
-    )
-    .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("404") {
-            return Ok(Vec::new());
-        }
-        return Err(format!(
-            "listing {WORKFLOWS_DIR} of {repo}: {}",
-            stderr.trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_string)
-        .collect())
-}
-
-/// The plan for `proposal`, reading the repositories. Blocks; use it off the main thread.
-pub fn plan_for(proposal: &Proposal) -> Result<RegeneratePlan, String> {
+/// The plan for `proposal`, reading the repositories through `forge` with the token of `call`.
+/// Blocks; use it off the main thread. A repository that cannot be read is an error.
+pub fn plan_for(
+    proposal: &Proposal,
+    forge: &dyn Forge,
+    call: &CallOptions,
+) -> Result<RegeneratePlan, String> {
     let mut existing: Vec<(FileTarget, String)> = Vec::new();
-    for path in list_workflows(&proposal.host)? {
+    for path in existing_workflows(forge, call, &proposal.host)? {
         existing.push((FileTarget::WorkflowHost, path));
     }
     if let Some(project) = proposal.project.as_ref().filter(|p| **p != proposal.host) {
-        for path in list_workflows(project)? {
+        for path in existing_workflows(forge, call, project)? {
             existing.push((FileTarget::ProjectRepository, path));
         }
     }
-    plan_regenerate(proposal, &actions_call(), &GhForge::new(), &existing)
+    plan_regenerate(proposal, call, forge, &existing)
 }
 
 /// Applies the confirmed choices for real: one pull request or one landing. Blocks.
-pub fn apply_chosen(proposal: &Proposal, plan: &RegeneratePlan, choices: &Choices) -> Report {
+pub fn apply_chosen(
+    proposal: &Proposal,
+    plan: &RegeneratePlan,
+    choices: &Choices,
+    forge: &dyn Forge,
+    call: &CallOptions,
+) -> Report {
     apply_regenerate(
         proposal,
         plan,
         choices,
-        &actions_call(),
-        &GhForge::new(),
+        call,
+        forge,
         &GitWrites::for_proposal(proposal),
     )
 }

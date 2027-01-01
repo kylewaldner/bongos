@@ -41,6 +41,7 @@ use bongos_checks_model::evidence::{
 };
 use bongos_checks_model::verdict::NoVerdictReason;
 use bongos_checks_model::{Applicability, EffectiveSet, NamedSets, Row, effective_set};
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo::{ProjectRepo, StateEvent, StateHandle, StateRead, StateTx, StateWriter};
 use bongos_project_repo_model::{DefinitionNode, DefinitionTree};
 use futures::channel::{mpsc, oneshot};
@@ -58,9 +59,12 @@ use crate::host::ChecksForwarderRegistry;
 use crate::live::{HoldRow, hold_key};
 use crate::owed::{OwedMarker, marker_in, uses_unknown_set};
 use crate::pin::Pin;
+use crate::run::Now;
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::TaskChecks;
+use bongos_workflow::RunId;
+
 use crate::task_tree::TaskTree;
 use crate::tree_key::{TreeKey, combine_trees, key_inputs_digest, tree_key};
 use crate::trees::{TaskTrees, TaskTreesRegistry};
@@ -108,11 +112,42 @@ fn checks_word(count: usize) -> &'static str {
     if count == 1 { "check" } else { "checks" }
 }
 
+impl Decider {
+    /// Pins `worktree` as the tree of `task_id` while the decision for `run`'s completion runs.
+    pub(crate) fn pin_completing(&mut self, task_id: &str, run: &RunId, worktree: PathBuf) {
+        self.completing.insert(
+            task_id.to_string(),
+            TaskTree {
+                path: worktree,
+                run: Some(run.clone()),
+            },
+        );
+    }
+
+    /// Forgets the worktree `run` pinned for `task_id`, unless another run pinned it since.
+    pub(crate) fn unpin_completing(&mut self, task_id: &str, run: &RunId) {
+        if self
+            .completing
+            .get(task_id)
+            .is_some_and(|tree| tree.run.as_ref() == Some(run))
+        {
+            self.completing.remove(task_id);
+        }
+    }
+
+    /// The worktree pinned for `task_id`, while a decision for a run's completion runs.
+    pub(crate) fn completing_tree(&self, task_id: &str) -> Option<TaskTree> {
+        self.completing.get(task_id).cloned()
+    }
+}
+
 /// What the decider keeps: the projects it follows and the pinned definitions it judges by.
 #[derive(Default)]
 pub(crate) struct Decider {
     projects: BTreeMap<String, Followed>,
     pins: BTreeMap<String, Arc<Pinned>>,
+    /// The worktree of the run whose completion is being decided, by task id.
+    pub(crate) completing: BTreeMap<String, TaskTree>,
     /// Projects whose last decision met a task the task source did not know yet; decided again
     /// when the Work tree changes.
     pub(crate) waiting: BTreeSet<String>,
@@ -140,7 +175,7 @@ pub(crate) struct Decider {
 /// The stop handle and second tree leases of a group's closing run, from before its trees are
 /// made ready until it ends: a drain stops the run and releases the leases.
 pub(crate) struct GroupRunHold {
-    pub(crate) stop: crate::process::StopHandle,
+    pub(crate) stop: CancelToken,
     pub(crate) leases: crate::engine::Leases,
 }
 
@@ -239,7 +274,7 @@ impl ChecksEngine {
     /// forwarder sends its commands to another process that holds the writer.
     pub(crate) fn deciding(&self, cx: &App) -> bool {
         TaskChecksSettings::get_global(cx).enabled
-            && !self.drained
+            && !self.is_drained()
             && ChecksForwarderRegistry::get(cx).is_none()
     }
 
@@ -399,7 +434,7 @@ impl ChecksEngine {
         hold: Option<HoldRow>,
         cx: &mut Context<Self>,
     ) {
-        if self.drained {
+        if self.is_drained() {
             return;
         }
         if let Some(followed) = self.decider.projects.get_mut(project) {
@@ -751,18 +786,7 @@ async fn decide_task(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let Some(node) = pinned.tree.node(task_id) else {
-        log::warn!(
-            "{task_id} owes checks but is not in the definitions of {}",
-            pinned.commit
-        );
-        let reason = format!(
-            "not done: the task is not in the definitions of {}",
-            pinned.commit
-        );
-        this.update(cx, |engine, cx| {
-            engine.write_hold(project, writer, task_id, Some(HoldRow::new(reason)), cx)
-        })?;
-        return Ok(());
+        return hold_task_missing(this, project, writer, pinned, task_id, cx);
     };
     if node.folder.is_empty() || !node.children.is_empty() {
         return crate::group_decider::decide_group(
@@ -770,16 +794,45 @@ async fn decide_task(
         )
         .await;
     }
+    let leaf = LeafDecision {
+        this,
+        project,
+        writer,
+        pinned,
+        task_id,
+        marker,
+    };
+    decide_leaf(&leaf, cx).await
+}
+
+/// What the decision of one leaf works on.
+struct LeafDecision<'a> {
+    this: &'a WeakEntity<ChecksEngine>,
+    project: &'a str,
+    writer: &'a Arc<StateWriter>,
+    pinned: &'a Pinned,
+    task_id: &'a str,
+    marker: &'a OwedMarker,
+}
+
+/// Decides a leaf: held when a set it uses cannot be read, done at once with no required check,
+/// else judged on its tree.
+async fn decide_leaf(leaf: &LeafDecision<'_>, cx: &mut AsyncApp) -> Result<()> {
+    let LeafDecision {
+        this,
+        project,
+        writer,
+        pinned,
+        task_id,
+        marker,
+    } = *leaf;
     let set = leaf_set(task_id, &pinned.tree, &pinned.sets, &marker.closing_from);
     let rows = set.judged().to_vec();
     let now = this.update(cx, |engine, _| engine.now.clone())?;
     if uses_unknown_set(task_id, &pinned.tree, &pinned.sets) {
         // A set that cannot be read would look like no checks at all.
         let reason = "not done: a check set it uses could not be read";
-        this.update(cx, |engine, cx| {
-            engine.write_hold(project, writer, task_id, Some(HoldRow::new(reason)), cx)
-        })?;
-        return Ok(());
+        return hold_with(this, project, writer, task_id, HoldRow::new(reason), cx);
     }
     if !rows.iter().any(|row| row.decl.is_required()) {
         let decision = Decision {
@@ -792,12 +845,139 @@ async fn decide_task(
             tree_key: "",
             at: now(),
         };
-        if still_deciding(this, cx)? && write_done(writer, &decision)? {
-            this.update(cx, |engine, cx| engine.done_written(project, task_id, cx))?;
-        }
-        return Ok(());
+        return write_done_now(this, project, writer, &decision, cx);
     }
-    let context = this.update(cx, |engine, cx| {
+    judge_leaf(leaf, &rows, &now, cx).await
+}
+
+/// Judges a leaf with required checks on its tree: done with its evidence when they pass, else
+/// held with the reason.
+async fn judge_leaf(
+    leaf: &LeafDecision<'_>,
+    rows: &[Row],
+    now: &Now,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let LeafDecision {
+        this,
+        project,
+        writer,
+        pinned,
+        task_id,
+        marker,
+    } = *leaf;
+    let Some((task, tree, trees)) = begin_checking(this, project, writer, task_id, cx)? else {
+        this.update(cx, |engine, _| {
+            engine.decider.waiting.insert(project.to_string());
+        })?;
+        return Ok(());
+    };
+    let judgment = judge(
+        &task,
+        tree.as_ref(),
+        trees.as_ref(),
+        rows,
+        &pinned.pin,
+        writer,
+    )
+    .await;
+    let hold = match judgment {
+        Judgment::Pass {
+            tree_key,
+            evidence,
+            current,
+            trees,
+        } => {
+            keep_closing_trees(pinned, &task, task_id, &trees).await;
+            let decision = Decision {
+                task_id,
+                marker,
+                verified: &pinned.verified,
+                rows,
+                current: &current,
+                evidence: &evidence,
+                tree_key: &tree_key,
+                at: now(),
+            };
+            write_done_now(this, project, writer, &decision, cx)?;
+            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
+            return Ok(());
+        }
+        Judgment::Unsatisfied(satisfaction, current) => {
+            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
+            let count = satisfaction.unsatisfied_count();
+            HoldRow {
+                reason: missing_reason(count),
+                unsatisfied: Some(u32::try_from(count).unwrap_or(u32::MAX)),
+            }
+        }
+        Judgment::NoTree => HoldRow::new(NO_TREE),
+        Judgment::Failed(why) => HoldRow::new(format!("not done: {why}")),
+    };
+    hold_with(this, project, writer, task_id, hold, cx)
+}
+
+/// Writes `hold` as the `hold/` row of `task_id`.
+fn hold_with(
+    this: &WeakEntity<ChecksEngine>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    task_id: &str,
+    hold: HoldRow,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    this.update(cx, |engine, cx| {
+        engine.write_hold(project, writer, task_id, Some(hold), cx)
+    })?;
+    Ok(())
+}
+
+/// A task the pinned definitions lack stays held, with the commit named.
+fn hold_task_missing(
+    this: &WeakEntity<ChecksEngine>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    pinned: &Pinned,
+    task_id: &str,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    log::warn!(
+        "{task_id} owes checks but is not in the definitions of {}",
+        pinned.commit
+    );
+    let reason = format!(
+        "not done: the task is not in the definitions of {}",
+        pinned.commit
+    );
+    hold_with(this, project, writer, task_id, HoldRow::new(reason), cx)
+}
+
+/// Writes the done record of `decision` while the decider may still write, and tells the engine.
+fn write_done_now(
+    this: &WeakEntity<ChecksEngine>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    decision: &Decision<'_>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    if still_deciding(this, cx)? && write_done(writer, decision)? {
+        this.update(cx, |engine, cx| {
+            engine.done_written(project, decision.task_id, cx)
+        })?;
+    }
+    Ok(())
+}
+
+/// Finds the task and its tree, and holds it as checking the tree on its first pass; `None`
+/// when the task is not there (yet).
+fn begin_checking(
+    this: &WeakEntity<ChecksEngine>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    task_id: &str,
+    cx: &mut AsyncApp,
+) -> Result<Option<(TaskChecks, Option<TaskTree>, Option<Rc<dyn TaskTrees>>)>> {
+    this.update(cx, |engine, cx| {
         let task = engine
             .task(task_id, cx)
             .filter(|task| task.project.location().id == project)?;
@@ -813,77 +993,31 @@ async fn decide_task(
             );
         }
         Some((task, tree, TaskTreesRegistry::get(cx)))
-    })?;
-    let Some((task, tree, trees)) = context else {
-        this.update(cx, |engine, _| {
-            engine.decider.waiting.insert(project.to_string());
-        })?;
-        return Ok(());
-    };
-    let judgment = judge(
-        &task,
-        tree.as_ref(),
-        trees.as_ref(),
-        &rows,
-        &pinned.pin,
-        writer,
-    )
-    .await;
-    let hold = match judgment {
-        Judgment::Pass {
-            tree_key,
-            evidence,
-            current,
-            trees,
-        } => {
-            // The tree of a task under a group with closing checks is kept by a ref before the
-            // record names it; a ref left by a record not written is cleaned later.
-            if crate::group_decider::has_closing_ancestor(task_id, pinned) {
-                let kept: Vec<crate::retained::KeptTree> = trees
-                    .iter()
-                    .map(|(repo, directory, tree)| crate::retained::KeptTree {
-                        repo,
-                        directory,
-                        tree,
-                    })
-                    .collect();
-                if let Err(error) =
-                    crate::retained::keep_trees(&TaskGit::of_task(&task), task_id, &kept).await
-                {
-                    log::error!("keeping the tree of {task_id}: {error:#}");
-                }
-            }
-            let decision = Decision {
-                task_id,
-                marker,
-                verified: &pinned.verified,
-                rows: &rows,
-                current: &current,
-                evidence: &evidence,
-                tree_key: &tree_key,
-                at: now(),
-            };
-            if still_deciding(this, cx)? && write_done(writer, &decision)? {
-                this.update(cx, |engine, cx| engine.done_written(project, task_id, cx))?;
-            }
-            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
-            return Ok(());
-        }
-        Judgment::Unsatisfied(satisfaction, current) => {
-            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
-            let count = satisfaction.unsatisfied_count();
-            HoldRow {
-                reason: missing_reason(count),
-                unsatisfied: Some(u32::try_from(count).unwrap_or(u32::MAX)),
-            }
-        }
-        Judgment::NoTree => HoldRow::new(NO_TREE),
-        Judgment::Failed(why) => HoldRow::new(format!("not done: {why}")),
-    };
-    this.update(cx, |engine, cx| {
-        engine.write_hold(project, writer, task_id, Some(hold), cx)
-    })?;
-    Ok(())
+    })
+}
+
+/// The tree of a task under a group with closing checks is kept by a ref before the record
+/// names it; a ref left by a record not written is cleaned later.
+async fn keep_closing_trees(
+    pinned: &Pinned,
+    task: &TaskChecks,
+    task_id: &str,
+    trees: &[(String, PathBuf, String)],
+) {
+    if !crate::group_decider::has_closing_ancestor(task_id, pinned) {
+        return;
+    }
+    let kept: Vec<crate::retained::KeptTree> = trees
+        .iter()
+        .map(|(repo, directory, tree)| crate::retained::KeptTree {
+            repo,
+            directory,
+            tree,
+        })
+        .collect();
+    if let Err(error) = crate::retained::keep_trees(&TaskGit::of_task(task), task_id, &kept).await {
+        log::error!("keeping the tree of {task_id}: {error:#}");
+    }
 }
 
 impl ChecksEngine {

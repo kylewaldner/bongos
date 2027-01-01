@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
+use bongos_project_repo::{CheckSettings, DefinitionRuleSet, RuleContext};
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, FsSource, LayerDirs, ValidationContext,
 };
@@ -76,11 +76,12 @@ fn write(root: &Path, files: &BTreeMap<String, String>) {
 
 /// The rule set the crates contribute with `settings`.
 fn contributed(settings: &CheckSettings) -> DefinitionRuleSet {
-    let mut set = DefinitionRuleSet::new();
-    bongos_lanes::contribute(&mut set, settings);
-    bongos_unattended::policy::contribute(&mut set, settings);
-    bongos_pools::contribute(&mut set, settings);
-    bongos_graph::contribute(&mut set, settings);
+    let mut set = DefinitionRuleSet::default();
+    let context = RuleContext::new(settings.clone());
+    bongos_lanes::contribute(&mut set, &context);
+    bongos_unattended::policy::contribute(&mut set, &context);
+    bongos_pools::contribute(&mut set, &context);
+    bongos_graph::contribute(&mut set, &context);
     set
 }
 
@@ -181,7 +182,7 @@ fn first_use_hook_refusals_are_unchanged() {
         &workflows,
         &["implement".to_string()],
         set.hooks(),
-        bongos_workflow::definitions::NeedsJudge::Exactly(None),
+        set.node_key_rule("needs"),
     );
     assert!(
         refusals.contains(
@@ -200,7 +201,6 @@ fn first_use_hook_refusals_are_unchanged() {
         Some("guarded"),
         &ValidationContext::default(),
         &set,
-        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(
@@ -215,8 +215,8 @@ fn a_rule_set_without_a_crates_hook_omits_its_diagnostics() {
     let full = reports(&contributed(&everything_on()), &memory);
     assert!(full.iter().all(|(_, found)| !found.is_empty()));
 
-    let mut lanes_only = DefinitionRuleSet::new();
-    bongos_lanes::contribute(&mut lanes_only, &CheckSettings::empty());
+    let mut lanes_only = DefinitionRuleSet::default();
+    bongos_lanes::contribute(&mut lanes_only, &RuleContext::new(CheckSettings::empty()));
     let lanes = reports(&lanes_only, &memory);
     let found = |reports: &[(String, Vec<String>)], name: &str| {
         reports
@@ -242,15 +242,15 @@ fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on
     // pools on, and the hook runs with the `ENABLED` atomic still off. It touches no shared global:
     // nothing in this process turns pools on in the app, so that flag stays off.
     let on = CheckSettings::empty().with("pools.enabled", true.into());
-    let mut set = DefinitionRuleSet::new();
-    bongos_pools::contribute(&mut set, &on);
+    let mut set = DefinitionRuleSet::default();
+    bongos_pools::contribute(&mut set, &RuleContext::new(on));
     let files = files();
     let found = set.hook_diagnostics(&definition(&files, "implement"), &Memory(files.clone()));
     assert_eq!(
         messages(&found),
         ["pool `jobs` is not declared in pools/pools.toml"]
     );
-    let mut off = DefinitionRuleSet::new();
-    bongos_pools::contribute(&mut off, &CheckSettings::empty());
+    let mut off = DefinitionRuleSet::default();
+    bongos_pools::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.hooks().is_empty());
 }

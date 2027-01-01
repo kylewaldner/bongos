@@ -11,9 +11,9 @@ use chrono::Duration;
 use futures::executor::block_on;
 use tempfile::TempDir;
 
-use crate::approval::LANDING_GOES_ON;
+use crate::LandingWait;
 use crate::approval_tests::{
-    ApprovalsElsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
+    approvals_elsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
     waits_for_a_person, waits_for_approval,
 };
 use crate::host_boundary::RESTORE_NEEDS_A_WINDOW;
@@ -22,8 +22,8 @@ use crate::test_support::{
     new_copy, person, request, start,
 };
 use crate::{
-    ApprovalBasis, ClientKind, HostBoundary, LandingResult, NEEDS_A_SIGNED_APPROVAL, PeerIdentity,
-    PersonClaim, ProjectRepo, RepoCommand, RestoreSource,
+    ApprovalBasis, ClientKind, HostBoundary, LandingResult, PeerIdentity, PersonClaim, ProjectRepo,
+    RepoCommand, RepoError, RestoreSource,
 };
 
 fn verified_window() -> PeerIdentity {
@@ -98,7 +98,10 @@ fn an_approval_over_the_socket_without_a_signature_is_refused_and_lands_nothing(
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(
+        error.to_string(),
+        RepoError::NeedsSignedApproval.to_string()
+    );
 
     // The claim is kept, unsigned, and counts for nothing.
     let rows = host.approvals(&change_id).unwrap();
@@ -138,7 +141,7 @@ fn a_valid_signed_line_for_another_change_is_refused() {
         .unwrap_err()
         .to_string()
     };
-    assert_eq!(send(&boundary), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(send(&boundary), RepoError::NeedsSignedApproval.to_string());
     // Only the unverified claim is kept: it does not carry the line.
     let rows = host.approvals(&second).unwrap();
     assert_eq!(rows.len(), 1);
@@ -213,7 +216,7 @@ fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_i
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: LANDING_GOES_ON.to_string()
+                reason: LandingWait::LandingGoesOn
             }
         );
         landing.await.unwrap()
@@ -223,6 +226,83 @@ fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_i
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
     assert!(rows[0].signed.is_some());
+}
+
+/// A host that answers every command it gets with one fixed waiting reason, and records them.
+struct WaitingHost {
+    reason: String,
+    seen: Arc<parking_lot::Mutex<Vec<RepoCommand>>>,
+}
+
+impl crate::StateSink for WaitingHost {
+    fn apply(&self, _ops: Vec<crate::StateOp>, _origin: Author) -> gpui::Task<anyhow::Result<()>> {
+        gpui::Task::ready(Ok(()))
+    }
+
+    fn repo(&self, command: RepoCommand) -> gpui::Task<anyhow::Result<crate::RepoReply>> {
+        let change_id = match &command {
+            RepoCommand::Land { change_id, .. } => change_id.clone(),
+            _ => String::new(),
+        };
+        self.seen.lock().push(command);
+        gpui::Task::ready(Ok(crate::RepoReply::Waiting {
+            change_id,
+            reason: self.reason.clone(),
+        }))
+    }
+}
+
+#[test]
+fn a_host_reply_that_is_not_an_approval_wait_is_relayed_and_never_approved() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = new_copy(&host, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let window = window(&host);
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    window.replace_sink(Arc::new(WaitingHost {
+        reason: "some other text".to_string(),
+        seen: seen.clone(),
+    }));
+    let result = block_on(window.land_as_person(
+        &copy.change_id,
+        request("again", &author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap();
+    assert_ne!(
+        result,
+        LandingResult::NoVerdict {
+            reason: LandingWait::LandingGoesOn
+        }
+    );
+    // Only the land went to the host: no statement was asked for and no approval sent.
+    let seen = seen.lock();
+    assert!(
+        matches!(seen.as_slice(), [RepoCommand::Land { .. }]),
+        "{seen:?}"
+    );
+    assert!(host.approvals(&copy.change_id).unwrap().is_empty());
+    // The text decodes to a relayed wait, which prints as it came.
+    let wait = LandingWait::relayed("some other text".to_string());
+    assert!(matches!(wait, LandingWait::Relayed { .. }));
+    assert_eq!(wait.to_string(), "some other text");
+}
+
+#[test]
+fn the_typed_approval_wait_prints_the_text_the_verdict_wrote() {
+    let verdict = bongos_project_repo_model::checks::ApprovalVerdict::NeedsPerson {
+        reasons: vec!["a".to_string(), "b".to_string()],
+    };
+    let text = verdict.waiting_reason().unwrap();
+    assert_eq!(text, "waiting for approval: a; b; run project: approve");
+    let wait = LandingWait::Approval {
+        pending: verdict.pending_reason().unwrap(),
+    };
+    assert_eq!(wait.to_string(), text);
+    assert_eq!(LandingWait::relayed(text), wait);
 }
 
 // Under an authority that gives approvals elsewhere, a handoff's definitions change landed from
@@ -236,8 +316,8 @@ fn a_window_handoff_lands_through_the_host_while_approvals_are_deferred() {
     let author = person();
     let copy = handoff_copy(&host, "amber-otter-0001", &author);
     let window = window(&host);
-    ApprovalsElsewhere::open(&host);
-    ApprovalsElsewhere::open(&window);
+    approvals_elsewhere(&host);
+    approvals_elsewhere(&window);
     let before = main_commit(&host);
     let mut events = host.landing_events();
     let mut landing = landing(&host, &copy.change_id, engine_request("hand over", &author));
@@ -261,7 +341,7 @@ fn a_window_handoff_lands_through_the_host_while_approvals_are_deferred() {
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: LANDING_GOES_ON.to_string()
+                reason: LandingWait::LandingGoesOn
             }
         );
         landing.await.unwrap()
@@ -288,7 +368,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
     add_task(&copy, "alpha", "a1");
     commit(&host, &copy, "add alpha");
     let window = window(&host);
-    ApprovalsElsewhere::open(&host);
+    approvals_elsewhere(&host);
     let before = main_commit(&host);
 
     let error = block_on(window.land_as_person(
@@ -299,7 +379,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
     ))
     .unwrap_err();
     assert!(
-        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
         "{error:#}"
     );
     assert!(host.approvals(&copy.change_id).unwrap().is_empty());
@@ -319,7 +399,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
         ))
         .unwrap_err();
         assert!(
-            format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+            format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
             "{basis:?}: {error:#}"
         );
     }
@@ -340,7 +420,11 @@ fn a_signed_line_dated_too_far_from_the_host_clock_is_refused() {
         start() - Duration::minutes(11),
     ] {
         let error = block_on(window.approve(&change_id, keyboard(), at)).unwrap_err();
-        assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL, "signed at {at}");
+        assert_eq!(
+            error.to_string(),
+            RepoError::NeedsSignedApproval.to_string(),
+            "signed at {at}"
+        );
     }
     // Only the unverified claims are kept, and they count for nothing.
     let rows = host.approvals(&change_id).unwrap();
@@ -369,7 +453,10 @@ fn a_host_with_no_signer_verifies_through_the_registered_trusted_approvers() {
 
     // With no trusted approvers registered nothing verifies, so the approval is refused.
     let error = block_on(window.approve(&change_id, keyboard(), start())).unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(
+        error.to_string(),
+        RepoError::NeedsSignedApproval.to_string()
+    );
 
     // Registered, the same signed approval verifies, and the landing check counts it.
     host.hooks().approval_verifiers.set(fake_approvers(|_| {}));

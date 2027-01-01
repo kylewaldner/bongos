@@ -181,6 +181,10 @@ impl NodeKind for ProgramNodes {
         if let Some(detail) = binding.setup.refused_env() {
             return Err(fail(FailureReason::PolicyUnenforced, detail));
         }
+        // Exactly one token of each repository, the one the node's statements choose; a token
+        // the run does not hold fails the node before anything starts.
+        let tokens = crate::token_policy::node_edits_for(binding, node.definition, &key.node)
+            .map_err(|refusal| refusal.failure(key))?;
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {
@@ -331,7 +335,6 @@ impl NodeKind for ProgramNodes {
             tree_git,
             host_git,
             worktree,
-            env: binding.setup.env_edits(),
             scratch,
             node_result: try_dir.join("node-result.json"),
             try_dir,
@@ -341,10 +344,12 @@ impl NodeKind for ProgramNodes {
             git_credential: crate::repo_access::credential_for(
                 &self.wiring.declared(),
                 &binding.setup.repositories,
-                &binding.setup.env,
+                &tokens.edits,
+                &tokens.chosen,
                 &|| task_remote_url(&Git::new("git"), binding),
                 &|| task_origin_url_configured(&Git::new("git"), binding),
             ),
+            env: tokens.edits,
             branch_label: node.frozen.map(|frozen| frozen.label.clone()),
             files_dir,
         };

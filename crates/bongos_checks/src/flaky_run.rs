@@ -74,8 +74,8 @@ use std::time::{Duration, Instant};
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy, Severity};
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy, TreeKind};
 use bongos_checks_model::flaky::{
-    self, ClassifyInput, FlakeHistory, FlakyOutcome, PlanInput, REGISTRY_PATH, Registry, Rerun,
-    RerunPlan, RerunResult, TestVerdict,
+    self, ClassifyInput, FlakeHistory, FlakeId, FlakyOutcome, PlanInput, Platform, REGISTRY_PATH,
+    Registry, Rerun, RerunPlan, RerunResult, TestVerdict,
 };
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
@@ -88,7 +88,7 @@ use crate::flaky_history::{
 };
 use crate::pin::{Pin, PinPathError};
 use crate::pools::CheckClock;
-use crate::process::StopHandle;
+use bongos_core::cancel::CancelToken;
 
 /// Why a test is unclassified when a rerun ran on another tree than the failed record's.
 pub const TREE_CHANGED: &str = "the tree changed while rerunning";
@@ -115,7 +115,7 @@ pub(crate) struct FailedRow<'a> {
     pub writer: &'a StateWriter,
     /// The record the row just ended with.
     pub record: &'a EvidenceRecord,
-    pub stop: &'a StopHandle,
+    pub stop: &'a CancelToken,
     /// The engine's clock; the hosted base budget is measured on it.
     pub clock: &'a dyn CheckClock,
     /// Whether this process is the hosted runner, whose base phase has a budget.
@@ -146,7 +146,7 @@ pub(crate) enum Classified {
 /// the outcome onto the record.
 pub(crate) async fn classify_failed<F, Fut>(failed: FailedRow<'_>, mut rerun: F) -> Classified
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -163,13 +163,13 @@ where
     };
     // The history of the failing registered tests feeds the rate threshold; an unreadable
     // history counts as empty, so it never hides a failure.
-    let signatures: Vec<String> = record
+    let ids: Vec<FlakeId> = record
         .failing
         .iter()
-        .filter(|key| registry.lookup(&record.check, key).is_some())
-        .map(|key| flaky::signature(&record.check, key))
+        .map(|key| FlakeId::new(&record.check, key))
+        .filter(|id| registry.lookup(id, Platform::default()).is_some())
         .collect();
-    let history = history_for(failed.writer, signatures.iter().map(String::as_str));
+    let history = history_for(failed.writer, &ids);
     let skipped = near_limit(&failed, &registry, &policy);
     let tips = match tip_phase(&failed, &registry, &policy, &history, &skipped, &mut rerun).await {
         Some(tips) => tips,
@@ -220,14 +220,16 @@ where
             };
         } else if parameterized
             && !failed.slices
-            && registry.lookup(&record.check, &test.key).is_none()
+            && registry
+                .lookup(&FlakeId::new(&record.check, &test.key), Platform::default())
+                .is_none()
         {
             test.verdict = TestVerdict::NotAccepted {
                 why: NOT_REGISTERED.to_string(),
             };
         }
     }
-    if failed.stop.is_stopped() {
+    if failed.stop.is_cancelled() {
         return Classified::Stopped;
     }
     let included = history_included(record, failed.included);
@@ -394,7 +396,9 @@ fn reruns_alone_in_slice(failed: &FailedRow<'_>, registry: &Registry, key: &str)
     let record = failed.record;
     record.variant.params.is_some()
         && failed.slices
-        && registry.lookup(&record.check, key).is_none()
+        && registry
+            .lookup(&FlakeId::new(&record.check, key), Platform::default())
+            .is_none()
 }
 
 /// What the rerun record `ran` of `key` of `failed`'s record shows ([`RerunResult::of`]), except
@@ -437,7 +441,10 @@ fn judged(record: &EvidenceRecord, registry: &Registry, key: &str, slices: bool)
     match &record.variant.params {
         None => true,
         Some(params) => {
-            (slices && !params.flaky_rerun) || registry.lookup(&record.check, key).is_some()
+            (slices && !params.flaky_rerun)
+                || registry
+                    .lookup(&FlakeId::new(&record.check, key), Platform::default())
+                    .is_some()
         }
     }
 }
@@ -518,7 +525,7 @@ async fn tip_phase<F, Fut>(
     rerun: &mut F,
 ) -> Option<Tips>
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -527,7 +534,7 @@ where
         changed: BTreeSet::new(),
     };
     loop {
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let plans = plan(
@@ -562,7 +569,7 @@ where
             failed.stop.clone(),
         )
         .await;
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let result = match &ran {
@@ -605,7 +612,7 @@ async fn base_phase<F, Fut>(
     rerun: &mut F,
 ) -> Option<BTreeMap<String, Result<Vec<Rerun>, String>>>
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -622,7 +629,7 @@ where
     // Why the phase ended before the plan was done.
     let mut ended: Option<String> = None;
     loop {
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let plans = plan(record, registry, policy, history, tip, &done);
@@ -648,11 +655,11 @@ where
             TreeKind::Base,
             at.clone(),
         );
-        let part = StopHandle::default();
+        let part = CancelToken::default();
         let out_of_time = Cell::new(false);
         let running = rerun(params.clone(), record.started_by.clone(), part.clone());
         let ran = run_part(running, &part, failed, deadline, &out_of_time).await;
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         if out_of_time.get() {
@@ -709,7 +716,7 @@ where
 /// awaited to its end, so its trees and leases go as for any check.
 async fn run_part<Fut>(
     running: Fut,
-    part: &StopHandle,
+    part: &CancelToken,
     failed: &FailedRow<'_>,
     deadline: Option<Instant>,
     out_of_time: &Cell<bool>,
@@ -731,8 +738,8 @@ where
         }
     };
     let stopper = async {
-        select(pin!(failed.stop.stopped()), pin!(timer)).await;
-        part.stop();
+        select(pin!(failed.stop.cancelled()), pin!(timer)).await;
+        part.cancel();
     };
     let mut running = pin!(running);
     match select(running.as_mut(), pin!(stopper)).await {
@@ -754,7 +761,11 @@ pub(crate) fn cap_first_time(
     let mut accepted = 0u32;
     let unregistered = failing
         .iter()
-        .filter(|key| registry.lookup(check, key).is_none())
+        .filter(|key| {
+            registry
+                .lookup(&FlakeId::new(check, key), Platform::default())
+                .is_none()
+        })
         .count();
     for key in failing {
         let Some(test) = outcome.tests.iter_mut().find(|test| test.key == *key) else {

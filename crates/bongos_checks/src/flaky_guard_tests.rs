@@ -2,7 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_project_repo::{CheckOutcome, LandingCheck as _, StateWriter};
 use bongos_project_repo_model::{AuthorKind, ChangeSummary, FileChange};
 use futures::FutureExt as _;
@@ -10,7 +12,7 @@ use futures::executor::block_on;
 use futures::future::BoxFuture;
 use tempfile::TempDir;
 
-use crate::definitions::{validate_folder, validate_folder_with_registry};
+use crate::definitions::{folder_diagnostics, validate_folder_with_registry};
 use crate::engine_tests::World;
 use crate::evidence_store::store_record;
 use crate::flaky_guard::{
@@ -62,10 +64,16 @@ impl Fixed {
 }
 
 impl ProofSource for Fixed {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>> {
+    fn facts(
+        &self,
+        project_id: &str,
+    ) -> BoxFuture<'static, Result<ProofFacts, crate::ChecksError>> {
         assert_eq!(project_id, "project-1");
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let facts = self.facts.clone();
+        let facts = self
+            .facts
+            .clone()
+            .map_err(|error| crate::ChecksError::Failed(anyhow::anyhow!(error)));
         async move { facts }.boxed()
     }
 }
@@ -112,7 +120,7 @@ fn store_outcome(store: &StateWriter, id: &str, key: &str, verdict: TestVerdict)
         tests: vec![TestOutcome {
             check: "tests".to_string(),
             key: key.to_string(),
-            signature: flaky::signature("tests", key),
+            signature: Registry::signature(&FlakeId::new("tests", key), Platform::default()),
             verdict,
         }],
         skipped: None,
@@ -261,7 +269,7 @@ fn a_job_removes_an_entry_with_no_closing_proof_and_is_refused() {
         &Fixed::of(&store),
     );
     assert_eq!(message(&refused), removal);
-    let signature = flaky::signature("tests", "suite::old");
+    let signature = Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default());
     let closing = ClosingRow {
         record_ids: vec!["c1".to_string()],
         attempts: 0,
@@ -294,7 +302,13 @@ fn an_engine_remove_with_its_closing_proof_passes() {
         ..ClosingRow::default()
     };
     store
-        .transact(|tx| put_closing(tx, &flaky::signature("tests", "suite::old"), &closing))
+        .transact(|tx| {
+            put_closing(
+                tx,
+                &Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default()),
+                &closing,
+            )
+        })
         .unwrap();
     let outcome = judge(
         Some(MASTER),
@@ -616,7 +630,7 @@ fn proof_rows_are_deleted_once_master_holds_the_change() {
     // The add landed: its proof goes, the remove's stays.
     let (master, _) = flaky::parse(&with_new());
     assert_eq!(store.transact(|tx| prune_proofs(tx, &master)).unwrap(), 1);
-    let signature = flaky::signature("tests", "suite::old");
+    let signature = Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default());
     assert_eq!(rows(&store), [format!("{signature}/remove")]);
 
     // The remove landed too.
@@ -683,7 +697,7 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert!(broken[0].reason.starts_with("line 2: "), "{broken:?}");
     // Off, the registry is not the validator's to judge, as on main.
-    assert_eq!(validate_folder(path, &duplicate), vec![]);
+    assert_eq!(folder_diagnostics(path, &duplicate), vec![]);
     // The named sets are still judged.
     assert_eq!(
         validate_folder_with_registry(Path::new("checks/sets/x.toml"), "[[check]]\nname = \n")
@@ -694,8 +708,8 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
 
 #[test]
 fn the_flaky_registry_is_validated_through_the_contributed_rules_with_no_app() {
-    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
-    crate::contribute(&mut rules, &bongos_project_repo::CheckSettings::empty());
+    let mut rules = bongos_project_repo::DefinitionRuleSet::default();
+    crate::contribute(&mut rules, &bongos_project_repo::RuleContext::default());
     let folder_problems = |text: &str| {
         bongos_project_repo::schema_check_files(
             ["definitions/checks/flaky.toml"],

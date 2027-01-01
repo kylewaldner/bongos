@@ -1,16 +1,18 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
+use bongos_project_repo::test_support::FixtureProject;
 use bongos_project_repo::{
     Adoption, ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
     AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase,
-    FetchedMain, Git, Identity, LANDED_ON_REMOTE, LANDING_LOCK_HELD_BY, LandMode, LandOptions,
-    LandRequest, LandingCheck, LandingResult, LandingRoute, Location, MAIN_DIVERGED, MasterStatus,
-    ProjectRepo, ProjectValueOverrides, RefSwap, RemoteLock, RemoteMain, RetryWaiter,
-    StateApplyHooks, StateError, StateHandle, StateStore, StateWriter, UNAPPROVED_OUTSIDE_CHANGE,
+    FetchedMain, Git, Identity, LANDED_ON_REMOTE, LandMode, LandOptions, LandRequest, LandingCheck,
+    LandingResult, LandingRoute, LandingWait, Location, MAIN_DIVERGED, MasterStatus, ProjectRepo,
+    ProjectValueOverrides, RefSwap, RemoteLock, RemoteMain, RetryWaiter, StateApplyHooks,
+    StateError, StateHandle, StateStore, StateWriter, UNAPPROVED_OUTSIDE_CHANGE,
     UNCONFIRMED_AUTHORITY_CHANGE, WorkingCopy,
 };
 use bongos_project_repo_model::authority::{
@@ -24,11 +26,9 @@ use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use crate::cache::CacheClock;
 use crate::connection::BudgetWaiter;
 use crate::github::{GithubAuthority, GithubOptions};
 use crate::landing::{LANDING_LOCK, LandingTimer, RemoteTasks};
-use crate::locks::LockClock;
 use crate::store::{RecordFile, write_record_commit};
 
 const HANDOFF: u64 = 1;
@@ -49,20 +49,6 @@ impl RetryWaiter for NoWait {
 impl BudgetWaiter for NoWait {
     fn wait(&self, _duration: Duration) -> Task<()> {
         Task::ready(())
-    }
-}
-
-pub(crate) struct FixedClock(pub(crate) AtomicU64);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl LockClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -163,22 +149,7 @@ fn definition_toml(id: &str, goal: &str, extra: &str) -> String {
 /// The definitions of the project: the top group `g1` with the leaves `backfill` (`l1`) and
 /// `report` (`l2`).
 pub(crate) fn fixture_definitions() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "project.toml",
-            "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
-        ),
-        ("task.toml", definition_toml("g1", "Invoicing", "")),
-        ("plan.md", String::new()),
-        (
-            "tasks/backfill/task.toml",
-            definition_toml("l1", "Backfill", ""),
-        ),
-        (
-            "tasks/report/task.toml",
-            definition_toml("l2", "Report", ""),
-        ),
-    ]
+    FixtureProject::new().plain_definitions().definitions()
 }
 
 /// A bare remote holding the project's main and the shared state's meta record, and a seeding
@@ -370,7 +341,9 @@ impl Engine {
             queue_limit: QUEUE_LIMIT,
             ..LandOptions::default()
         });
-        let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+        let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+            START as i64,
+        )));
         let engine = EngineId::new(name).unwrap();
         let system = GithubAuthority::open(
             AuthorityOpen {
@@ -599,7 +572,9 @@ async fn a_retag_of_a_task_started_on_the_remote_is_refused(cx: &mut TestAppCont
         )
         .await;
     let reasons = match engine.land(&copy).await {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => {
+            reasons.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
         other => panic!("expected a refusal, got {other:?}"),
     };
 
@@ -637,7 +612,10 @@ async fn an_unreachable_push_leaves_the_change_unlanded_and_the_lock_released(
         .await;
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => {
-            assert!(reason.contains("could not be written"), "{reason}")
+            assert!(
+                reason.to_string().contains("could not be written"),
+                "{reason}"
+            )
         }
         other => panic!("expected no verdict, got {other:?}"),
     }
@@ -680,7 +658,9 @@ async fn a_held_landing_lock_waits_the_queue_limit_then_names_its_holder(cx: &mu
     assert_eq!(
         engine.land(&copy).await,
         LandingResult::NoVerdict {
-            reason: format!("{LANDING_LOCK_HELD_BY} engine-z")
+            reason: LandingWait::LockHeldBy {
+                engine: "engine-z".to_string()
+            }
         }
     );
     assert_eq!(*timer.limits.lock(), [QUEUE_LIMIT]);
@@ -858,7 +838,9 @@ async fn a_remote_main_that_does_not_hold_the_local_main_is_refused(cx: &mut Tes
         .change("amber-otter-0001", &[new_task("alpha", "a1")])
         .await;
     let reasons = match engine.land(&copy).await {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => {
+            reasons.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
         other => panic!("expected a refusal, got {other:?}"),
     };
 
@@ -915,10 +897,12 @@ async fn a_local_failure_after_the_push_reports_the_remote_landing(cx: &mut Test
     let main = remote.main().unwrap();
     assert_ne!(main, remote.initial, "the remote main holds the change");
     assert!(
-        reason.starts_with(&format!("{LANDED_ON_REMOTE} {main}")),
+        reason
+            .to_string()
+            .starts_with(&format!("{LANDED_ON_REMOTE} {main}")),
         "{reason}"
     );
-    assert!(reason.contains("main followed it"), "{reason}");
+    assert!(reason.to_string().contains("main followed it"), "{reason}");
     // The remote main moved and this machine's state did not record the landing, so the
     // adoption after the push brings local main and the verified commit along.
     assert_eq!(engine.main().await, main);
@@ -1065,7 +1049,7 @@ async fn another_engines_landing_is_adopted_on_refresh_and_the_next_landing_goes
             assert!(
                 !reasons
                     .iter()
-                    .any(|reason| reason == UNAPPROVED_OUTSIDE_CHANGE),
+                    .any(|reason| reason.to_string() == UNAPPROVED_OUTSIDE_CHANGE),
                 "{reasons:?}"
             );
             panic!("expected a landing, got a refusal: {reasons:?}");
@@ -1202,7 +1186,9 @@ async fn an_authority_change_without_a_handoff_ref_holds_the_adoption_at_its_par
     // The refresh found the forged flip, which stops the connection: the lock cannot be taken.
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => assert!(
-            reason.contains(&format!("stopped at commit {flip}")),
+            reason
+                .to_string()
+                .contains(&format!("stopped at commit {flip}")),
             "{reason}"
         ),
         other => panic!("expected no verdict, got {other:?}"),
@@ -1211,7 +1197,9 @@ async fn an_authority_change_without_a_handoff_ref_holds_the_adoption_at_its_par
     engine.system.connection().set_forged_flip(None);
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => assert!(
-            reason.starts_with(&format!("{UNCONFIRMED_AUTHORITY_CHANGE} {flip}")),
+            reason
+                .to_string()
+                .starts_with(&format!("{UNCONFIRMED_AUTHORITY_CHANGE} {flip}")),
             "{reason}"
         ),
         other => panic!("expected no verdict, got {other:?}"),
@@ -1262,7 +1250,10 @@ async fn a_landing_whose_adoption_is_deferred_lands_nothing(cx: &mut TestAppCont
 
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => {
-            assert!(reason.contains("could not be adopted now"), "{reason}")
+            assert!(
+                reason.to_string().contains("could not be adopted now"),
+                "{reason}"
+            )
         }
         other => panic!("expected no verdict, got {other:?}"),
     }

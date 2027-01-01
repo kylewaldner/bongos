@@ -5,6 +5,7 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferRow, LiveBuffers};
 use bongos_buffers_model::{BufferId, RestoreRecord, ShowRule};
+use bongos_test_window::{FakeItem, Options, app_with_window};
 use editor::Editor;
 use gpui::{
     AnyEntity, App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter,
@@ -12,49 +13,17 @@ use gpui::{
     Window,
 };
 use language::Buffer;
-use project::{
-    Project,
-    search::{SearchQuery, SearchResult},
-};
+use project::search::{SearchQuery, SearchResult};
 use search::{ProjectSearchView, project_search::HandedOver};
 use serde_json::json;
 use settings::SettingsStore;
 use util::paths::PathMatcher;
 use workspace::{
-    AppState, MultiWorkspace, OpenOptions, Pane, SaveIntent, SessionBuffers, SplitDirection,
-    Workspace,
+    OpenOptions, Pane, SaveIntent, SessionBuffers, SplitDirection, Workspace,
     item::{Item, ItemHandle},
 };
 
 use super::{ItemRestorer, register_item_constructor, register_item_restorer, restore_item};
-
-/// An item that cannot split, like most items no step names.
-struct PlainItem {
-    focus_handle: FocusHandle,
-    label: String,
-}
-
-impl EventEmitter<()> for PlainItem {}
-
-impl Focusable for PlainItem {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for PlainItem {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for PlainItem {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.label.clone().into()
-    }
-}
 
 struct World {
     workspace: Entity<Workspace>,
@@ -63,40 +32,32 @@ struct World {
 
 /// A window on `/root` with `a.txt`.
 async fn setup(cx: &mut TestAppContext) -> World {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        editor::init(cx);
-        search::init(cx);
-        diagnostics::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_window::init(cx);
-        bongos_buffers_core::init(cx);
-        crate::init(cx);
-        params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                // An emptied window would show `*scratch*`, which these tests do not look at.
-                content.scratch_buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    params
-        .fs
-        .as_fake()
-        .insert_tree("/root", json!({ "a.txt": "needle in a haystack\n" }))
-        .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let cx = VisualTestContext::from_window(window.into(), cx);
-    World { workspace, cx }
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .files(&[("a.txt", "needle in a haystack\n")])
+            .before(|cx| {
+                command_palette_hooks::init(cx);
+                search::init(cx);
+                diagnostics::init(cx);
+                bongos_emacs::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_window::init(cx);
+                bongos_buffers_core::init(cx);
+                crate::init(cx);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        // An emptied window would show `*scratch*`, which these tests do not look at.
+                        content.scratch_buffers.get_or_insert_default().enabled = Some(false);
+                    });
+                });
+            }),
+    )
+    .await;
+    World {
+        workspace: world.workspace,
+        cx: world.cx,
+    }
 }
 
 impl World {
@@ -117,14 +78,11 @@ impl World {
             })
     }
 
-    fn add_plain(&mut self, label: &str) -> Entity<PlainItem> {
+    fn add_plain(&mut self, label: &str) -> Entity<FakeItem> {
         let label = label.to_string();
-        let item = self.cx.update(|_, cx| {
-            cx.new(|cx| PlainItem {
-                focus_handle: cx.focus_handle(),
-                label,
-            })
-        });
+        let item = self
+            .cx
+            .update(|_, cx| cx.new(|cx| FakeItem::new(label, cx)));
         self.workspace
             .update_in(&mut self.cx, |workspace, window, cx| {
                 workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx)
@@ -245,7 +203,7 @@ async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
     let item = world.add_plain("plain");
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].mode.as_str(), "plain-item-mode");
+    assert_eq!(rows[0].mode.as_str(), "fake-item-mode");
     assert_eq!(rows[0].name.as_ref(), "plain");
     let id = rows[0].id;
     assert_eq!(world.rule(id), ShowRule::Moves);
@@ -288,10 +246,7 @@ fn plain_constructor(
     _: &mut Window,
     cx: &mut App,
 ) -> Option<Box<dyn ItemHandle>> {
-    let item = cx.new(|cx| PlainItem {
-        focus_handle: cx.focus_handle(),
-        label: String::new(),
-    });
+    let item = cx.new(|cx| FakeItem::new("", cx));
     Some(Box::new(item))
 }
 
@@ -306,10 +261,7 @@ fn other_restore(
     cx: &mut App,
 ) -> gpui::Task<Result<Box<dyn ItemHandle>>> {
     let label = payload["note"].to_string();
-    let item = cx.new(|cx| PlainItem {
-        focus_handle: cx.focus_handle(),
-        label,
-    });
+    let item = cx.new(|cx| FakeItem::new(label, cx));
     gpui::Task::ready(Ok(Box::new(item)))
 }
 
@@ -330,13 +282,13 @@ async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
     assert_eq!(
         record,
         RestoreRecord::Item {
-            kind: "plain-item-mode".into(),
+            kind: "fake-item-mode".into(),
             payload: serde_json::Value::Null,
         }
     );
 
     world.cx.update(|_, cx| {
-        register_item_constructor("plain-item-mode", plain_constructor, cx);
+        register_item_constructor("fake-item-mode", plain_constructor, cx);
     });
     let workspace = world.workspace.clone();
     let rebuilt = world
@@ -351,7 +303,7 @@ async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
     // A type with a restorer records its payload and comes back from it.
     world.cx.update(|_, cx| {
         register_item_restorer(
-            "plain-item-mode",
+            "fake-item-mode",
             ItemRestorer {
                 record: other_record,
                 restore: other_restore,
@@ -371,7 +323,7 @@ async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
     assert_eq!(
         record,
         RestoreRecord::Item {
-            kind: "plain-item-mode".into(),
+            kind: "fake-item-mode".into(),
             payload: json!({ "note": 7 }),
         }
     );

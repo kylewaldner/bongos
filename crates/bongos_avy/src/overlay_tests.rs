@@ -82,21 +82,22 @@ const RIGHT: &str = "gamma";
 /// Two editors side by side, [`LEFT`] and [`RIGHT`].
 async fn two_editors(
     cx: &mut TestAppContext,
-) -> (Entity<Editor>, Entity<Editor>, &mut VisualTestContext) {
-    let (workspace, cx) = setup(cx).await;
+) -> (Entity<Editor>, Entity<Editor>, VisualTestContext) {
+    let (workspace, mut cx) = setup(cx).await;
     let (left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], LEFT, window, cx);
         let right = add_text_editor(&workspace, &center[1], RIGHT, window, cx);
         (left, right)
     });
-    paint(cx);
+    paint(&mut cx);
     (left, right, cx)
 }
 
 #[gpui::test]
 async fn labels_go_on_their_editors_with_text_and_covered_cells(cx: &mut TestAppContext) {
-    let (left, right, cx) = two_editors(cx).await;
+    let (left, right, mut cx) = two_editors(cx).await;
+    let cx = &mut cx;
     let labels = vec![
         labeled(candidate(&left, 0, 10., cx), "a"),
         labeled(candidate(&left, 6, 20., cx), "sd"),
@@ -148,7 +149,8 @@ async fn labels_go_on_their_editors_with_text_and_covered_cells(cx: &mut TestApp
 async fn a_typed_prefix_leaves_only_matching_labels_with_their_remaining_key(
     cx: &mut TestAppContext,
 ) {
-    let (left, right, cx) = two_editors(cx).await;
+    let (left, right, mut cx) = two_editors(cx).await;
+    let cx = &mut cx;
     let labels = vec![
         labeled(candidate(&left, 0, 10., cx), "as"),
         labeled(candidate(&left, 6, 20., cx), "ad"),
@@ -179,7 +181,8 @@ async fn a_typed_prefix_leaves_only_matching_labels_with_their_remaining_key(
 
 #[gpui::test]
 async fn clear_removes_every_label_and_fade_and_leaves_the_text(cx: &mut TestAppContext) {
-    let (left, right, cx) = two_editors(cx).await;
+    let (left, right, mut cx) = two_editors(cx).await;
+    let cx = &mut cx;
     let before = (texts(&left, cx), texts(&right, cx));
     let labels = vec![
         labeled(candidate(&left, 0, 10., cx), "a"),
@@ -212,7 +215,8 @@ async fn clear_removes_every_label_and_fade_and_leaves_the_text(cx: &mut TestApp
 
 #[gpui::test]
 async fn clearing_with_a_closed_editor_clears_the_rest(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (center, left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], LEFT, window, cx);
@@ -254,7 +258,8 @@ async fn clearing_with_a_closed_editor_clears_the_rest(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn overlays_are_set_farthest_first(cx: &mut TestAppContext) {
-    let (left, _right, cx) = two_editors(cx).await;
+    let (left, _right, mut cx) = two_editors(cx).await;
+    let cx = &mut cx;
     // Nearest first, as ranked: the candidates are scattered so that neither the buffer order
     // nor the label order is the paint order by accident.
     let labels = vec![

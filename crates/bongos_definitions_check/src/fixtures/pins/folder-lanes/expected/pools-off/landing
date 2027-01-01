@@ -1,0 +1,3 @@
+lanes/lanes.toml: line 11: a pin needs a task
+lanes/lanes.toml: line 12: pin names kind "ghost", which does not exist
+lanes/lanes.toml: line 14: unknown key "bogus" in the lane table

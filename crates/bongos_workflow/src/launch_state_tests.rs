@@ -2,8 +2,7 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use bongos_workflow_model::definition::Node;
-use bongos_workflow_model::{Diagnostic, SpreadLimit};
+use bongos_workflow_model::SpreadLimit;
 
 use crate::extensions::EngineWiring;
 use crate::launch_extras::{NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo};
@@ -18,10 +17,6 @@ impl NodeLaunchExtras for Seam {
             ..NodeLaunchExtrasOutput::default()
         })
     }
-}
-
-fn no_diagnostics(_node: &Node) -> Vec<Diagnostic> {
-    Vec::new()
 }
 
 fn limit(max_branches: u32) -> SpreadLimit {
@@ -56,7 +51,6 @@ fn a_node_started_on_a_background_thread_sees_the_launch_extras_and_secrets() {
     assert!(!wiring.is_engine_only_secret("MY_PAT"));
     wiring.set_node_launch_extras(Seam("first"));
     wiring.set_engine_only_secrets(["MY_PAT".to_string(), String::new()]);
-    wiring.set_needs_validator(no_diagnostics);
     wiring.set_spread_limit(Some(limit(4)));
 
     let (sender, receiver) = channel();
@@ -68,7 +62,6 @@ fn a_node_started_on_a_background_thread_sees_the_launch_extras_and_secrets() {
                 runner.is_engine_only_secret("MY_PAT"),
                 runner.is_engine_only_secret("PROJECT_TOKEN"),
                 runner.is_engine_only_secret(""),
-                runner.needs_validator().is_some(),
                 runner.spread_limit().map(|limit| limit.max_branches),
             ))
             .unwrap();
@@ -79,7 +72,7 @@ fn a_node_started_on_a_background_thread_sees_the_launch_extras_and_secrets() {
     thread.join().unwrap();
     assert_eq!(
         seen,
-        (Some("first".to_string()), true, true, false, true, Some(4))
+        (Some("first".to_string()), true, true, false, Some(4))
     );
 
     // A set during the run is seen by the next start.
@@ -97,15 +90,12 @@ fn two_wirings_keep_their_launch_values_apart() {
     let other = Arc::new(EngineWiring::new());
     one.set_node_launch_extras(Seam("one"));
     one.set_engine_only_secrets(["MY_PAT".to_string()]);
-    one.set_needs_validator(no_diagnostics);
     one.set_spread_limit(Some(limit(2)));
 
     assert_eq!(seam_config(&one), Some("one".to_string()));
     assert_eq!(seam_config(&other), None);
     assert!(one.is_engine_only_secret("MY_PAT"));
     assert!(!other.is_engine_only_secret("MY_PAT"));
-    assert!(one.needs_validator().is_some());
-    assert!(other.needs_validator().is_none());
     assert_eq!(one.spread_limit().map(|limit| limit.max_branches), Some(2));
     assert_eq!(other.spread_limit(), None);
 

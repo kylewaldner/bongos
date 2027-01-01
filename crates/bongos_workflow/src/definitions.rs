@@ -20,9 +20,8 @@ use bongos_work_model::store::Task;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE};
 use bongos_workflow_model::schema::document_from;
 use bongos_workflow_model::{
-    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, Resolved, Severity,
-    ValidationContext, ValidationHook, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source,
-    validate,
+    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, NamedHook, Resolved,
+    Severity, ValidationContext, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source, validate,
 };
 
 /// The work directory under the home directory (`<home>/.bongos`, as `bongos_work::WorkDirs`).
@@ -246,6 +245,8 @@ pub struct DefinitionReport {
     pub dir: PathBuf,
     /// Why the file could not be read or parsed; then there are no diagnostics.
     pub load_error: Option<String>,
+    /// The line of the parse error `load_error` names, when it is one.
+    pub load_line: Option<usize>,
     pub warnings: Vec<Warning>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -379,18 +380,17 @@ fn node_prefix(node: Option<&str>) -> String {
 
 /// Parses and validates the definition in `dir`, with the default [`ValidationContext`] and the
 /// files found in `dir`.
-pub fn check_definition(resolved: &Resolved, needs: NeedsJudge) -> DefinitionReport {
-    check_definition_with(resolved, needs, |_, _| {})
+pub fn check_definition(resolved: &Resolved) -> DefinitionReport {
+    check_definition_with(resolved, |_, _| {})
 }
 
 /// [`check_definition`] with `adjust` completing the [`ValidationContext`] from the parsed
 /// definition before it is validated (a start fills in what it checks itself).
 pub fn check_definition_with(
     resolved: &Resolved,
-    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> DefinitionReport {
-    check_definition_in(resolved, ValidationContext::default(), needs, adjust)
+    check_definition_in(resolved, ValidationContext::default(), adjust)
 }
 
 /// [`check_definition_with`] starting from `base` (the settings' ceilings and network switch)
@@ -399,10 +399,9 @@ pub fn check_definition_with(
 pub fn check_definition_in(
     resolved: &Resolved,
     base: ValidationContext,
-    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> DefinitionReport {
-    check_parsed_in(resolved, base, needs, adjust).0
+    check_parsed_in(resolved, base, adjust).0
 }
 
 /// [`check_definition_in`] that also hands back the parsed definition, `None` when it could not
@@ -410,33 +409,22 @@ pub fn check_definition_in(
 pub fn check_parsed_in(
     resolved: &Resolved,
     base: ValidationContext,
-    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
     let base = ValidationContext {
         prompt_dir: Some(resolved.dir.clone()),
         ..base
     };
-    check_parsed_judging(&FsSource::new(&resolved.dir), resolved, base, needs, adjust)
-}
-
-/// Who judges the nodes' `needs` while a definition is checked.
-#[derive(Clone, Copy)]
-pub enum NeedsJudge {
-    /// Exactly this validator: `None` refuses every `needs` as not available (a check with no
-    /// app, judging under settings of its own). An app's engine gives `EngineWiring::needs_judge`.
-    Exactly(Option<crate::NeedsValidator>),
+    check_parsed_from(&FsSource::new(&resolved.dir), resolved, base, adjust)
 }
 
 /// [`check_parsed_in`] reading the definition's files through `source`, rooted at the definition's
 /// directory: `workflow.toml`, the output-schema documents and the file list. Each file is read
-/// once; `resolved` only names the definition in the report. The nodes' `needs` are judged by
-/// `needs`.
-pub fn check_parsed_judging(
+/// once; `resolved` only names the definition in the report.
+pub fn check_parsed_from(
     source: &dyn DefinitionSource,
     resolved: &Resolved,
     base: ValidationContext,
-    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
     let mut report = DefinitionReport {
@@ -444,6 +432,7 @@ pub fn check_parsed_judging(
         layer: resolved.layer,
         dir: resolved.dir.clone(),
         load_error: None,
+        load_line: None,
         warnings: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -458,6 +447,7 @@ pub fn check_parsed_judging(
     let mut definition = match parse(&text) {
         Ok(definition) => definition,
         Err(error) => {
+            report.load_line = Some(error.line);
             report.load_error = Some(error.to_string());
             return (report, None);
         }
@@ -489,9 +479,8 @@ pub fn check_parsed_judging(
     adjust(&definition, &mut context);
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
-    // A node's `needs` is judged by whoever reads it, or refused when nothing does.
-    let NeedsJudge::Exactly(validator) = needs;
-    let needs = crate::admission::NodeNeeds::check_with(&definition, validator);
+    // A node's `needs` is judged by the rule its key's contributor declared, or refused when none did.
+    let needs = crate::admission::check_needs(&definition, context.needs.as_ref());
     if !needs.is_empty() {
         report.diagnostics.extend(needs);
         report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
@@ -513,7 +502,7 @@ pub fn check_parsed_judging(
     (report, Some(definition))
 }
 
-/// The source a validation hook reads (see [`bongos_workflow_model::ValidationHook`]): the project's
+/// The source a validation hook reads (see [`bongos_workflow_model::NamedHook`]): the project's
 /// definitions, with the definition's own files under `workflows/<name>` wherever they are.
 pub struct HookView<'a> {
     /// The definition's own directory.
@@ -577,7 +566,7 @@ impl DefinitionSource for HookView<'_> {
 /// The diagnostics `hooks` report on `definition`, whose directory is `dir`: they
 /// read the project's definitions, the two folders up, through the filesystem (a [`HookView`]).
 pub fn run_hooks_on_disk(
-    hooks: &[ValidationHook],
+    hooks: &[NamedHook],
     definition: &Definition,
     dir: &Path,
 ) -> Vec<Diagnostic> {
@@ -602,14 +591,12 @@ pub fn run_hooks_on_disk(
 pub fn validate_definitions(
     dirs: &LayerDirs,
     name: Option<&str>,
-    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     validate_definitions_in(
         dirs,
         name,
         &ValidationContext::default(),
-        &DefinitionRuleSet::new(),
-        needs,
+        &DefinitionRuleSet::default(),
     )
 }
 
@@ -620,10 +607,10 @@ pub fn validate_definitions_in(
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
-    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     let check = |resolved: &Resolved| {
-        let (mut report, definition) = check_parsed_in(resolved, context.clone(), needs, |_, _| {});
+        let context = context.clone().with_needs(rules.node_key_rule("needs"));
+        let (mut report, definition) = check_parsed_in(resolved, context, |_, _| {});
         if let Some(definition) = definition {
             report
                 .diagnostics
@@ -696,34 +683,32 @@ impl DefinitionSource for SubSource<'_> {
 /// definitions, so nothing beside it exists for them (no `lanes/`, no `policy/`, no
 /// `project.toml`). Only hooks that read workflow files run fully here (the rebalancer and
 /// projects checks). The lane, policy and pools hooks find nothing to check and report nothing,
-/// silently. For those, use [`validate_project_definitions_judging`], whose source is rooted at the
+/// silently. For those, use [`validate_project_definitions_from`], whose source is rooted at the
 /// project's definitions.
 pub fn validate_definitions_from(
     source: &dyn DefinitionSource,
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
-    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
-    validate_from(source, None, name, context, rules, needs)
+    validate_from(source, None, name, context, rules)
 }
 
 /// [`validate_definitions_from`] over the workflows of a project's definitions: `definitions` is
 /// rooted at `definitions/`, the workflows are its `workflows` folder, and the hooks of `rules`
 /// read the whole definitions (`lanes/`, `policy/`, `project.toml`) through a [`HookView`], as
-/// [`run_hooks_on_disk`] does from a directory. The nodes' `needs` are judged by `needs`.
-pub fn validate_project_definitions_judging(
+/// [`run_hooks_on_disk`] does from a directory.
+pub fn validate_project_definitions_from(
     definitions: &dyn DefinitionSource,
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
-    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     let workflows = SubSource {
         inner: definitions,
         prefix: WORKFLOWS_FOLDER,
     };
-    validate_from(&workflows, Some(definitions), name, context, rules, needs)
+    validate_from(&workflows, Some(definitions), name, context, rules)
 }
 
 /// Checks the definitions of `source` (rooted at a workflows folder); the hooks read `project`
@@ -734,7 +719,6 @@ fn validate_from(
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
-    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     let listing = source
         .list("")
@@ -753,6 +737,7 @@ fn validate_from(
         }
         names.retain(|dir| *dir == name);
     }
+    let context = &context.clone().with_needs(rules.node_key_rule("needs"));
     let mut report = Report::default();
     for dir in names {
         let resolved = Resolved {
@@ -766,7 +751,7 @@ fn validate_from(
             prefix: dir,
         };
         let (mut found, definition) =
-            check_parsed_judging(&view, &resolved, context.clone(), needs, |_, _| {});
+            check_parsed_from(&view, &resolved, context.clone(), |_, _| {});
         if let Some(definition) = definition {
             let hook_view = HookView {
                 own: &view,

@@ -134,8 +134,6 @@ pub(crate) enum OneShot {
     Observing,
     /// The decisions store, its exporter and its approval hook.
     Decisions,
-    /// The `policy` definition folder and the `[policy]` check.
-    Policy,
     /// The checks of a success end and its judge.
     Checks,
     /// The ledger's feed, exporter and writer participant.
@@ -194,14 +192,20 @@ impl Unattended {
     }
 }
 
+/// The folders unattended runs own as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "unattended",
+    contribute,
+};
+
 /// Adds the folders unattended runs own to `set`: `routing`, then `policy` while
-/// `unattended_runs.enabled` is on in `settings`.
+/// `unattended_runs.enabled` is on in the context's settings.
 pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
-    settings: &bongos_project_repo::CheckSettings,
+    context: &bongos_project_repo::RuleContext,
 ) {
-    routing::contribute(set, settings);
-    policy::contribute(set, settings);
+    routing::contribute(set, context);
+    policy::contribute(set, context);
 }
 
 /// Whether `unattended_runs.enabled` is on.
@@ -225,6 +229,7 @@ pub fn init(cx: &mut App) {
         "bongos_workflow::init must run before bongos_unattended::init"
     );
     UnattendedRunsSettings::register(cx);
+    bongos_project_repo::install_contributor(RULES, cx);
     StartRefusalPolicy::set(start_refusal, cx);
     deferred_approvals::register(cx);
     project_default::register(cx);
@@ -261,9 +266,6 @@ fn sync_registration(cx: &mut App) {
     let settings = UnattendedRunsSettings::get_global(cx).clone();
     if Unattended::get_mut(cx).registered.first(OneShot::Decisions) {
         decisions::register(cx);
-    }
-    if Unattended::get_mut(cx).registered.first(OneShot::Policy) {
-        policy::register(cx);
     }
     if Unattended::get_mut(cx).registered.first(OneShot::Checks) {
         run_checks::register(CheckSources::system(), cx);

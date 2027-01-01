@@ -160,6 +160,25 @@ impl SyncTarget {
         Ok(git)
     }
 
+    /// [`SyncTarget::git`] as a [`bongos_project_repo::Git`], for the checkout itself: the
+    /// target's variables, no prompt, and the token's helper alone.
+    fn project_git(&self) -> Result<bongos_project_repo::Git, bongos_project_repo::GitError> {
+        let mut git = bongos_project_repo::Git::locate()?;
+        for (key, value) in &self.envs {
+            git = git.env(key, value);
+        }
+        git = git.env("GIT_ASKPASS", "").config("core.askPass", "");
+        if let Some(helper) = &self.helper {
+            git = git
+                .config("credential.helper", "")
+                .config("credential.helper", helper);
+        }
+        if let Some((name, value)) = &self.token {
+            git = git.secret_env(name, value);
+        }
+        Ok(git)
+    }
+
     /// `text` with the token's value hidden.
     fn redact(&self, text: &str) -> String {
         match self.token.as_ref().and_then(|(_, value)| value.to_str()) {
@@ -365,6 +384,48 @@ pub async fn prepare_start(
             };
             Ok(Cut::Fresh { sha })
         }
+    }
+}
+
+/// Makes sure `origin` of `target` has the group branch `group`, made from `default_branch` when
+/// it has none ([`crate::group_branch::ensure`], through an absent lease, so a racing creator's
+/// branch is adopted). Git runs with the target's variables, token and credential helper, as every
+/// other sync command does ([`SyncTarget::project_git`]). A remote that
+/// cannot be reached refuses with [`FailureReason::RemoteUnreachable`]; any other failure with
+/// [`FailureReason::GroupBranchMissing`], saying what went wrong.
+pub(crate) async fn ensure_group_branch(
+    target: &SyncTarget,
+    group: &str,
+    default_branch: &str,
+) -> Result<(), SyncError> {
+    let missing = |message: String| {
+        SyncError::new(
+            FailureReason::GroupBranchMissing,
+            format!(
+                "the group branch {group} of {} could not be made on {ORIGIN}, so nothing was \
+                 started: {message}",
+                target.repository
+            ),
+        )
+    };
+    let git = target
+        .project_git()
+        .map_err(|error| missing(target.redact(&error.to_string())))?;
+    let repo = crate::group_branch::GroupRepo::new(git, target.checkout(), ORIGIN);
+    match crate::group_branch::ensure(&repo, group, default_branch).await {
+        Ok(_) => Ok(()),
+        Err(crate::group_branch::GroupBranchError::RemoteUnreachable(message)) => {
+            Err(SyncError::new(
+                FailureReason::RemoteUnreachable,
+                format!(
+                    "the group branch {group} of {} could not be made on {ORIGIN}, which could \
+                     not be reached, so nothing was started: {}",
+                    target.repository,
+                    target.redact(&message)
+                ),
+            ))
+        }
+        Err(error) => Err(missing(target.redact(&error.to_string()))),
     }
 }
 
@@ -1059,12 +1120,9 @@ pub async fn run_setup_once(command: &str, worktree: &Path) -> Result<bool, Stri
 /// The git directory of the work tree `worktree`, as `git rev-parse --absolute-git-dir` says;
 /// `None` when git cannot tell.
 async fn git_dir(worktree: &Path) -> Option<PathBuf> {
-    let output = util::command::new_command("git")
+    let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
         .args(["rev-parse", "--absolute-git-dir"])
         .current_dir(worktree)
-        .stdin(util::command::Stdio::null())
-        .stdout(util::command::Stdio::piped())
-        .stderr(util::command::Stdio::piped())
         .output()
         .await
         .ok()?;

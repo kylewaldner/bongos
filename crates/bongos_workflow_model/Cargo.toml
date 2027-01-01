@@ -16,6 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+bongos_definition_reader.workspace = true
 bongos_work_model.workspace = true
 chrono.workspace = true
 jsonschema.workspace = true

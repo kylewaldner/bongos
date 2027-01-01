@@ -100,7 +100,6 @@ fn enabling_disabling_and_enabling_again_registers_each_part_once(cx: &mut TestA
     let all = [
         crate::OneShot::Observing,
         crate::OneShot::Decisions,
-        crate::OneShot::Policy,
         crate::OneShot::Checks,
         crate::OneShot::Ledger,
     ];

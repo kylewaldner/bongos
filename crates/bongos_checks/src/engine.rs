@@ -70,15 +70,17 @@ use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
-use crate::process::StopHandle;
 use crate::run::{CheckRun, LiveState, Now, RunTree};
+use crate::run_table::{Submission, SubmissionOrigin};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, TaskSource, WorkTaskSource};
 use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_task_tree};
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use crate::workflow_node::NodeTry;
 use bongos_confine::protected::ProtectedLocations;
+use bongos_core::cancel::CancelToken;
 
 /// What a run of checks is asked for.
 #[derive(Clone, Debug)]
@@ -262,22 +264,23 @@ pub struct ChecksStatus {
 /// The second trees a run holds now; dropping one releases it.
 pub(crate) type Leases = Rc<RefCell<Vec<Box<dyn SecondTreeLease>>>>;
 
-struct ActiveRun {
-    stop: StopHandle,
-    live: BTreeMap<String, Live>,
-    writer: Arc<StateWriter>,
-    node: Option<(RunId, NodeKey)>,
-    leases: Leases,
+pub(crate) struct ActiveRun {
+    pub(crate) stop: CancelToken,
+    pub(crate) live: BTreeMap<String, Live>,
+    pub(crate) writer: Arc<StateWriter>,
+    pub(crate) node: Option<(RunId, NodeKey)>,
+    pub(crate) leases: Leases,
 }
 
 /// Everything a run needs, gathered before it starts.
+#[derive(Clone)]
 struct Plan {
     request: RunChecksRequest,
     task: TaskChecks,
     rows: Vec<Row>,
     tree: TaskTree,
     writer: Arc<StateWriter>,
-    stop: StopHandle,
+    stop: CancelToken,
     settings: TaskChecksSettings,
     pools: Option<Rc<dyn crate::pools::CheckPools>>,
     /// The locations no job may write, read by the confined parts.
@@ -299,36 +302,23 @@ struct Plan {
 impl Plan {
     /// The plan of one rerun of a check of this run for the flaky registry: clean, with
     /// `params` and `started_by`, stopped through `stop`, on the same trees, leases and settings.
-    fn rerun(&self, params: Params, started_by: StartedBy, stop: StopHandle) -> Plan {
+    fn for_rerun(&self, params: Params, started_by: StartedBy, stop: CancelToken) -> Plan {
         Plan {
             request: RunChecksRequest {
-                task_id: self.request.task_id.clone(),
                 checks: None,
                 clean: true,
                 started_by,
-                node: self.request.node.clone(),
                 params: Some(params),
+                ..self.request.clone()
             },
-            task: self.task.clone(),
             rows: Vec::new(),
-            tree: self.tree.clone(),
-            writer: self.writer.clone(),
             stop,
             // One try per rerun: a rerun with no verdict is inconclusive, not paused and retried.
             settings: TaskChecksSettings {
                 no_verdict_reruns: 0,
                 ..self.settings.clone()
             },
-            pools: self.pools.clone(),
-            protected: self.protected.clone(),
-            trees: self.trees.clone(),
-            clock: self.clock.clone(),
-            now: self.now.clone(),
-            leases: self.leases.clone(),
-            recorded: self.recorded.clone(),
-            file_flaky: self.file_flaky,
-            env: self.env.clone(),
-            rerun_by: self.rerun_by,
+            ..self.clone()
         }
     }
 }
@@ -483,41 +473,15 @@ pub struct ChecksEngine {
     pub(crate) runs: Rc<dyn RunWorktrees>,
     pub(crate) clock: Rc<dyn CheckClock>,
     pub(crate) now: Now,
-    active: BTreeMap<String, ActiveRun>,
-    /// What each task's checks are now, from the last run's keys.
-    current: BTreeMap<String, Current>,
-    /// Counts the writes and refreshes of each task's `current`, so a refresh that a newer
-    /// write or refresh overtook leaves it alone.
-    current_generation: BTreeMap<String, u64>,
+    pub(crate) table: crate::run_table::RunTable,
     /// The live rows in the state store, throttled.
     pub(crate) live_rows: LiveRows,
-    /// Counts drains, so a write scheduled before one is dropped.
-    live_epoch: u64,
-    /// While true no run starts and no live row is written.
-    pub(crate) drained: bool,
     /// The done decider's projects and pins.
     pub(crate) decider: crate::decider::Decider,
-    /// Told when the last active run and the last landing check have ended.
-    pub(crate) idle: Vec<oneshot::Sender<()>>,
-    /// The worktree of each task whose workflow run just completed its todo, by task id, while
-    /// the done decision taken for that completion runs ([`crate::completion`]).
-    pub(crate) completing: BTreeMap<String, TaskTree>,
-    /// The checks landings asked for that run now, by job number ([`crate::landing`]).
-    pub(crate) landing: BTreeMap<u64, crate::landing::LandingRun>,
-    pub(crate) next_landing: u64,
-    /// Receives the jobs of landing checks while the engine lives.
-    pub(crate) landing_jobs: Option<Task<()>>,
-    /// The workflow checks keys in flight, read from each [`crate::workflow_node::ChecksNode`]
-    /// over this engine: whether their checks run, or they wait (for the next repeat, behind
-    /// another run of the task, or for the drain to end). A drain names them all.
-    pub(crate) node_tries: Vec<NodeTries>,
-    /// Files flaky tests and retries what they owe ([`crate::flaky_file`]), made at first use.
-    pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
-    /// Whether the engine follows the changes of the fix queue.
-    pub(crate) flaky_watching: bool,
-    /// Closes the fix items of flaky tests after repeat runs ([`crate::flaky_close`]), made at
-    /// first use.
-    pub(crate) flaky_closer: Option<Rc<crate::flaky_close::Closer>>,
+    /// The checks landings asked for that run now, and their jobs receiver ([`crate::landing`]).
+    pub(crate) landings: crate::landing::Landings,
+    /// The flaky test filer and closer, and whether the fix queue is followed.
+    pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -542,22 +506,11 @@ impl ChecksEngine {
             runs,
             clock,
             now,
-            active: BTreeMap::new(),
-            current: BTreeMap::new(),
-            current_generation: BTreeMap::new(),
+            table: crate::run_table::RunTable::default(),
             live_rows: LiveRows::default(),
-            live_epoch: 0,
-            drained: false,
             decider: crate::decider::Decider::default(),
-            idle: Vec::new(),
-            completing: BTreeMap::new(),
-            landing: BTreeMap::new(),
-            next_landing: 0,
-            landing_jobs: None,
-            node_tries: Vec::new(),
-            flaky_filer: None,
-            flaky_watching: false,
-            flaky_closer: None,
+            landings: crate::landing::Landings::default(),
+            flaky: crate::flaky_registry::FlakyRegistry::default(),
         }
     }
 
@@ -587,8 +540,8 @@ impl ChecksEngine {
     /// The tree of `task`'s own repository: see [`crate::task_tree`] for the order. While the
     /// decision for a run's completion runs, it is that run's worktree.
     pub fn task_tree(&self, task: &TaskChecks, cx: &App) -> Option<TaskTree> {
-        if let Some(tree) = self.completing.get(&task.task_id) {
-            return Some(tree.clone());
+        if let Some(tree) = self.decider.completing_tree(&task.task_id) {
+            return Some(tree);
         }
         let trees = TaskTreesRegistry::get(cx);
         resolve_task_tree(
@@ -668,22 +621,22 @@ impl ChecksEngine {
             None => TreeState::Unavailable,
         };
         let live = self
-            .active
-            .get(task_id)
+            .table
+            .active(task_id)
             .map(|run| run.live.clone())
             .unwrap_or_default();
-        let current = self.current.get(task_id).cloned().unwrap_or_default();
+        let current = self.table.current_of(task_id);
         Some(ChecksStatus {
             section: section(&task.set, &records, &current, &tree, &live),
             live,
-            running: self.active.contains_key(task_id),
+            running: self.table.is_running(task_id),
         })
     }
 
     /// What the task's checks are now, from the last run's keys: the `current` that
     /// [`bongos_checks_model::evidence::satisfied`] reads. Empty before any run.
     pub fn current(&self, task_id: &str) -> Current {
-        self.current.get(task_id).cloned().unwrap_or_default()
+        self.table.current_of(task_id)
     }
 
     /// Recomputes the tree key of each of the task's check rows from its tree as it is now, and
@@ -730,7 +683,7 @@ impl ChecksEngine {
                 return;
             };
             this.update(cx, |engine, cx| {
-                if engine.current_generation.get(&task_id) == Some(&generation) {
+                if engine.table.is_generation(&task_id, generation) {
                     engine.replace_current(&task_id, current, cx);
                 }
             })
@@ -751,10 +704,9 @@ impl ChecksEngine {
 
     /// Sets the task's current keys, telling the views only when they changed.
     fn replace_current(&mut self, task_id: &str, current: Current, cx: &mut Context<Self>) {
-        if self.current.get(task_id) == Some(&current) {
+        if !self.table.replace_current(task_id, current) {
             return;
         }
-        self.current.insert(task_id.to_string(), current);
         cx.emit(ChecksEvent::Changed {
             task_id: task_id.to_string(),
         });
@@ -762,12 +714,7 @@ impl ChecksEngine {
 
     /// The next generation of the task's current keys.
     fn bump_generation(&mut self, task_id: &str) -> u64 {
-        let generation = self
-            .current_generation
-            .entry(task_id.to_string())
-            .or_default();
-        *generation += 1;
-        *generation
+        self.table.bump_generation(task_id)
     }
 
     /// Every record of the task, oldest first; none when the task is unknown.
@@ -781,7 +728,7 @@ impl ChecksEngine {
     pub fn dump(&self, task_id: &str, cx: &App) -> Option<String> {
         let task = self.task(task_id, cx)?;
         let status = self.status(task_id, cx)?;
-        let current = self.current.get(task_id).cloned().unwrap_or_default();
+        let current = self.table.current_of(task_id);
         Some(dump_text(
             &task,
             self.task_tree(&task, cx).as_ref(),
@@ -793,7 +740,7 @@ impl ChecksEngine {
 
     /// Whether a run of the task is live.
     pub fn is_running(&self, task_id: &str) -> bool {
-        self.active.contains_key(task_id)
+        self.table.is_running(task_id)
     }
 
     /// The task workflow run `run` works on, as the workflow engine knows it.
@@ -804,13 +751,13 @@ impl ChecksEngine {
     /// The workflow node (a `use = "checks"` node) the task's live run is for; `None` when no
     /// run is live or it is a manual one.
     pub fn node_of(&self, task_id: &str) -> Option<&(RunId, NodeKey)> {
-        self.active.get(task_id)?.node.as_ref()
+        self.table.active(task_id)?.node.as_ref()
     }
 
     /// The live run for workflow node `key` of run `run`: its task, and what each of its checks
     /// is doing now.
     pub fn node_live(&self, run: &str, key: &NodeKey) -> Option<(&str, &BTreeMap<String, Live>)> {
-        self.active.iter().find_map(|(task_id, active)| {
+        self.table.active_runs().find_map(|(task_id, active)| {
             let (node_run, node_key) = active.node.as_ref()?;
             (node_run == run && node_key == key).then_some((task_id.as_str(), &active.live))
         })
@@ -894,7 +841,7 @@ impl ChecksEngine {
             .filter(|record| {
                 !record.is_finished()
                     && !matches!(record.started_by, StartedBy::Landing { .. })
-                    && !self.active.contains_key(&record.task_id)
+                    && !self.table.is_running(&record.task_id)
             })
             .flat_map(|record| record.parts)
             .collect();
@@ -907,9 +854,9 @@ impl ChecksEngine {
     /// Stops the run of the task: the part that runs is stopped and no further check starts.
     /// False when no run is live.
     pub fn cancel(&mut self, task_id: &str) -> bool {
-        match self.active.get(task_id) {
+        match self.table.active(task_id) {
             Some(run) => {
-                run.stop.stop();
+                run.stop.cancel();
                 true
             }
             None => false,
@@ -979,7 +926,7 @@ impl ChecksEngine {
         request: RunChecksRequest,
         task: TaskChecks,
         recorded: RecordedTrees,
-        stop: StopHandle,
+        stop: CancelToken,
         leases: Leases,
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
@@ -988,10 +935,10 @@ impl ChecksEngine {
         let Some(first) = recorded.trees.first() else {
             return Err(Refusal::NoTree { task: task.name });
         };
-        if self.drained {
+        if self.table.is_drained() {
             return Err(Refusal::Draining { task: task.name });
         }
-        if self.active.contains_key(&request.task_id) {
+        if self.table.is_running(&request.task_id) {
             return Err(Refusal::Running { task: task.name });
         }
         let tree = TaskTree {
@@ -1029,7 +976,7 @@ impl ChecksEngine {
     fn launch(&mut self, plan: Plan, cx: &mut Context<Self>) -> Task<RunReport> {
         let task_id = plan.request.task_id.clone();
         self.live_rows.adopt(&plan.writer);
-        self.active.insert(
+        self.table.insert_active(
             task_id.clone(),
             ActiveRun {
                 stop: plan.stop.clone(),
@@ -1049,13 +996,13 @@ impl ChecksEngine {
         cx.spawn(async move |this, cx| {
             let outcome = execute(plan, &this, cx).await;
             this.update(cx, |engine, cx| {
-                engine.active.remove(&id);
+                engine.table.remove_active(&id);
                 if refresh {
                     // The tree may have changed while the run ran.
                     engine.refresh_current(&id, cx).detach();
                 }
                 engine.live_rows.release(&id);
-                engine.tell_idle();
+                engine.tell_idle(cx);
                 // A closing the task's run kept waiting is tried again now that it ended.
                 engine.flaky_close_after_run(&id, cx);
                 cx.emit(ChecksEvent::Changed {
@@ -1110,42 +1057,39 @@ impl ChecksEngine {
     /// exiting, its pool lease may still be held, its temporary tree may not be removed yet and
     /// its record may not yet hold the stopped part; those settle when the run ends.
     pub fn drain(&mut self, cx: &mut Context<Self>) -> Task<Vec<(RunId, NodeKey)>> {
-        self.drained = true;
-        self.live_epoch += 1;
+        self.table.set_drained(true);
+        self.live_rows.bump_epoch();
         // At once, so an undrain before this resolves starts from no stale row and no write
         // left scheduled for a dropped timer.
         self.live_rows.clear_all();
         self.decider.forget_holds();
         let mut stopped = Vec::new();
         let mut leases = Vec::new();
-        for run in self.active.values() {
+        for run in self.table.active_runs().map(|(_, run)| run) {
             leases.push(run.leases.clone());
-            run.stop.stop();
+            run.stop.cancel();
             if let Some(node) = &run.node {
                 stopped.push(node.clone());
             }
         }
         // A group run still making its trees ready holds its leases outside any active run.
         for group in self.decider.group_holds.values() {
-            group.stop.stop();
+            group.stop.cancel();
             leases.push(group.leases.clone());
         }
-        for run in self.landing.values_mut() {
-            run.moving = true;
-            run.stop.stop();
-        }
-        let ended = if self.active.is_empty() && self.landing.is_empty() {
+        self.landings.mark_moving();
+        let ended = if self.table.no_active() && self.landings.is_empty() {
             None
         } else {
             let (sender, receiver) = oneshot::channel();
-            self.idle.push(sender);
+            self.table.push_idle(sender);
             Some(receiver)
         };
         let grace = Duration::from_secs(u64::from(
             TaskChecksSettings::get_global(cx).kill_grace_seconds,
         ));
         let bound = self.clock.sleep(grace);
-        let node_tries = self.node_tries.clone();
+        let node_tries = self.table.node_tries();
         cx.spawn(async move |_, _| {
             if let Some(ended) = ended {
                 let mut ended = ended.fuse();
@@ -1183,10 +1127,104 @@ impl ChecksEngine {
         })
     }
 
-    /// Tells those waiting for the engine to be idle, once no run and no landing check is left.
-    pub(crate) fn tell_idle(&mut self) {
-        if self.active.is_empty() && self.landing.is_empty() {
-            for idle in self.idle.drain(..) {
+    /// Runs the checks of the request once the engine takes runs and the task has no live run,
+    /// after every run submitted before it ([`Self::start`] refuses one then). The returned task
+    /// resolves with the report, a refusal of another kind included; the run goes on if it is
+    /// dropped.
+    pub fn submit(&mut self, request: RunChecksRequest, cx: &mut Context<Self>) -> Task<RunReport> {
+        let (reply, report) = oneshot::channel();
+        let task_id = request.task_id.clone();
+        self.table.push_waiting(Submission {
+            task_id: task_id.clone(),
+            origin: SubmissionOrigin::Direct { request, reply },
+        });
+        self.start_ready(cx);
+        cx.background_spawn(async move {
+            report.await.unwrap_or(RunReport {
+                task_id,
+                outcome: RunOutcome::Ran {
+                    results: Vec::new(),
+                    cancelled: true,
+                },
+            })
+        })
+    }
+
+    /// Queues a workflow checks node's try behind the runs submitted before it, and starts what
+    /// can start. A try that cannot run at all is answered at once.
+    pub(crate) fn submit_try(&mut self, node_try: NodeTry, cx: &mut Context<Self>) {
+        if let Some(submission) = node_try.submission(self, cx) {
+            self.table.push_waiting(submission);
+            self.start_ready(cx);
+        }
+    }
+
+    /// Starts the waiting submissions that can start now, oldest first
+    /// ([`RunTable::next_ready`]): when a submission arrives, a run ends or the engine
+    /// undrains. A submission that fails to start is answered and the next one is considered.
+    /// With task checks off, every waiting node try is answered so.
+    ///
+    /// [`RunTable::next_ready`]: crate::run_table::RunTable::next_ready
+    pub(crate) fn start_ready(&mut self, cx: &mut Context<Self>) {
+        if !TaskChecksSettings::get_global(cx).enabled {
+            for submission in self.table.take_waiting_tries() {
+                if let Some(back) = self.start_submission(submission, cx) {
+                    self.table.push_waiting(back);
+                }
+            }
+        }
+        let mut from = 0;
+        while let Some((index, submission)) = self.table.next_ready(from) {
+            match self.start_submission(submission, cx) {
+                Some(back) => {
+                    self.table.put_back(index, back);
+                    from = index + 1;
+                }
+                None => from = index,
+            }
+        }
+    }
+
+    /// Starts one submission; `Some` when it waits on after all.
+    fn start_submission(
+        &mut self,
+        submission: Submission,
+        cx: &mut Context<Self>,
+    ) -> Option<Submission> {
+        let Submission { task_id, origin } = submission;
+        match origin {
+            SubmissionOrigin::Node(node_try) => {
+                node_try.start(self, cx).map(|node_try| Submission {
+                    task_id,
+                    origin: SubmissionOrigin::Node(node_try),
+                })
+            }
+            SubmissionOrigin::Direct { request, reply } => match self.start(request.clone(), cx) {
+                Ok(report) => {
+                    cx.background_spawn(async move {
+                        reply.send(report.await).ok();
+                    })
+                    .detach();
+                    None
+                }
+                Err(Refusal::Running { .. } | Refusal::Draining { .. }) => Some(Submission {
+                    task_id,
+                    origin: SubmissionOrigin::Direct { request, reply },
+                }),
+                Err(refusal) => {
+                    reply.send(RunReport::refused(&task_id, refusal)).ok();
+                    None
+                }
+            },
+        }
+    }
+
+    /// Starts the waiting submissions that can start now ([`Self::start_ready`]), then tells
+    /// those waiting for the engine to be idle, once no run and no landing check is left.
+    pub(crate) fn tell_idle(&mut self, cx: &mut Context<Self>) {
+        self.start_ready(cx);
+        if self.table.no_active() && self.landings.is_empty() {
+            for idle in self.table.take_idle() {
                 idle.send(()).ok();
             }
         }
@@ -1196,25 +1234,26 @@ impl ChecksEngine {
     /// with [`ChecksEvent::Undrained`]: a workflow checks node the drain stopped starts again
     /// from its kept parts.
     pub fn undrain(&mut self, cx: &mut Context<Self>) {
-        self.drained = false;
+        self.table.set_drained(false);
         // The drain cleared the hold rows: the decider writes them again.
         self.decider.poke_all();
+        self.start_ready(cx);
         cx.emit(ChecksEvent::Undrained);
     }
 
     /// Whether the engine is drained.
     pub fn is_drained(&self) -> bool {
-        self.drained
+        self.table.is_drained()
     }
 
     /// Writes `row` as the live row of `check` of `task_id`, at most once per task per
     /// `task_checks.live_write_ms`; a later row of the same task waits and replaces earlier
     /// ones.
     fn write_live(&mut self, task_id: &str, check: &str, row: LiveRow, cx: &mut Context<Self>) {
-        if self.drained {
+        if self.table.is_drained() {
             return;
         }
-        let Some(writer) = self.active.get(task_id).map(|run| run.writer.clone()) else {
+        let Some(writer) = self.table.active(task_id).map(|run| run.writer.clone()) else {
             return;
         };
         let interval =
@@ -1233,12 +1272,12 @@ impl ChecksEngine {
             Flush::Now => self.flush_live(task_id),
             Flush::After(wait) => {
                 let wait = self.clock.sleep(wait);
-                let epoch = self.live_epoch;
+                let epoch = self.live_rows.epoch();
                 let task_id = task_id.to_string();
                 cx.spawn(async move |this, cx| {
                     wait.await;
                     this.update(cx, |engine, _| {
-                        if engine.live_epoch == epoch {
+                        if engine.live_rows.epoch() == epoch {
                             engine.flush_live(&task_id);
                         }
                     })
@@ -1251,13 +1290,13 @@ impl ChecksEngine {
     }
 
     fn flush_live(&mut self, task_id: &str) {
-        if self.drained {
+        if self.table.is_drained() {
             return;
         }
         if let Err(error) = self.live_rows.flush(task_id, self.clock.now()) {
             log::error!("writing the live rows of checks: {error:#}");
         }
-        if !self.active.contains_key(task_id) {
+        if !self.table.is_running(task_id) {
             self.live_rows.release(task_id);
         }
     }
@@ -1309,10 +1348,10 @@ impl ChecksEngine {
         } = prepared;
         let rows = plan_rows(&task, request.checks.as_deref())?;
         let writer = writer_of(&task)?;
-        if self.drained {
+        if self.table.is_drained() {
             return Err(Refusal::Draining { task: task.name });
         }
-        if self.active.contains_key(&request.task_id) {
+        if self.table.is_running(&request.task_id) {
             return Err(Refusal::Running { task: task.name });
         }
         Ok(Plan {
@@ -1321,7 +1360,7 @@ impl ChecksEngine {
             rows,
             tree,
             writer,
-            stop: StopHandle::default(),
+            stop: CancelToken::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
             protected: bongos_project_repo::project_hooks(cx)
@@ -1389,7 +1428,7 @@ impl ChecksEngine {
                 }),
                 None => None,
             };
-            if let Some(run) = self.active.get_mut(task_id) {
+            if let Some(run) = self.table.active_mut(task_id) {
                 match live {
                     Some(live) => run.live.insert(check.to_string(), live),
                     None => run.live.remove(check),
@@ -1414,7 +1453,7 @@ impl ChecksEngine {
 
     /// The parts of the check's unfinished record that have ended: the ones a run keeps.
     fn kept_parts(&self, task_id: &str, check: &str) -> u32 {
-        let Some(run) = self.active.get(task_id) else {
+        let Some(run) = self.table.active(task_id) else {
             return 0;
         };
         let records = run
@@ -1443,7 +1482,7 @@ impl ChecksEngine {
         verdict: &Verdict,
         cx: &mut Context<Self>,
     ) {
-        if let Some(run) = self.active.get_mut(task_id) {
+        if let Some(run) = self.table.active_mut(task_id) {
             run.live.remove(check);
         }
         let row = LiveRow::Ended {
@@ -1453,11 +1492,7 @@ impl ChecksEngine {
         self.write_live(task_id, check, row, cx);
         if let Some(state) = state {
             self.bump_generation(task_id);
-            self.current
-                .entry(task_id.to_string())
-                .or_default()
-                .checks
-                .insert(check.to_string(), state);
+            self.table.set_check_state(task_id, check, state);
         }
         cx.emit(ChecksEvent::Finished {
             task_id: task_id.to_string(),
@@ -1465,7 +1500,7 @@ impl ChecksEngine {
             verdict: verdict.clone(),
         });
         // A project run's pass may count toward closing a flaky test's item.
-        let writer = self.active.get(task_id).map(|run| run.writer.clone());
+        let writer = self.table.active(task_id).map(|run| run.writer.clone());
         self.flaky_count_project_run(task_id, writer, cx);
     }
 }
@@ -1509,7 +1544,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
     };
     let mut cancelled = false;
     for row in &plan.rows {
-        if plan.stop.is_stopped() {
+        if plan.stop.is_cancelled() {
             cancelled = true;
             break;
         }
@@ -1691,7 +1726,7 @@ pub(crate) async fn classify_and_file<F, Fut>(
     cx: &mut AsyncApp,
 ) -> Classified
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let pin = failed.pin;
@@ -1721,11 +1756,11 @@ async fn run_rerun(
     pin: &Arc<Pin>,
     params: Params,
     started_by: StartedBy,
-    stop: StopHandle,
+    stop: CancelToken,
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Option<EvidenceRecord> {
-    let rerun = plan.rerun(params, started_by, stop);
+    let rerun = plan.for_rerun(params, started_by, stop);
     let name = &row.decl.name;
     let (sender, messages) = mpsc::unbounded();
     let mut leftovers = Leftovers::default();
@@ -1938,7 +1973,7 @@ async fn base_trees(
     protected.push(task.project.location().repository.as_path());
     let mut trees = Vec::with_capacity(tips.len());
     for (tip, commit) in tips.iter().zip(commits) {
-        if plan.stop.is_stopped() {
+        if plan.stop.is_cancelled() {
             return Err(NoVerdictReason::Cancelled);
         }
         let answer = plan
@@ -1960,7 +1995,7 @@ async fn base_trees(
                         LentTreeError::Failed(why) => NoVerdictReason::StartFailed(why),
                     })?;
                 plan.leases.borrow_mut().push(lease);
-                if plan.stop.is_stopped() {
+                if plan.stop.is_cancelled() {
                     return Err(NoVerdictReason::Cancelled);
                 }
                 trees.push(RepoTree {
@@ -2224,4 +2259,94 @@ fn check_run(
         sandbox_probe: None,
     };
     Ok(check_run)
+}
+
+#[cfg(test)]
+mod for_rerun_tests {
+    use super::*;
+    use crate::engine_tests::{TASK, World};
+    use gpui::TestAppContext;
+
+    /// The plan of a rerun as it was built by hand, field by field.
+    fn built_by_hand(
+        plan: &Plan,
+        params: Params,
+        started_by: StartedBy,
+        stop: CancelToken,
+    ) -> Plan {
+        Plan {
+            request: RunChecksRequest {
+                task_id: plan.request.task_id.clone(),
+                checks: None,
+                clean: true,
+                started_by,
+                node: plan.request.node.clone(),
+                params: Some(params),
+            },
+            task: plan.task.clone(),
+            rows: Vec::new(),
+            tree: plan.tree.clone(),
+            writer: plan.writer.clone(),
+            stop,
+            settings: TaskChecksSettings {
+                no_verdict_reruns: 0,
+                ..plan.settings.clone()
+            },
+            pools: plan.pools.clone(),
+            trees: plan.trees.clone(),
+            clock: plan.clock.clone(),
+            now: plan.now.clone(),
+            leases: plan.leases.clone(),
+            recorded: plan.recorded.clone(),
+            file_flaky: plan.file_flaky,
+            env: plan.env.clone(),
+            rerun_by: plan.rerun_by,
+            protected: plan.protected.clone(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_rerun_plan_is_the_hand_built_one(cx: &mut TestAppContext) {
+        let world = World::new(cx, true);
+        let mut request = RunChecksRequest::person(TASK);
+        request.checks = Some(vec!["docs".to_string()]);
+        let plan = world.engine.read_with(cx, |engine, cx| {
+            let prepared = engine.prepare_run(&request, cx).unwrap();
+            let mut plan = engine.plan(request.clone(), prepared, cx).unwrap();
+            plan.env = Some(vec![("A".to_string(), "b".to_string())]);
+            plan.file_flaky = false;
+            plan
+        });
+        assert!(!plan.rows.is_empty());
+        let params = Params {
+            items: vec!["one".to_string()],
+            repeat_index: Some(2),
+            tree: None,
+            at: Some("abc".to_string()),
+            flaky_rerun: true,
+        };
+        let started_by = StartedBy::GroupDecision;
+        let stop = CancelToken::default();
+        let new = plan.for_rerun(params.clone(), started_by.clone(), stop.clone());
+        let old = built_by_hand(&plan, params, started_by, stop);
+
+        assert_eq!(format!("{:?}", new.request), format!("{:?}", old.request));
+        assert_eq!(new.task.task_id, old.task.task_id);
+        assert_eq!(new.task.name, old.task.name);
+        assert_eq!(new.task.worktree, old.task.worktree);
+        assert!(new.rows.is_empty() && old.rows.is_empty());
+        assert_eq!(new.tree, old.tree);
+        assert!(Arc::ptr_eq(&new.writer, &old.writer));
+        assert_eq!(new.settings, old.settings);
+        assert_eq!(new.settings.no_verdict_reruns, 0);
+        assert_eq!(new.pools.is_some(), old.pools.is_some());
+        assert_eq!(new.trees.is_some(), old.trees.is_some());
+        assert!(Rc::ptr_eq(&new.clock, &old.clock));
+        assert!(Rc::ptr_eq(&new.leases, &old.leases));
+        assert!(Rc::ptr_eq(&new.leases, &plan.leases));
+        assert_eq!(new.file_flaky, old.file_flaky);
+        assert_eq!(new.env, old.env);
+        assert_eq!(new.rerun_by, old.rerun_by);
+        assert!(new.recorded.is_none() && old.recorded.is_none());
+    }
 }

@@ -5,7 +5,7 @@ use bongos_project_repo_model::{ChangeSummary, CompatibilityMark, FileChange};
 use tempfile::TempDir;
 
 use crate::compatibility_mark::{COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck};
-use crate::heal_approval::Switch;
+use crate::heal::heal_approval::Switch;
 
 /// A checkout with `files` (relative to `definitions/`).
 fn checkout(files: &[(&str, &str)]) -> TempDir {

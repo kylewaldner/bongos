@@ -1,0 +1,52 @@
+[package]
+name = "bongos_test_window"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_test_window.rs"
+doctest = false
+
+# The library is empty unless the `test-support` feature is on or this crate's own tests build, so a
+# normal build (and the app's feature set) never turns on a dependency's test-support. Dependents list
+# this crate under [dev-dependencies] with `features = ["test-support"]`.
+[features]
+test-support = [
+    "editor/test-support",
+    "fs/test-support",
+    "gpui/test-support",
+    "project/test-support",
+    "settings/test-support",
+    "theme/test-support",
+    "theme_settings/test-support",
+    "workspace/test-support",
+]
+
+[dependencies]
+anyhow.workspace = true
+bongos_buffers_model.workspace = true
+editor.workspace = true
+fs.workspace = true
+gpui.workspace = true
+project.workspace = true
+settings.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+breadcrumbs.workspace = true
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+theme_settings = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

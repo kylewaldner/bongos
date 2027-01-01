@@ -599,6 +599,50 @@ from = ["env"]
     )));
 }
 
+#[test]
+fn the_project_env_is_the_all_scope_variables_with_no_lane() {
+    let text = desk(2, "on", 25)
+        + r#"
+[[variable]]
+scope = "all"
+name = "CLAUDE_CODE_OAUTH_TOKEN"
+secret = "CLAUDE_TOKEN"
+
+[[variable]]
+scope = "kind:build"
+name = "KIND_ONLY"
+value = "k"
+
+[[variable]]
+scope = "lane:build-1"
+name = "LANE_ONLY"
+value = "l"
+
+[secrets.CLAUDE_TOKEN]
+from = ["env"]
+"#;
+    let at = CommitProfiles::from_files(&files(&text));
+    let profile = at.profiles["desk"].clone();
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: at.kinds.as_ref(),
+    };
+    let answer = |name: &str| Some(format!("value-of-{name}"));
+    let env = values.project_env("p", &machine(), &answer, &EngineOnlySecrets::default());
+    assert_eq!(
+        env,
+        [
+            set("FLAG", "on"),
+            EnvEdit::secret(
+                "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+                "CLAUDE_TOKEN".to_string(),
+                "value-of-CLAUDE_TOKEN".to_string()
+            )
+        ]
+    );
+}
+
 #[gpui::test]
 async fn a_variable_bound_to_an_engine_only_secret_is_a_problem_of_the_lane(
     cx: &mut TestAppContext,
@@ -753,7 +797,8 @@ async fn pool_sizes_guards_and_schedules_follow_masters_commit(cx: &mut TestAppC
             .hook_script(PROJECT, &lane("build", 1), "before_job")
             .is_none()
     );
-    assert!(pools.trigger_env(PROJECT, "nightly").is_empty());
+    // Nothing is installed for the timer: only the project's `all` variables come back.
+    assert_eq!(pools.trigger_env(PROJECT, "nightly"), [set("FLAG", "on")]);
 
     repos.commit("c2", files(&rooted("/r/{repo}", 5, 8, "05:00")));
     repos.land("c2");

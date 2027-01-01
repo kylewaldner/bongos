@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_diagram_model::Diagram;
 use bongos_diagram_model::notes::note_path;
-use bongos_review::strip::describe_artifacts;
+use bongos_review_ui::strip::describe_artifacts;
 use bongos_work::{WorkStore, WriteError, WriteOutcome};
 use bongos_work_model::artifacts::{artifact_key, manifest_visibility, normalize};
 use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write};

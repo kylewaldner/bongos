@@ -1,39 +1,7 @@
-use std::sync::Mutex;
-use std::time::Duration;
-
+use bongos_core::time::FakeClock;
 use bongos_forge::{CallOptions, FakeForge, Forge, ForgeError, RepoInfo, RepoRef};
 
-use crate::retry::{BACKOFF, Clock, RetryingForge};
-
-/// A clock that advances only when something sleeps on it.
-pub(crate) struct FakeClock {
-    now: Mutex<Duration>,
-    sleeps: Mutex<Vec<Duration>>,
-}
-
-impl FakeClock {
-    pub(crate) fn new() -> Self {
-        Self {
-            now: Mutex::new(Duration::ZERO),
-            sleeps: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn sleeps(&self) -> Vec<Duration> {
-        self.sleeps.lock().unwrap().clone()
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.now.lock().unwrap() += duration;
-        self.sleeps.lock().unwrap().push(duration);
-    }
-}
+use crate::retry::{BACKOFF, RetryingForge};
 
 fn info() -> RepoInfo {
     RepoInfo {
@@ -125,4 +93,68 @@ fn a_write_is_never_repeated() {
     let result = retrying.workflow_enable(&CallOptions::default(), &slug(), "lane.yml");
     assert_eq!(result, Err(ForgeError::Offline));
     assert_eq!(forge.calls().len(), 1);
+}
+
+#[test]
+fn a_read_that_failed_with_a_classified_5xx_is_retried() {
+    let error = bongos_forge::classify(Some(1), "HTTP 502: Bad Gateway");
+    let forge = FakeForge::new();
+    forge.push_repo_view(Err(error));
+    forge.push_repo_view(Ok(info()));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 3, 0);
+    let result = retrying.repo_view(&CallOptions::default(), &slug());
+    assert_eq!(result, Ok(info()));
+    assert_eq!(repo_view_calls(&forge), 2);
+    assert_eq!(clock.sleeps(), [BACKOFF]);
+}
+
+#[test]
+fn a_write_that_failed_with_a_classified_5xx_is_not_repeated() {
+    let error = bongos_forge::classify(Some(1), "HTTP 503: Service Unavailable");
+    let forge = FakeForge::new();
+    forge.default_workflow_enable(Err(error.clone()));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 5, 0);
+    let result = retrying.workflow_enable(&CallOptions::default(), &slug(), "lane.yml");
+    assert_eq!(result, Err(error));
+    assert_eq!(forge.calls().len(), 1);
+    assert!(clock.sleeps().is_empty());
+}
+
+#[test]
+fn list_dir_is_forwarded_and_a_none_answer_is_not_retried() {
+    let forge = FakeForge::new();
+    forge.push_list_dir(Ok(None));
+    forge.push_list_dir(Ok(Some(vec!["a/x".into()])));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 4, 0);
+    let opts = CallOptions::default();
+    assert_eq!(retrying.list_dir(&opts, &slug(), "a"), Ok(None));
+    assert_eq!(
+        retrying.list_dir(&opts, &slug(), "a"),
+        Ok(Some(vec!["a/x".into()]))
+    );
+    assert!(clock.sleeps().is_empty());
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].args, ["owner/app", "a"]);
+}
+
+#[test]
+fn list_dir_retries_only_a_transient_error() {
+    let forge = FakeForge::new();
+    forge.push_list_dir(Err(ForgeError::Offline));
+    forge.push_list_dir(Ok(Some(Vec::new())));
+    forge.push_list_dir(Err(ForgeError::Other("x".into())));
+    forge.push_list_dir(Ok(None));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 4, 0);
+    let opts = CallOptions::default();
+    assert_eq!(retrying.list_dir(&opts, &slug(), "a"), Ok(Some(Vec::new())));
+    assert_eq!(
+        retrying.list_dir(&opts, &slug(), "a"),
+        Err(ForgeError::Other("x".into()))
+    );
+    assert_eq!(forge.calls().len(), 3);
 }

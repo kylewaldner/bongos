@@ -1,0 +1,10 @@
+schema = 1
+
+[[kind]]
+name = "build"
+count = 2
+rules = ["implement"]
+pulls = [{ queue = "tasked", workflow = "implement" }, { queue = "ghost", workflow = "implement" }]
+
+[rules.implement]
+workflow = "implement"

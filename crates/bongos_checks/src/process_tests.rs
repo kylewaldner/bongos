@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use bongos_checks_model::decl::CheckDecl;
 use bongos_checks_model::evidence::{PartRecord, TreeKind};
 use bongos_checks_model::verdict::{Exit, NoVerdictReason, Verdict};
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo::ProjectRepo;
 use futures::executor::block_on;
 use tempfile::TempDir;
@@ -14,7 +15,7 @@ use tempfile::TempDir;
 use crate::output::{OutputSink, cut_marker};
 use crate::pin::Pin;
 use crate::process::{
-    PartOutcome, PartScope, PartSpec, PartStart, StopHandle, kill_orphan_parts, part_env, run_part,
+    PartOutcome, PartScope, PartSpec, PartStart, kill_orphan_parts, part_env, run_part,
 };
 use crate::test_support::{commit_everything, fixture_project, new_copy, person, write_definition};
 use crate::trees::{EnvBase, SecondTree, TaskTrees};
@@ -101,7 +102,7 @@ impl Fixture {
             result_limit: 64 * 1024,
             budget: None,
             kill_grace: Duration::from_secs(5),
-            stop: StopHandle::default(),
+            stop: CancelToken::default(),
             on_start: None,
             confinement: None,
         }
@@ -524,7 +525,7 @@ fn output_is_readable_while_the_part_runs() {
     wait_for("the first line", || {
         std::fs::read_to_string(&output).is_ok_and(|text| text.contains("first line"))
     });
-    stop.stop();
+    stop.cancel();
     let outcome = running.join().unwrap();
     assert_eq!(
         outcome.verdict,
@@ -653,7 +654,7 @@ fn cancel_ends_a_script_ignoring_sigterm_and_its_detached_child_within_the_grace
     assert!(process_alive(leader.pid));
 
     let cancelled = Instant::now();
-    stop.stop();
+    stop.cancel();
     let outcome = running.join().unwrap();
     let took = cancelled.elapsed();
     // SIGTERM is ignored, so only the SIGKILL one second before the end of the grace ends it.
@@ -832,6 +833,45 @@ fn a_confined_check_builds_into_declared_directories() {
         !scratch.exists(),
         "the part's scratch is removed at the end"
     );
+}
+
+/// The project's scripts (`script/bongos/env.sh`, `lib.sh`) put temp files, smoke runs and logs
+/// under `$BONGOS_WORKSPACE/scratch`; in a confined check that workspace is read-only, so they
+/// must fall back to the check's own `TMPDIR`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_check_sourcing_the_project_env_writes_its_scratch_under_the_check_tmpdir() {
+    let fixture = fixture();
+    if !sandbox_available(&fixture) {
+        return;
+    }
+    let _registry = own_registry(&fixture);
+    let workspace = fixture.root.path().join("workspace");
+    for dir in ["scratch", "rustup", "cargo", "target"] {
+        std::fs::create_dir_all(workspace.join(dir)).unwrap();
+    }
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/bongos");
+    let body = format!(
+        "set -e\n\
+         export BONGOS_WORKSPACE={workspace} CARGO_TARGET_DIR={workspace}/target BONGOS_NO_MOLD=1\n\
+         unset BONGOS_TMPDIR BONGOS_SMOKE_SCRATCH BONGOS_LOG_DIR\n\
+         . {scripts}/env.sh\n\
+         . {scripts}/lib.sh\n\
+         mkdir -p \"$BONGOS_LOG_DIR\" \"$BONGOS_SMOKE_SCRATCH/run\"\n\
+         touch \"$BONGOS_LOG_DIR/log\" \"$BONGOS_SMOKE_SCRATCH/run/out\" \"$BONGOS_TMPDIR/t\" \"$TMPDIR/u\"\n",
+        workspace = workspace.display(),
+        scripts = scripts.display()
+    );
+    let script_file = fixture.root.path().join("env-check.bash");
+    std::fs::write(&script_file, body).unwrap();
+    let spec = confined_spec(
+        &fixture,
+        shell("env", &format!("bash {}", script_file.display())),
+        &[],
+    );
+    let output = spec.output.clone();
+    let outcome = block_on(run_part(spec));
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", output_text(&output));
 }
 
 #[test]

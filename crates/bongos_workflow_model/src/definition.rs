@@ -6,9 +6,9 @@
 //! keys added by later features load today.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
 use std::sync::Arc;
 
+use bongos_definition_reader::LineIndex;
 use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
@@ -23,6 +23,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "name",
     "description",
     "start",
+    "token",
     "dispatcher",
     "instances",
     "inputs",
@@ -60,6 +61,7 @@ const NODE_KEYS: &[&str] = &[
     "permissions",
     "gate",
     "use",
+    "token",
     "with",
     "polls",
     "agent",
@@ -97,6 +99,36 @@ pub const CHECKS_FAILING_TESTS: &str = "failing_tests";
 /// The optional field of a checks node's output: how many failing tests `failing_tests` left out.
 pub const CHECKS_FAILING_TESTS_MORE: &str = "failing_tests_more";
 
+/// The optional field of a checks node's output: the bounded tail of the captured output of the
+/// failed checks' failing parts, each under a header naming the check, part and log path. Only
+/// a failed node has it.
+pub const CHECKS_FAILING_OUTPUT: &str = "failing_output";
+/// The optional field of a checks node's output: the path of a copy of `failing_output` inside
+/// the run's worktree, which an agent node can read. Only a failed node in a worktree has it.
+pub const CHECKS_FAILING_OUTPUT_FILE: &str = "failing_output_file";
+
+/// The optional `failing_output` field of a checks node's output, on `line`.
+pub fn checks_failing_output_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_OUTPUT.to_string(),
+        line,
+        field_type: FieldType::Text,
+        optional: true,
+        outcome: None,
+    }
+}
+
+/// The optional `failing_output_file` field of a checks node's output, on `line`.
+pub fn checks_failing_output_file_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_OUTPUT_FILE.to_string(),
+        line,
+        field_type: FieldType::Text,
+        optional: true,
+        outcome: None,
+    }
+}
+
 /// The optional `failing_tests` field of a checks node's output, on `line`.
 pub fn checks_failing_tests_field(line: usize) -> OutputField {
     OutputField {
@@ -131,7 +163,8 @@ pub fn checks_cleared_field(line: usize) -> OutputField {
 }
 
 /// The fixed output of a checks node, every field on `line`: the five required fields and the
-/// optional `cleared`, `failing_tests` and `failing_tests_more`. A checks node that declares no `output` gets this one when parsed; a
+/// optional `cleared`, `failing_tests`, `failing_tests_more`, `failing_output` and
+/// `failing_output_file`. A checks node that declares no `output` gets this one when parsed; a
 /// declared one must equal it, or the five required fields alone, to which parsing adds
 /// `cleared`.
 pub fn checks_output(line: usize) -> Vec<OutputField> {
@@ -154,6 +187,8 @@ pub fn checks_output(line: usize) -> Vec<OutputField> {
         checks_cleared_field(line),
         checks_failing_tests_field(line),
         checks_failing_tests_more_field(line),
+        checks_failing_output_field(line),
+        checks_failing_output_file_field(line),
     ]
 }
 
@@ -266,6 +301,9 @@ pub struct Definition {
     /// The first node. Always set on a definition that is not a dispatcher (parse requires it);
     /// a dispatcher has none.
     pub start: Option<Located<String>>,
+    /// The name of the token of the run's repository every node asks for unless it names its own;
+    /// a node start chooses its token by it while `workflows.scoped_tokens` is on.
+    pub token: Option<Located<String>>,
     /// A dispatcher definition: it declares no nodes or ends and is never driven by the scheduler.
     pub dispatcher: bool,
     /// How many runs of this definition may be active at once in a project; `None` is no limit.
@@ -682,6 +720,9 @@ pub struct Node {
     pub language: Option<String>,
     /// The shipped program node named by `use`.
     pub use_node: Option<Located<String>>,
+    /// The name of the token of the run's repository this node asks for, over the workflow's
+    /// `token`; its start chooses the token by it while `workflows.scoped_tokens` is on.
+    pub token: Option<Located<String>>,
     pub with: toml::Table,
     pub permissions: Option<Permissions>,
     pub output: Vec<OutputField>,
@@ -951,6 +992,9 @@ pub struct End {
 pub enum EndKind {
     Success,
     Failure,
+    /// The job hands itself back to the queue instead of failing.
+    #[serde(rename = "give_back")]
+    GiveBack,
 }
 
 #[derive(Deserialize)]
@@ -961,6 +1005,8 @@ struct RawDefinition {
     description: Option<String>,
     #[serde(default)]
     start: Option<Spanned<String>>,
+    #[serde(default)]
+    token: Option<Spanned<String>>,
     #[serde(default)]
     dispatcher: bool,
     #[serde(default)]
@@ -1106,6 +1152,7 @@ struct RawNode {
     language: Option<String>,
     #[serde(rename = "use")]
     use_node: Option<Spanned<String>>,
+    token: Option<Spanned<String>>,
     #[serde(default)]
     with: toml::Table,
     permissions: Option<Spanned<Permissions>>,
@@ -1279,33 +1326,14 @@ struct RawEnd {
     reason: Option<String>,
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn line_of<T>(&self, spanned: &Spanned<T>) -> usize {
-        self.line(spanned.span().start)
-    }
-
-    fn error(&self, span: Option<Range<usize>>, message: impl Into<String>) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+fn parse_error(
+    lines: &LineIndex,
+    span: Option<std::ops::Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: lines.of(span),
+        message: message.into(),
     }
 }
 
@@ -1313,10 +1341,11 @@ impl LineIndex {
 pub fn parse(text: &str) -> Result<Definition, ParseError> {
     let lines = LineIndex::new(text);
     let raw: RawDefinition =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
 
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &lines,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -1326,7 +1355,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     }
 
     let table: toml::Table =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let unknown_keys = unknown_keys(text, &table, &lines)?;
 
     let mut inputs = raw
@@ -1377,7 +1406,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     ends.sort_by_key(|(start, _)| *start);
 
     if raw.start.is_none() && !raw.dispatcher {
-        return Err(lines.error(None, "missing field `start`"));
+        return Err(parse_error(&lines, None, "missing field `start`"));
     }
     let instances_line = raw.instances.as_ref().map(|value| lines.line_of(value));
     let mut instances = raw.instances.map(Spanned::into_inner);
@@ -1444,6 +1473,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         name: raw.name,
         description: raw.description,
         start: raw.start.map(|start| located(start, &lines)),
+        token: raw.token.map(|token| located(token, &lines)),
         dispatcher: raw.dispatcher,
         instances,
         instances_line,
@@ -1659,6 +1689,12 @@ fn convert_node(
         if missing(&output, CHECKS_FAILING_TESTS_MORE) {
             output.push(checks_failing_tests_more_field(line));
         }
+        if missing(&output, CHECKS_FAILING_OUTPUT) {
+            output.push(checks_failing_output_field(line));
+        }
+        if missing(&output, CHECKS_FAILING_OUTPUT_FILE) {
+            output.push(checks_failing_output_file_field(line));
+        }
     }
 
     let outcome_channel = raw
@@ -1694,6 +1730,7 @@ fn convert_node(
         script: raw.script.map(|script| located(script, lines)),
         language: raw.language,
         use_node: raw.use_node.map(|use_node| located(use_node, lines)),
+        token: raw.token.map(|token| located(token, lines)),
         with: raw.with,
         permissions: raw.permissions.map(|permissions| {
             let line = lines.line_of(&permissions);
@@ -1793,7 +1830,7 @@ fn unknown_keys(
     lines: &LineIndex,
 ) -> Result<Vec<UnknownKey>, ParseError> {
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let root = document.as_table();
 
     let mut unknown = Vec::new();

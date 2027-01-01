@@ -23,7 +23,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,6 +30,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use bongos_chat::model::Agent;
 use bongos_chat::{ChatHealth, ChatsSettings, HealthState, find_program};
+use bongos_core::fs::{FileMode, WriteOptions, write_atomic_with_options};
+use bongos_core::jsonl::{self, AppendOptions};
 use bongos_diagram::DiagramSuggestionSettings;
 use bongos_diagram::suggest::{Suggester, update_suggest_status};
 use bongos_suggest_model::accept::CallBudget;
@@ -747,17 +748,17 @@ pub fn append_request_log(path: &Path, entry: &str, keep: usize) -> std::io::Res
     };
     let lines: Vec<&str> = existing.lines().collect();
     if lines.len() < keep {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
         // A line cut short by a crash is closed before the new one.
         let separator = if existing.is_empty() || existing.ends_with('\n') {
             ""
         } else {
             "\n"
         };
-        return file.write_all(format!("{separator}{entry}\n").as_bytes());
+        return jsonl::append_all(
+            path,
+            [format!("{separator}{entry}")],
+            AppendOptions::default(),
+        );
     }
     let skip = lines.len() + 1 - keep.max(1);
     let mut text = String::new();
@@ -767,16 +768,13 @@ pub fn append_request_log(path: &Path, entry: &str, keep: usize) -> std::io::Res
     }
     text.push_str(entry);
     text.push('\n');
-    let temporary = request_log_temporary(path);
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path)
-}
-
-/// The temporary file the request log is rewritten through.
-pub fn request_log_temporary(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
-    path.with_file_name(name)
+    write_atomic_with_options(
+        path,
+        text.as_bytes(),
+        WriteOptions {
+            mode: FileMode::KeepOrUmask,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -99,7 +99,7 @@ fn the_files_read_through_git_equal_the_files_read_from_disk() {
     let (_, problems) = load_checkout(&root, &limits).expect("loads from disk");
     let mut reported: Vec<String> = problems
         .iter()
-        .map(|problem| problem.file.clone())
+        .map(|(_, problem)| bongos_definitions_check_model::shown_file(problem))
         .collect();
     reported.sort();
     let mut skipped: Vec<String> = from_git

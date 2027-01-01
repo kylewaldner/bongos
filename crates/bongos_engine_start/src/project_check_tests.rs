@@ -283,7 +283,8 @@ fn machine_and_hosted_problems_never_refuse() {
     let machine = report
         .problems
         .iter()
-        .find(|problem| problem.group == Group::Machine)
+        .find(|(group, _)| *group == Group::Machine)
+        .map(|(_, problem)| problem)
         .expect("a machine problem");
     // With pools on, the lane table's `pulls` is no definitions problem, so nothing refuses.
     assert!(!machine.message.is_empty());

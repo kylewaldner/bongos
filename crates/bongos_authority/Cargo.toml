@@ -16,6 +16,8 @@ doctest = false
 anyhow.workspace = true
 bongos_approvals.workspace = true
 bongos_approvals_model.workspace = true
+bongos_core.workspace = true
+bongos_git.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work_model = { workspace = true, features = ["person-proof"] }
@@ -35,9 +37,12 @@ util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_engine_cli.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
 bongos_lanes_model.workspace = true
 bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

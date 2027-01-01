@@ -1,0 +1,93 @@
+//! The app's wiring of the roll: the roll coordinator of every project whose writer this process
+//! holds, built over the project's repository and state writer and the workflow engine, installed
+//! through [`install_roll`] (so `roll:` commands, the lanes' job commits, the canary and a heal's
+//! rerun commit reach it through the hub), and the stop-first rollout over the project's lanes
+//! through [`install_rollout`].
+//!
+//! - Made when this process becomes the writer and supervision is on (and again on every look of
+//!   the heal wiring until it is made); dropped when the writer moves away.
+//! - The seams are real: master, its landings, the lanes and the `Verifying` markers through the
+//!   project and engine ports, run facts from the engine's records, the canary's alert
+//!   through the alert router as a halt alert for the healer, the asks to the inbox, the
+//!   hand-started runs from the engine, and reruns through the heal wiring's engine queue.
+//! - The rollout drives the lanes this process holds ([`bongos_lanes::ensure_window_lanes`]); a
+//!   process with no lanes for the project (workflows off, or more than one project open) has no
+//!   rollout, and an agreed ask waits until one runs.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{App, Global, Task};
+
+use crate::core::roll_starter::RollInputs;
+use crate::roll::roll_coordinator::{RollCoordinator, RollSeams, install_roll};
+use crate::roll::roll_hub::RollHub;
+use crate::roll::roll_rollout::{LanesRollout, install_rollout};
+
+/// The rollouts this process runs, by project; dropping one stops it.
+#[derive(Default)]
+struct Rollouts(BTreeMap<String, Task<()>>);
+
+impl Global for Rollouts {}
+
+/// Builds the roll coordinator of `project` over its repository; `None` when this process does
+/// not hold its writer.
+pub(crate) fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollCoordinator>> {
+    let repo = (inputs.repo)(project)?;
+    let writer = repo.state()?.writer()?.clone();
+    let seams = RollSeams {
+        enabled: inputs.enabled.clone(),
+        settings: inputs.settings.clone(),
+        project: inputs.project.clone(),
+        engine: inputs.engine_port.clone(),
+        runs: inputs.runs.clone(),
+    };
+    Some(Arc::new(RollCoordinator::new(
+        project,
+        Arc::new(crate::core::heal_store::StateWriterHealStore(writer)),
+        seams,
+        crate::watch::supervision_participant::system_clock(),
+    )))
+}
+
+/// Makes and installs the roll coordinator of `project` when it has none yet, and starts its
+/// rollout over this process's lanes when they are the project's. Main thread; supervision on.
+pub(crate) fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
+    let roll = match RollHub::global(cx).roll(project) {
+        Some(roll) => roll,
+        None => {
+            let Some(repo) = (inputs.repo)(project) else {
+                return;
+            };
+            let Some(roll) = build_roll(inputs, project) else {
+                return;
+            };
+            install_roll(roll.clone(), Some(repo.repo_events()), cx);
+            roll
+        }
+    };
+    if cx
+        .try_global::<Rollouts>()
+        .is_some_and(|rollouts| rollouts.0.contains_key(project))
+    {
+        return;
+    }
+    let Some(lanes) = bongos_lanes::ensure_window_lanes(cx) else {
+        return;
+    };
+    if lanes.parts.host.project_id() != project {
+        return;
+    }
+    let task = install_rollout(roll, Rc::new(LanesRollout::new(lanes)), cx);
+    cx.default_global::<Rollouts>()
+        .0
+        .insert(project.to_string(), task);
+}
+
+/// Stops the rollout of `project` (the writer moves away).
+pub(crate) fn stop_roll(project: &str, cx: &mut App) {
+    if cx.has_global::<Rollouts>() {
+        cx.global_mut::<Rollouts>().0.remove(project);
+    }
+}

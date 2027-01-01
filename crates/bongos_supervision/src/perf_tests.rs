@@ -1,55 +1,20 @@
 //! The cost of one watcher pass (Risk 4): every shipped watcher over a snapshot of 50 runs and 10
 //! lanes, files included, and the size of that snapshot.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bongos_supervision_model::pass::{Inputs, Thresholds};
+use bongos_supervision_model::pass::Thresholds;
 use bongos_supervision_model::snapshot::{
     CheckWaiting, Failure, Lane, LaneState, Lifecycle, Location, Node, Run, Snapshot, Timestamp,
     Wait, Writer,
 };
-use serde_json::Value;
 
-use crate::watcher_host::{DefinitionReader, HostConfig, HostPaths, Probe, Seams, WatcherHost};
-use crate::watcher_scripts::{ScriptJob, ScriptRunner};
+use crate::test_support::FakeHostPort;
+use crate::watch::watcher_host::{HostConfig, HostPaths, Seams, WatcherHost};
 
 const T0: Timestamp = 1_800_000_000_000;
 const BUDGET: Duration = Duration::from_millis(50);
-
-struct NoProject;
-
-impl DefinitionReader for NoProject {
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String> {
-        Ok(BTreeMap::new())
-    }
-}
-
-struct Alive;
-
-impl Probe for Alive {
-    fn writer_alive(&self, _writer: &Writer) -> bool {
-        true
-    }
-
-    fn inputs(&self, snapshot: &Snapshot) -> Inputs {
-        let mut inputs = Inputs::default();
-        for location in &snapshot.locations {
-            inputs
-                .free_bytes
-                .insert(location.name.clone(), (1 << 30, 1 << 40));
-        }
-        inputs
-    }
-}
-
-struct NoScripts;
-
-impl ScriptRunner for NoScripts {
-    fn run(&mut self, _job: &ScriptJob) -> Result<Value, String> {
-        Err("none".to_string())
-    }
-}
 
 fn synthetic_snapshot() -> Snapshot {
     let mut snapshot = Snapshot {
@@ -141,6 +106,16 @@ fn one_pass_over_fifty_runs_and_ten_lanes_stays_in_budget() {
     let snapshot = synthetic_snapshot();
     let text = snapshot.to_json();
     std::fs::write(paths.snapshot(), &text).expect("the snapshot");
+    let port = Arc::new(FakeHostPort::default());
+    port.set(|answers| {
+        answers.writer_alive_default = true;
+        for location in &snapshot.locations {
+            answers
+                .inputs
+                .free_bytes
+                .insert(location.name.clone(), (1 << 30, 1 << 40));
+        }
+    });
     let mut host = WatcherHost::start(
         paths,
         HostConfig {
@@ -151,9 +126,7 @@ fn one_pass_over_fifty_runs_and_ten_lanes_stays_in_budget() {
             bongos_version: "perf".to_string(),
         },
         Seams {
-            reader: Box::new(NoProject),
-            probe: Box::new(Alive),
-            scripts: Box::new(NoScripts),
+            port,
             notify: Box::new(|_, _| {}),
         },
     )

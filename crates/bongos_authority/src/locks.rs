@@ -15,9 +15,9 @@
 //! in the authority's `kv` namespace, keyed by lock name and commit.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use bongos_core::time::Clock;
 use bongos_project_repo::{RefSwap, SharedLocks, StateError, StateWriter};
 use bongos_project_repo_model::authority::{LockRecord, RecordKey, UnixSeconds};
 use gpui::Task;
@@ -29,23 +29,6 @@ const FIRST_SEEN_PREFIX: &str = "lock/";
 /// The prefix of the keys holding the last `taken_at` this engine wrote for each lock; it must
 /// not start with [`FIRST_SEEN_PREFIX`], whose stale keys are swept.
 const LAST_TAKEN_PREFIX: &str = "lock-taken/";
-
-/// The time as this engine sees it. Injected so tests control it.
-pub trait LockClock: Send + Sync + 'static {
-    fn now(&self) -> UnixSeconds;
-}
-
-/// The machine's clock.
-pub struct SystemClock;
-
-impl LockClock for SystemClock {
-    fn now(&self) -> UnixSeconds {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or(0)
-    }
-}
 
 /// One lock as this engine sees it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +54,7 @@ pub struct RemoteLocks {
 struct LocksInner {
     store: Arc<Inner>,
     state: Arc<StateWriter>,
-    clock: Arc<dyn LockClock>,
+    clock: Arc<dyn Clock>,
     /// How long a lock this engine takes or renews lasts without a renewal.
     expiry_seconds: u64,
 }
@@ -82,7 +65,7 @@ impl RemoteLocks {
     pub fn new(
         store: &RemoteStore,
         state: Arc<StateWriter>,
-        clock: Arc<dyn LockClock>,
+        clock: Arc<dyn Clock>,
         expiry_seconds: u64,
     ) -> Self {
         RemoteLocks {
@@ -215,6 +198,11 @@ fn state_failure(error: anyhow::Error) -> StateError {
 }
 
 impl LocksInner {
+    /// The clock's time in whole seconds since the Unix epoch, 0 before it.
+    fn now(&self) -> UnixSeconds {
+        u64::try_from(self.clock.now().unix_seconds()).unwrap_or(0)
+    }
+
     fn engine(&self) -> &bongos_project_repo_model::authority::EngineId {
         &self.store.config.engine
     }
@@ -312,7 +300,7 @@ impl LocksInner {
             let remote = self.store.fetch().await?;
             let meta = self.store.meta(&remote).await?;
             let current = self.current(&remote, &reference).await?;
-            let mut taken_at = self.clock.now();
+            let mut taken_at = self.now();
             if let Some((_, Some(record))) = &current {
                 if record.holder != *self.engine() {
                     return Ok(record.clone());
@@ -381,7 +369,7 @@ impl LocksInner {
         loop {
             let remote = self.store.fetch().await?;
             let current = self.current(&remote, &reference).await?;
-            let mut taken_at = self.clock.now();
+            let mut taken_at = self.now();
             if let Some((_, Some(record))) = &current {
                 if record.holder != *self.engine() {
                     return Ok(record.clone());
@@ -498,8 +486,7 @@ impl LocksInner {
         };
         // Each renewal is a new record, so a view of an older one never breaks it.
         let record = LockRecord {
-            taken_at: self
-                .claim_taken_at(name, self.clock.now().max(old.taken_at.saturating_add(1)))?,
+            taken_at: self.claim_taken_at(name, self.now().max(old.taken_at.saturating_add(1)))?,
             expiry_seconds: self.expiry_seconds,
             ..old
         };
@@ -566,7 +553,7 @@ impl LocksInner {
         locks.sort();
         let commits: Vec<String> = locks.iter().map(|(_, commit)| commit.clone()).collect();
         let records = self.store.load(&commits).await?;
-        let now = self.clock.now();
+        let now = self.now();
         let mut present = Vec::new();
         for ((name, commit), record) in locks.into_iter().zip(records) {
             let Some(record) = record.filter(|record| record.handoff == self.store.config.handoff)

@@ -43,6 +43,26 @@ pub const RECORDS_BY_APPEND_CHECK: &str = "records-by-append";
 /// The code a refusal of `record-unchanged` starts with.
 pub const RECORD_CHANGED: &str = "RECORD_CHANGED";
 
+impl crate::outcome::CheckFailure {
+    /// The kind of failure the check named `check` reported with `message`: the codes
+    /// [`RECORD_CHANGED`] and [`crate::DOCUMENT_CHANGED`] begin the message of the two
+    /// `unchanged` checks, and `record-confined` says a project has at most [`MAX_LOGS`] logs.
+    // string-errors-check: decoder (D4)
+    pub fn classify(check: &str, message: &str) -> Self {
+        if message.starts_with(&format!("{RECORD_CHANGED}: ")) {
+            Self::RecordChanged
+        } else if message.starts_with(&format!("{}: ", crate::DOCUMENT_CHANGED)) {
+            Self::DocumentChanged
+        } else if check == RECORD_CONFINED_CHECK
+            && message.contains(&format!("at most {MAX_LOGS} logs"))
+        {
+            Self::TooManyLogs
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// The modes of a regular file, the only kind a record append writes.
 const REGULAR_MODES: [&str; 2] = ["100644", "100755"];
 

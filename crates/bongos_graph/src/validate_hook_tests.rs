@@ -80,10 +80,116 @@ fn other_scopes_and_no_open_project_report_nothing() {
     assert!(check_projects_against(&projects, &[]).is_empty());
 }
 
+fn projects_scope() -> bongos_workflow_model::Definition {
+    definition("[graph_edits]\nscope = \"projects\"\nprojects = [\"Shop\", \"Website\"]")
+}
+
+fn fixed(list: &[(&str, &str)]) -> bongos_project_repo::OpenProjects {
+    let list: Vec<bongos_project_repo::OpenProject> = list
+        .iter()
+        .map(|(id, title)| bongos_project_repo::OpenProject {
+            id: id.to_string(),
+            title: title.to_string(),
+        })
+        .collect();
+    std::sync::Arc::new(move || list.clone())
+}
+
+fn rules(
+    enabled: bool,
+    open: Option<bongos_project_repo::OpenProjects>,
+) -> bongos_project_repo::DefinitionRuleSet {
+    let settings =
+        bongos_project_repo::CheckSettings::empty().with("graph_edits.enabled", enabled.into());
+    let mut context = bongos_project_repo::RuleContext::new(settings);
+    if let Some(open) = open {
+        context = context.with_open_projects(open);
+    }
+    let mut set = bongos_project_repo::DefinitionRuleSet::new(context.clone());
+    crate::contribute(&mut set, &context);
+    set
+}
+
+struct NoFiles;
+
+impl bongos_workflow_model::DefinitionSource for NoFiles {
+    fn read(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn list(&self, _dir: &str) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn the_hook_judges_names_against_a_fixed_provider() {
+    let set = rules(true, Some(fixed(&[("p-1", "Website")])));
+    let hook = set.hook(crate::validate_hook::GRAPH_PROJECTS_HOOK).unwrap();
+    let problems = hook.run(&projects_scope(), &NoFiles);
+    let messages: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["graph_edits project 'Shop' is not an open project (a title or an id)"]
+    );
+}
+
+#[test]
+fn no_provider_or_graph_edits_off_means_no_hook() {
+    let open = Some(fixed(&[("p-1", "Website")]));
+    assert!(
+        rules(true, None)
+            .hook(crate::validate_hook::GRAPH_PROJECTS_HOOK)
+            .is_none()
+    );
+    assert!(
+        rules(false, open)
+            .hook(crate::validate_hook::GRAPH_PROJECTS_HOOK)
+            .is_none()
+    );
+    // The rebalancer check stays whatever the settings say.
+    assert_eq!(rules(true, None).hooks().len(), 1);
+}
+
+#[test]
+fn an_empty_provider_reports_nothing() {
+    let set = rules(true, Some(fixed(&[])));
+    let hook = set.hook(crate::validate_hook::GRAPH_PROJECTS_HOOK).unwrap();
+    assert!(hook.run(&projects_scope(), &NoFiles).is_empty());
+}
+
+#[test]
+fn the_provider_is_read_once_per_hook_call_and_afresh_on_the_next() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let provider: bongos_project_repo::OpenProjects = std::sync::Arc::new(move || {
+        // A project opens with each read: the second call sees one more.
+        let seen = counted.fetch_add(1, Ordering::SeqCst);
+        let mut list = vec![bongos_project_repo::OpenProject {
+            id: "p-1".into(),
+            title: "Website".into(),
+        }];
+        if seen > 0 {
+            list.push(bongos_project_repo::OpenProject {
+                id: "p-2".into(),
+                title: "Shop".into(),
+            });
+        }
+        list
+    });
+    let set = rules(true, Some(provider));
+    let hook = set.hook(crate::validate_hook::GRAPH_PROJECTS_HOOK).unwrap();
+    assert_eq!(hook.run(&projects_scope(), &NoFiles).len(), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(hook.run(&projects_scope(), &NoFiles).is_empty());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
 const PROJECTS_SCOPE: &str = "[graph_edits]\nscope = \"projects\"\nprojects = [\"Alpha\"]";
 
 /// The messages the hook `hook` reports on a definition naming the project `Alpha`.
-fn reported(hook: &bongos_workflow_model::ValidationHook) -> Vec<String> {
+fn reported(hook: &bongos_workflow_model::NamedHook) -> Vec<String> {
     hook.run(
         &definition(PROJECTS_SCOPE),
         &bongos_workflow_model::FsSource::new("."),
@@ -99,21 +205,23 @@ async fn context_with(
     id: &str,
     title: &str,
     cx: &mut gpui::TestAppContext,
-) -> bongos_workflow_model::ValidationHook {
+) -> bongos_workflow_model::NamedHook {
     let repo = crate::test_support::project_in(root, id, id, title, &[]);
     let loaded = bongos_project_repo::LoadedProject::new(repo);
     loaded.load().await.unwrap();
     cx.update(|cx| {
         bongos_work_engine::project_repos::OpenProjectRepos::list_for_test(loaded, cx);
-        crate::validate_hook::projects_hook(
+        crate::validate_hook::projects_hook(crate::validate_hook::open_projects_of(
             bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
-        )
+        ))
     })
 }
 
 #[test]
 fn a_fresh_context_has_no_open_projects_and_reports_nothing() {
-    let hook = crate::validate_hook::projects_hook(Default::default());
+    let hook = crate::validate_hook::projects_hook(crate::validate_hook::open_projects_of(
+        Default::default(),
+    ));
 
     assert!(reported(&hook).is_empty());
 }
@@ -138,5 +246,5 @@ async fn two_contexts_with_different_open_projects_do_not_see_each_other(
     );
     assert!(refused[0].contains("'Alpha' is not an open project"));
     // Same identity: a registry holds one of them, whatever it is bound to.
-    assert!(alpha == beta);
+    assert_eq!(alpha.name, beta.name);
 }

@@ -108,6 +108,27 @@ fn the_folder_validator_reads_only_policy_files_and_names_lines() {
 }
 
 #[test]
+fn the_policy_diagnostics_print_the_text_the_problems_always_had() {
+    let found = crate::policy::folder_diagnostics(
+        Path::new("policy/bad.toml"),
+        "[[rules]]\nid = \"x\"\nmatch = { tool = \"Grep\" }\naction = \"deny\"\nmessage = \"m\"\n",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].span.map(|span| span.line), Some(1));
+    assert_eq!(found[0].to_problem().path, "policy/bad.toml");
+    assert_eq!(
+        found[0].to_problem().reason,
+        "line 1: rule `x`: unknown action `deny`; use refuse, count, ask_once or stop"
+    );
+    let stray = crate::policy::folder_diagnostics(Path::new("policy/notes.md"), "hello");
+    assert_eq!(stray[0].span, None);
+    assert_eq!(
+        stray[0].to_problem().reason,
+        "the `policy` folder holds only `<name>.toml` files"
+    );
+}
+
+#[test]
 fn a_node_gets_the_union_of_the_project_default_the_workflow_and_its_own_rules() {
     let definitions = definitions();
     let definition = bongos_workflow_model::parse(WORKFLOW).unwrap();
@@ -163,9 +184,7 @@ fn a_policy_that_does_not_parse_or_names_a_missing_file_is_an_error() {
         );
     let definition = bongos_workflow_model::parse(&broken).unwrap();
     let diagnostics = bongos_workflow::run_hooks_on_disk(
-        &[bongos_workflow_model::ValidationHook::new(
-            workflow_diagnostics,
-        )],
+        &[bongos_workflow::NamedHook::from_fn(workflow_diagnostics)],
         &definition,
         &workflow_dir,
     );
@@ -201,9 +220,7 @@ fn a_policy_that_does_not_parse_or_names_a_missing_file_is_an_error() {
     let fine = bongos_workflow_model::parse(WORKFLOW).unwrap();
     assert!(
         bongos_workflow::run_hooks_on_disk(
-            &[bongos_workflow_model::ValidationHook::new(
-                workflow_diagnostics
-            )],
+            &[bongos_workflow::NamedHook::from_fn(workflow_diagnostics)],
             &fine,
             &workflow_dir
         )

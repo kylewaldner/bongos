@@ -40,6 +40,14 @@ pub fn size_and_kind<'a>(
     files: impl IntoIterator<Item = FileFacts<'a>>,
     limits: SizeLimits,
 ) -> CheckOutcome {
+    CheckOutcome::from_refusals(size_and_kind_refusals(files, limits))
+}
+
+/// The refusals of [`size_and_kind`], one per problem.
+pub fn size_and_kind_refusals<'a>(
+    files: impl IntoIterator<Item = FileFacts<'a>>,
+    limits: SizeLimits,
+) -> Vec<String> {
     let mut refusals = Vec::new();
     for file in files {
         let path = file.path;
@@ -77,5 +85,5 @@ pub fn size_and_kind<'a>(
             ));
         }
     }
-    CheckOutcome::from_refusals(refusals)
+    refusals
 }

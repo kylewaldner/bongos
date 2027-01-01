@@ -113,12 +113,8 @@ fn the_review_workflows_validate_and_materialize() {
         ..LayerDirs::default()
     };
     for dir in DIRS {
-        let report = validate_definitions(
-            &dirs,
-            Some(template(dir).unwrap().name),
-            crate::definitions::NeedsJudge::Exactly(None),
-        )
-        .unwrap();
+        let report = validate_definitions(&dirs, Some(template(dir).unwrap().name))
+            .expect("the definitions are readable");
         assert_eq!(report.error_count(), 0, "{dir}: {}", report.render());
         assert_eq!(report.warning_count(), 0, "{dir}: {}", report.render());
         for file in FILES.iter().filter(|file| file.path.starts_with(dir)) {
@@ -394,12 +390,8 @@ fn explain_and_diagram_validates_and_materializes_from_its_template_row() {
         shipped: Some(shipped),
         ..LayerDirs::default()
     };
-    let report = validate_definitions(
-        &dirs,
-        Some(DIAGRAM_NAME),
-        crate::definitions::NeedsJudge::Exactly(None),
-    )
-    .unwrap();
+    let report =
+        validate_definitions(&dirs, Some(DIAGRAM_NAME)).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
     let context = ValidationContext {

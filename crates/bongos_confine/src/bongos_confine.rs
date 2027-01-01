@@ -657,8 +657,9 @@ impl Confinement {
 /// The lifetime of an entry owned by this process: it is retired once this process is gone.
 fn this_process_lifetime() -> Result<RootLifetime, String> {
     let pid = std::process::id();
-    let start_time = util::job_roots::process_start_time(pid);
-    // Only Linux reports start times; elsewhere an owner always counts as alive.
+    let start_time = bongos_core::process::start_time(pid);
+    // Linux and macOS report start times; where none is known the entry records 0, which counts
+    // as unknown (an owner of unknown start is alive while its pid exists).
     if cfg!(target_os = "linux") && start_time.is_none() {
         return Err(format!(
             "cannot read the start time of this process ({pid})"

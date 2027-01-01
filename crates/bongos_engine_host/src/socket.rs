@@ -12,7 +12,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-pub use bongos_engine_cli::project_hex;
+pub use bongos_core::paths::project_hex;
 
 /// The longest socket path `bind` and `connect` accept: `sun_path` holds it and a NUL byte.
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -16,7 +16,7 @@ use bongos_project_profile_model::validate::Rules;
 
 use crate::commits::CommitProfiles;
 use crate::definition_files::{DefinitionFiles, PROFILE_FILE, PROFILES_FOLDER};
-use crate::folder::validate_profiles_folder;
+use crate::folder::profiles_folder_diagnostics;
 use crate::landing::profile_problems;
 use crate::store::is_slug;
 
@@ -212,12 +212,11 @@ pub fn validate_definitions(definitions: &Path, rules: &Rules) -> Vec<Found> {
         })
         .collect();
     for (_, path, text) in files.profiles() {
-        for problem in validate_profiles_folder(Path::new(&path), &text) {
-            let (line, reason) = split_line(&problem.reason);
+        for diagnostic in profiles_folder_diagnostics(Path::new(&path), &text) {
             found.push(Found {
-                file: problem.path,
-                line,
-                reason,
+                file: diagnostic.file,
+                line: diagnostic.span.map_or(1, |span| span.line as usize),
+                reason: diagnostic.message,
                 warning: false,
             });
         }
@@ -230,12 +229,6 @@ pub fn validate_definitions(definitions: &Path, rules: &Rules) -> Vec<Found> {
     });
     found.dedup();
     found
-}
-
-/// "line 3: reason" as (3, "reason"); a reason with no line is on line 1.
-fn split_line(reason: &str) -> (usize, String) {
-    let (line, reason) = bongos_definitions_check_model::split_line(reason);
-    (line.map_or(1, |line| line as usize), reason)
 }
 
 /// The text of the buffer `validate` shows and the file and 1-based line each row of it names.

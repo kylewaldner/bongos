@@ -21,6 +21,14 @@
 //! same way (a plain swap, with no cede). A give-back of a task claim touches no `workahead/`
 //! record.
 //!
+//! A queue item (in a `queue/<name>` record of the read) claimed by a `hosted-` engine names the
+//! hosted run that took it. Once `run_view` says that run, at that attempt (or a later one), is
+//! `completed` while the item is still claimed under it, the item is given back with one try
+//! used, open again or exhausted at its queue's `max_attempts`, in one swap of the queue's record
+//! ([`HealthSeams::give_back_item`]); the failure's reason is the class word below. A live run or
+//! an unknown answer leaves the item, and an item held by a PC's engine, or with no run, is never
+//! judged (its run is never viewed).
+//!
 //! A claim held by a PC's engine is never touched. The note's class is `Cancelled` when a
 //! `hosted/cancel-<run id>` record exists, `JobTimeLimit` when the run's conclusion is
 //! `timed_out`, else `RunnerLost`; its tree is the tree of the task's pushed work
@@ -32,7 +40,10 @@
 //!
 //! The step also deletes the `hosted/cancel-<run id>` records of runs that completed and no
 //! claim still names, and breaks the locks the store reports expired whose holder is a `hosted-`
-//! engine with no live run (a lease on the record seen).
+//! engine with no live run (a lease on the record seen). The dispatcher's local store starts every
+//! pass empty, so a lock's age is counted from the pass record's `locks_seen` (the dispatcher's own
+//! clock when a pass first listed that lock, [`HealthSeams::listed_locks`]); a lock seen for its
+//! whole expiry is expired too, and is broken under the same guards.
 //!
 //! With self-healing on (`[self_healing] enabled`, and a sink to file through,
 //! [`HealthSeams::files_stops`]), what the step leaves for a person goes to the fix queue instead:
@@ -62,13 +73,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{ForgeError, RunInfo};
 use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
-use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd};
+use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd, UsageReset};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
-    ClaimSeen, DISPATCHER_ENGINE, FIRING_PREFIX, PASS_RECORD, PassRecord, Records, SeamInput,
-    SeamReport, run_name,
+    ClaimSeen, DISPATCHER_ENGINE, FIRING_PREFIX, LockSeen, PASS_RECORD, PassRecord, Records,
+    SeamInput, SeamReport, run_name,
 };
 use crate::finish::class_word;
 use crate::triggers::FiringRecord;
@@ -97,6 +108,14 @@ pub enum WriteError {
     Remote(String),
 }
 
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Lost(reason) | WriteError::Remote(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// What the health step asks of the shared state and the task's code remote. Every method
 /// blocks.
 pub trait HealthSeams {
@@ -112,6 +131,11 @@ pub trait HealthSeams {
     fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError>;
     /// The locks the store judges expired, each with the record it holds.
     fn expired_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String>;
+    /// Every lock the store lists, expired or not, each with the record it holds; the health
+    /// step ages them from the pass record's first sightings. By default none.
+    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, WriteError> {
+        Ok(Vec::new())
+    }
     /// Breaks the lock `name` only while it holds `seen`.
     fn break_lock(&mut self, name: &str, seen: &LockRecord) -> Result<(), WriteError>;
     /// The tree of `task`'s pushed work: of its pushed work-in-progress snapshot when that
@@ -149,6 +173,20 @@ pub trait HealthSeams {
     /// `item` (another release came first, or it was never held by it).
     fn release_held(&mut self, _task: &str, _item: &str) -> Result<bool, String> {
         Err("no release".to_string())
+    }
+    /// Gives item `seq` of the fix queue `queue` back after the hosted run `run_id` of `holder`
+    /// was lost (`why`): one try used, the item open again or exhausted, in one swap; `Ok(false)`
+    /// when the item is no longer claimed by `holder` under `run_id` (another pass came first).
+    /// By default there is no queue to write.
+    fn give_back_item(
+        &mut self,
+        _queue: &str,
+        _seq: u64,
+        _holder: &str,
+        _run_id: &str,
+        _why: &str,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::Remote("no queue writer".to_string()))
     }
     /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
     /// self-healing is on; what they pushed. Never called for an automatic end. By default no
@@ -479,7 +517,12 @@ struct HaltedRecord {
 }
 
 /// The released records kept halted with a note that reached `max_attempts`, by task.
-fn halted_records(records: &Records, max_attempts: u32, max_limit_ends: u32) -> Vec<HaltedRecord> {
+fn halted_records(
+    records: &Records,
+    max_attempts: u32,
+    max_limit_ends: u32,
+    max_give_backs: u32,
+) -> Vec<HaltedRecord> {
     let mut halted: Vec<HaltedRecord> = records
         .iter()
         .filter_map(|(key, stored)| {
@@ -491,11 +534,13 @@ fn halted_records(records: &Records, max_attempts: u32, max_limit_ends: u32) -> 
                 return None;
             }
             let note = note_of(&table)?;
-            note::reached(&note, max_attempts, max_limit_ends).then(|| HaltedRecord {
-                task: task.clone(),
-                version: stored.version.clone(),
-                table,
-                note,
+            note::reached(&note, max_attempts, max_limit_ends, max_give_backs).then(|| {
+                HaltedRecord {
+                    task: task.clone(),
+                    version: stored.version.clone(),
+                    table,
+                    note,
+                }
             })
         })
         .collect();
@@ -720,7 +765,7 @@ fn released_work_ahead(claim: &HostedClaim) -> Option<String> {
     toml::to_string(&table).ok()
 }
 
-/// What the give-back of work-ahead records shares with the rest of the step.
+/// What the give-backs of work-ahead records and queue items share with the rest of the step.
 struct AheadPass<'a> {
     view: &'a mut dyn FnMut(u64, &mut bool) -> RunAnswer,
     rate_limited: &'a mut bool,
@@ -894,6 +939,149 @@ fn give_back_work_ahead(
     false
 }
 
+/// A fix-queue item of the read claimed by a hosted engine under a recorded run.
+struct HostedItem {
+    queue: String,
+    seq: u64,
+    holder: EngineId,
+    run: HostedRun,
+}
+
+/// The items of every queue record of the read (`queue/<name>`) that are claimed, held by a
+/// `hosted-` engine and name the hosted run that took them, by queue then `seq`. An item held by
+/// a person's machine, or with no run, is never one; a record that does not parse has none.
+fn hosted_items(records: &Records) -> Vec<HostedItem> {
+    let mut items = Vec::new();
+    for (key, stored) in records {
+        let RecordKey::Queue(queue) = key else {
+            continue;
+        };
+        let Ok(table) = stored.body.parse::<toml::Table>() else {
+            continue;
+        };
+        let Some(entries) = table.get("items").and_then(|items| items.as_array()) else {
+            continue;
+        };
+        for entry in entries.iter().filter_map(|entry| entry.as_table()) {
+            let Some(holder) = str_field(entry, "holder").and_then(|id| EngineId::new(id).ok())
+            else {
+                continue;
+            };
+            if !holder.is_hosted() {
+                continue;
+            }
+            let Some(run) = entry
+                .get("run")
+                .cloned()
+                .and_then(|run| run.try_into::<HostedRun>().ok())
+            else {
+                continue;
+            };
+            let Some(item) = entry.get("item").and_then(|item| item.as_table()) else {
+                continue;
+            };
+            if str_field(item, "state") != Some("claimed") {
+                continue;
+            }
+            let Some(seq) = item
+                .get("seq")
+                .and_then(|seq| seq.as_integer())
+                .and_then(|seq| u64::try_from(seq).ok())
+            else {
+                continue;
+            };
+            items.push(HostedItem {
+                queue: queue.clone(),
+                seq,
+                holder,
+                run,
+            });
+        }
+    }
+    items.sort_by(|a, b| (&a.queue, a.seq).cmp(&(&b.queue, b.seq)));
+    items
+}
+
+/// Gives back each queue item claimed by a dead hosted job: an item whose recorded run
+/// `run_view` says completed (at its attempt or a later one) is given back with one try used
+/// ([`HealthSeams::give_back_item`]), its class word (`cancelled` with a cancel record of the
+/// run, `job-time-limit` when the run timed out, else `runner-lost`) as the failure's reason. A
+/// live run, an unknown answer or an earlier attempt leaves the item; an item held by a person's
+/// machine, or with no run, is never judged. A give-back the queue refuses is noted and the rest
+/// wait for the next pass. Answers nothing: a queue writer that fails ends only this part.
+fn give_back_items(
+    seams: &mut dyn HealthSeams,
+    input: &SeamInput,
+    pass: &mut AheadPass,
+    report: &mut SeamReport,
+) {
+    for item in hosted_items(input.records) {
+        let run = &item.run;
+        let answer = match run.run_id.parse::<u64>() {
+            Ok(id) => (pass.view)(id, pass.rate_limited),
+            Err(_) => RunAnswer::Unknown(format!("{} is not a run id", run.run_id)),
+        };
+        let timed_out = match answer {
+            RunAnswer::Completed { attempt, timed_out } if attempt >= run.attempt => timed_out,
+            RunAnswer::Live => {
+                pass.live_engines.insert(item.holder.to_string());
+                pass.held_runs.insert(run.run_id.clone());
+                continue;
+            }
+            RunAnswer::Completed { .. } | RunAnswer::NotFound(_) | RunAnswer::Unknown(_) => {
+                pass.held_runs.insert(run.run_id.clone());
+                continue;
+            }
+        };
+        let class = if input
+            .records
+            .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{}", run.run_id)))
+        {
+            EndClass::Cancelled
+        } else if timed_out {
+            EndClass::JobTimeLimit
+        } else {
+            EndClass::RunnerLost
+        };
+        let word = class_word(class);
+        let line = format!(
+            "fix item {}#{} of {} (run {} attempt {}): {word}, one try used",
+            item.queue, item.seq, item.holder, run.run_id, run.attempt
+        );
+        if !pass.acting {
+            report
+                .notes
+                .push(format!("health: would give back {line} ({})", pass.why_not));
+            continue;
+        }
+        let why = format!(
+            "{word}: hosted run {} ended with the item still claimed",
+            run.run_id
+        );
+        match seams.give_back_item(
+            &item.queue,
+            item.seq,
+            item.holder.as_str(),
+            &run.run_id,
+            &why,
+        ) {
+            Ok(true) => report.gave_back.push(line),
+            Ok(false) => report.notes.push(format!(
+                "health: fix item {}#{} changed since it was read: left for the next pass",
+                item.queue, item.seq
+            )),
+            Err(error) => {
+                pass.held_runs.insert(run.run_id.clone());
+                report.notes.push(format!(
+                    "health: fix item {}#{} could not be given back ({error}); every item still claimed stays for the next pass",
+                    item.queue, item.seq
+                ));
+                return;
+            }
+        }
+    }
+}
+
 /// The health step (see the module documentation).
 pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let acting = input.settings.switches.health_actions && !input.report_only;
@@ -907,10 +1095,15 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let healing = acting && input.settings.self_healing.enabled && seams.files_stops();
     let mut filings = Filings::default();
     let mut report = SeamReport::default();
-    let previous_seen = input
+    let previous_record = input
         .records
         .get(&RecordKey::Hosted(PASS_RECORD.into()))
-        .and_then(|stored| PassRecord::parse(&stored.body))
+        .and_then(|stored| PassRecord::parse(&stored.body));
+    let previous_locks = previous_record
+        .as_ref()
+        .map(|record| record.locks_seen.clone())
+        .unwrap_or_default();
+    let previous_seen = previous_record
         .map(|record| record.claims_seen)
         .unwrap_or_default();
     let mut seen = Vec::new();
@@ -1086,6 +1279,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             class,
             usage_limit: false,
             cancel_recorded,
+            reset: UsageReset::Named,
         };
         let prev = note_of(&claim.table);
         let tree = seams
@@ -1093,7 +1287,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .or_else(|| prev.as_ref().map(|prev| prev.tree.clone()))
             .unwrap_or_default();
         let written = note::after(prev.as_ref(), end, &tree);
-        let halted = note::reached(&written, timing.max_attempts, timing.max_limit_ends);
+        let halted = note::reached(
+            &written,
+            timing.max_attempts,
+            timing.max_limit_ends,
+            timing.max_give_backs,
+        );
         // With self-healing on, the stop is filed before the cede, which then writes the kept
         // halted record held by the item: a crash between the two leaves the claim, and the next
         // pass folds into the same item and cedes.
@@ -1226,6 +1425,10 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             why_not,
         };
         remote_error = give_back_work_ahead(seams, input, &mut ahead, &mut report);
+        // The queue items of dead hosted jobs: each is given back with one try used.
+        if !remote_error {
+            give_back_items(seams, input, &mut ahead, &mut report);
+        }
     }
 
     // The needs-you items, after the cedes: of the tasks halted now and of every kept halted
@@ -1239,7 +1442,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         _ => BTreeSet::new(),
     };
     let mut kept: Vec<(String, HostedNote)> = Vec::new();
-    for record in halted_records(input.records, timing.max_attempts, timing.max_limit_ends) {
+    for record in halted_records(
+        input.records,
+        timing.max_attempts,
+        timing.max_limit_ends,
+        timing.max_give_backs,
+    ) {
         if !healing || remote_error {
             kept.push((record.task, record.note));
             continue;
@@ -1407,10 +1615,45 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
 
     // Expired locks of hosted engines with no live run. A slot's liveness needs the runs
     // listing; without it no lock is broken.
+    // Every listed lock is aged from the first pass that saw it (this pass's clock when none did),
+    // even when the runs listing is missing, so a rate-limited pass still records the sightings.
+    let mut aged_out: Vec<(String, LockRecord)> = Vec::new();
+    match seams.listed_locks() {
+        Ok(listed) => {
+            let mut sightings = Vec::new();
+            for (name, record) in listed {
+                let holder = record.holder.as_str().to_string();
+                let first = previous_locks
+                    .iter()
+                    .find(|entry| {
+                        entry.name == name
+                            && entry.holder == holder
+                            && entry.taken_at == record.taken_at
+                    })
+                    .map_or(input.now, |entry| entry.at);
+                sightings.push(LockSeen {
+                    name: name.clone(),
+                    holder,
+                    taken_at: record.taken_at,
+                    at: first,
+                });
+                if record.expired(first, input.now) {
+                    aged_out.push((name, record));
+                }
+            }
+            // Nothing listed and nothing recorded: leave the record's list alone.
+            if !(sightings.is_empty() && previous_locks.is_empty()) {
+                report.locks_seen = Some(sightings);
+            }
+        }
+        Err(error) => report
+            .notes
+            .push(format!("health: the locks could not be listed ({error})")),
+    }
     let Some(runs) = input.runs else {
         return report;
     };
-    let expired = match seams.expired_locks() {
+    let mut expired = match seams.expired_locks() {
         Ok(expired) => expired,
         Err(error) => {
             report
@@ -1419,20 +1662,27 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             return report;
         }
     };
+    for (name, record) in aged_out {
+        if !expired.iter().any(|(known, _)| *known == name) {
+            expired.push((name, record));
+        }
+    }
     for (name, seen_lock) in expired {
         let holder = seen_lock.holder.as_str();
         if !seen_lock.holder.is_hosted() || live_engines.contains(holder) {
             continue;
         }
         // The dispatcher runs one pass at a time, so an earlier pass's lock is dead; a slot's
-        // engine is live while a listed run of its slot is not completed; any other hosted engine
-        // cannot be judged here.
+        // engine is live while a listed run of its slot is not completed, or while the listing of
+        // its kind is cut short of the oldest run that can still be live (its run may be older
+        // than every listed one); any other hosted engine cannot be judged here.
         let live = if holder == DISPATCHER_ENGINE || holder == input.engine {
             false
         } else if let Some((kind, slot)) = slot_of(holder) {
             let name = run_name(kind, slot);
             runs.iter()
                 .any(|run| run.name == name && run.status != "completed")
+                || !crate::dispatch::listing_covers(runs, kind, input.now, input.settings)
         } else {
             true
         };

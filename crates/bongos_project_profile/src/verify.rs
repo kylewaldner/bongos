@@ -188,7 +188,7 @@ impl ProfileLaneSource {
     /// Verifies the active profile of `project`: reads master's verified commit first, then
     /// runs the requirements `scope` selects, each lane location as it applies now.
     pub fn verify(&self, project: &str, scope: VerifyScope, cx: &mut App) -> Task<VerifyReport> {
-        if !self.profiles().has_pointer(project) {
+        if !self.selects(project) {
             return Task::ready(VerifyReport::no_profile(scope));
         }
         let read = self.read_master(project, cx);

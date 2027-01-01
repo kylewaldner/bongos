@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_project_repo::{
-    ChangeFilter, ChangeState, CheckOutcome, CheckResult, LandingResult, LoadedProject,
-    ProjectRepo, ProjectRepositorySettings,
+    ChangeFilter, ChangeState, CheckOutcome, CheckResult, LandingResult, LandingWait,
+    LoadedProject, ProjectRepo, ProjectRepositorySettings,
 };
 use bongos_work_model::Author;
 use chrono::{DateTime, Duration as Days, Utc};
@@ -461,7 +461,7 @@ async fn project_approve_approves_a_change_waiting_for_a_person(cx: &mut TestApp
     wait_until(cx, "the change to wait for approval", |_| {
         while let Ok((_, event)) = events.borrow_mut().try_recv() {
             if matches!(&event, bongos_project_repo::LandingEvent::Waiting { reason, .. }
-                if reason.starts_with("waiting for approval"))
+                if reason.to_string().starts_with("waiting for approval"))
             {
                 waiting.set(true);
             }
@@ -640,7 +640,7 @@ fn a_landing_message_says_how_the_landing_ended() {
         "Checks of copy: schema: fail, junk.txt"
     );
     let waiting = LandingResult::NoVerdict {
-        reason: "waiting: master is split".to_string(),
+        reason: LandingWait::MasterSplit,
     };
     assert!(landing_message("copy", &waiting).contains("master is split"));
 }

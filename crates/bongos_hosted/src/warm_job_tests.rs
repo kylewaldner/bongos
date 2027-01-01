@@ -8,6 +8,7 @@ use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_project_profile_model::validate::{Rules, validate};
+use bongos_test_support::git::Isolation;
 use serde_json::{Value, json};
 
 use crate::cache_words::{
@@ -29,6 +30,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     base: PathBuf,
     home: PathBuf,
+    isolation: Isolation,
     bare: PathBuf,
     source: PathBuf,
 }
@@ -45,6 +47,7 @@ impl Fixture {
             bare: base.join("app.git"),
             source: base.join("app-source"),
             home,
+            isolation: Isolation::new(),
             base,
         };
         fs::create_dir_all(&fixture.source).unwrap();
@@ -102,27 +105,20 @@ impl Fixture {
 
     /// Runs real git, isolated like the code under test, and returns its trimmed output.
     fn git<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", &self.home)
+        // Blocking is fine in a fixture: it runs between the steps of a test.
+        #[allow(clippy::disallowed_methods)]
+        let output = self
+            .isolation
+            .command_in(directory)
             .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@localhost",
                 "-c",
                 "init.defaultBranch=main",
                 "-c",
                 "commit.gpgsign=false",
             ])
-            .args(args);
-        let output = smol::block_on(command.output()).unwrap();
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "git {:?} failed: {}",
@@ -809,6 +805,38 @@ fn install_steps_run_in_declared_order_under_a_temp_home() {
     assert_eq!(
         home("made/conf"),
         format!("home={}\n", runner.home.display())
+    );
+}
+
+#[test]
+fn an_install_script_with_a_bash_shebang_runs_under_bash_and_its_skip_if_too() {
+    let profile = format!(
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"bashy\"]\n\
+[[install]]\nid = \"bashy\"\nrun_command = {{ script = \"bashy.sh\", skip_if = \"check.sh\" }}\n"
+    );
+    let bash = "#!/usr/bin/env bash\nset -o pipefail\n";
+    let runner = Runner::new(
+        &profile,
+        &[
+            (
+                "check.sh",
+                &format!("{bash}[[ -n x ]] && echo checked >> \"$HOME/checks\"\nexit 1\n"),
+            ),
+            (
+                "bashy.sh",
+                &format!("{bash}[[ -n x ]] && echo ran > \"$HOME/ran\"\n"),
+            ),
+        ],
+    );
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(
+        fs::read_to_string(runner.home.join("checks")).unwrap(),
+        "checked\n"
+    );
+    assert_eq!(
+        fs::read_to_string(runner.home.join("ran")).unwrap(),
+        "ran\n"
     );
 }
 

@@ -1,0 +1,23 @@
+[package]
+name = "bongos_test_support"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_test_support.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+futures.workspace = true
+http_client = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+bongos_git = { workspace = true, features = ["test-support"] }

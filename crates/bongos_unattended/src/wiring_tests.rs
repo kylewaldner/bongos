@@ -14,7 +14,7 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::deferred_approvals::{DeferredLog, on_change};
-use crate::deferred_approvals_tests::{FakeHalts, FakeSystem, at, blocked_state};
+use crate::deferred_approvals_tests::{FakeHalts, at, blocked_state, github_system};
 use crate::engine_waits::EngineWaits;
 use crate::participant::UnattendedParticipant;
 use crate::{
@@ -350,7 +350,7 @@ fn a_taken_default_does_not_halt_a_hosted_run_but_a_stop_list_hit_does(cx: &mut 
         .lifecycle()
         .runtime_mut()
         .set_gate_rules(Box::new(source.clone()));
-    let github = FakeSystem::github();
+    let github = github_system();
 
     // The setting is off: the gate opens and halts the run for a person.
     let asking = linked.start(with_workflow("gatedone"), cx);

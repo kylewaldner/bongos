@@ -10,6 +10,7 @@ use bongos_engine_host::{EngineAccess, HostCommands};
 use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, PoolKind};
 use bongos_project_repo::StateWriter;
+use bongos_project_repo::test_support::FakeAuthority;
 use bongos_workflow::RunStatus;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -1114,81 +1115,20 @@ async fn a_list_shows_the_healing_of_an_item(_cx: &mut TestAppContext) {
 }
 
 /// An authority system that logs the order of `refresh` and `settled`.
-struct OrderedSystem {
-    engine: bongos_project_repo_model::authority::EngineId,
-    record: bongos_project_repo_model::authority::AuthorityRecord,
-    log: Arc<std::sync::Mutex<Vec<&'static str>>>,
-    refresh_fails: bool,
-}
-
-fn ordered(refresh_fails: bool) -> (Arc<OrderedSystem>, Arc<std::sync::Mutex<Vec<&'static str>>>) {
+fn ordered(refresh_fails: bool) -> (Arc<FakeAuthority>, Arc<std::sync::Mutex<Vec<&'static str>>>) {
     let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let system = Arc::new(OrderedSystem {
-        engine: bongos_project_repo_model::authority::EngineId::new("laptop").unwrap(),
-        record: Default::default(),
-        log: log.clone(),
-        refresh_fails,
-    });
+    let system = Arc::new(
+        FakeAuthority::new(bongos_project_repo::LocalAuthority::new(
+            bongos_project_repo_model::authority::EngineId::new("laptop").unwrap(),
+            Default::default(),
+        ))
+        .sentence("an ordered system in a test")
+        .provenance(bongos_project_repo_model::authority::Provenance::Cache { at: None })
+        .approvals_here(true)
+        .call_log(log.clone())
+        .refresh_fails(refresh_fails),
+    );
     (system, log)
-}
-
-impl bongos_project_repo::AuthoritySystem for OrderedSystem {
-    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
-        &self.engine
-    }
-
-    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
-        &self.record
-    }
-
-    fn sentence(&self) -> String {
-        "an ordered system in a test".to_string()
-    }
-
-    fn shared(&self) -> bongos_project_repo::SharedWrites {
-        bongos_project_repo::SharedWrites::InTransaction
-    }
-
-    fn landing(&self) -> bongos_project_repo::LandingRoute {
-        bongos_project_repo::LandingRoute::LocalQueue
-    }
-
-    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, _namespace: &str) -> bongos_project_repo_model::authority::Provenance {
-        bongos_project_repo_model::authority::Provenance::Cache { at: None }
-    }
-
-    fn approvals_here(&self) -> bool {
-        true
-    }
-
-    fn readiness(
-        &self,
-        _env: &bongos_project_repo::EngineEnvironment,
-    ) -> gpui::Task<Vec<bongos_project_repo::Missing>> {
-        gpui::Task::ready(Vec::new())
-    }
-
-    fn refresh(&self) -> gpui::Task<Result<bongos_project_repo::RefreshReport>> {
-        self.log.lock().unwrap().push("refresh");
-        gpui::Task::ready(if self.refresh_fails {
-            Err(anyhow::anyhow!("the remote is unreachable"))
-        } else {
-            Ok(Default::default())
-        })
-    }
-
-    fn settled(&self) -> gpui::Task<()> {
-        self.log.lock().unwrap().push("settled");
-        gpui::Task::ready(())
-    }
-
-    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
-        unreachable!("settle does not hand off")
-    }
 }
 
 #[gpui::test]

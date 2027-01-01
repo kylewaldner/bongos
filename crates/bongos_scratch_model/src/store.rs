@@ -10,12 +10,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use rand::Rng;
 
 use crate::index::{Damaged, Fingerprint, Index, IndexEntry, SortChoice, SortKey};
 use crate::names::{NameError, next_numbered, same_name, validate_note_name};
@@ -23,7 +22,6 @@ use crate::note::{NoteId, NoteMeta, ScratchClock, ScratchDirs, title_of};
 
 const NOTE_EXTENSION: &str = ".md";
 const TMP_MARKER: &str = ".tmp-";
-const TMP_SUFFIX_LEN: usize = 8;
 const TMP_MAX_AGE: Duration = Duration::seconds(60);
 const DAMAGED_INDEX_NAME: &str = "index.json.damaged";
 /// Notes without a name are named `scratch-<n>`.
@@ -381,11 +379,10 @@ impl NoteStore {
         }
 
         // Errors up to and including the rename leave the old file and entry whole.
-        replace_file(&self.dirs.root, &path, text.as_bytes())?;
+        let mut late_error = write_note_file(&path, text.as_bytes())?;
         // From here the new text is on disk, so the caller must get its fingerprint: a later
         // failure (folder sync, metadata, index save) is recorded in `index_error` and the index
         // is saved again by the next write instead of failing this one.
-        let mut late_error = sync_dir(&self.dirs.root).err();
         let mtime = match fs::metadata(&path).and_then(|metadata| mtime_of(&metadata)) {
             Ok(mtime) => mtime,
             Err(error) => {
@@ -512,11 +509,7 @@ impl NoteStore {
 
     /// Saves the index, recording a failure in `index_error` (and clearing it on success).
     fn save_index(&mut self) -> io::Result<()> {
-        let result = write_atomic(
-            &self.dirs.root,
-            &self.dirs.index_path(),
-            &self.index.to_bytes(),
-        );
+        let result = write_atomic(&self.dirs.index_path(), &self.index.to_bytes());
         match &result {
             Ok(()) => {
                 self.index_dirty = false;
@@ -716,44 +709,37 @@ fn create_private_dir(root: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` to `target` through a synced temp file renamed over it, then syncs the folder.
-/// On failure before the rename the temp file is removed and `target` is left as it was.
-fn write_atomic(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_file(dir, target, bytes)?;
-    sync_dir(dir)
+/// The file is private (0600) on every write. On failure before the rename the temp file is
+/// removed and `target` is left as it was.
+fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    bongos_core::fs::write_atomic_with_options(
+        target,
+        bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::AlwaysPrivate,
+        },
+    )
 }
 
-/// Writes `bytes` to a synced temp file in `dir` and renames it over `target`, without syncing
-/// the folder. On error the temp file is removed (only if this call created it) and `target` is
-/// left as it was.
-fn replace_file(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad scratch file name"))?;
-    let mut rng = rand::rng();
-    let suffix: String = (0..TMP_SUFFIX_LEN)
-        .map(|_| char::from(b'a' + rng.random_range(0..26u8)))
-        .collect();
-    let tmp = dir.join(format!(".{name}{TMP_MARKER}{suffix}"));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// Writes a note file. `Ok(Some(error))` means the new bytes are on disk and only a step after
+/// the rename (the folder sync) failed; `Err` means the file was not replaced.
+fn write_note_file(target: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
+    let result = write_atomic(target, bytes);
+    settle_write(result, || {
+        fs::read(target).is_ok_and(|on_disk| on_disk == bytes)
+    })
+}
+
+/// Turns the error of a write into a late error when the target already holds the new bytes.
+pub(crate) fn settle_write(
+    result: io::Result<()>,
+    holds_new_bytes: impl FnOnce() -> bool,
+) -> io::Result<Option<io::Error>> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) if holds_new_bytes() => Ok(Some(error)),
+        Err(error) => Err(error),
     }
-    // An `AlreadyExists` error here is another writer's temp file, which must not be removed.
-    let mut file = options.open(&tmp)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, target)
-    })();
-    if result.is_err() {
-        fs::remove_file(&tmp).ok();
-    }
-    result
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {

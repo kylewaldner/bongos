@@ -2,24 +2,25 @@
 //! engine.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::flaky::signature;
+use bongos_checks_model::flaky::{FlakeId, Platform, Registry};
 use bongos_project_repo_model::DefinitionTree;
 use futures::channel::oneshot;
-use gpui::{App, BorrowAppContext as _, Task, TestAppContext};
+use gpui::{BorrowAppContext as _, TestAppContext};
 use serde_json::json;
 use settings::SettingsStore;
 
 use crate::engine::ChecksEvent;
 use crate::engine_tests::World;
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, ItemRef, Sighting};
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::flaky_state::{HistoryRow, put_history};
 use crate::host::{CHECKS_NAMESPACE, ChecksCommand, ChecksReply, FLAKY_OFF, handle};
 use crate::pin::master_definitions;
+use crate::test_support::fakes::{FakeQueue, QueueCall};
 use crate::test_support::{commit_everything, main_commit};
+use bongos_pools_model::ItemState;
 
 #[gpui::test]
 async fn checks_the_host_command_runs_checks_in_the_writers_engine(cx: &mut TestAppContext) {
@@ -113,38 +114,18 @@ first_seen = \"stamp-1\"
 item = \"fixes#7\"
 ";
 
-/// A fix queue that knows its items by id.
-struct Items(BTreeMap<String, FlakyItemState>);
-
-impl FlakyQueue for Items {
-    fn file(&self, _: &str, _: &Sighting) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err("not used".to_string()))
+/// A fix queue that knows its items by id, an unknown one being an error; it does nothing else.
+fn items(known: &[(&str, ItemState)]) -> FakeQueue {
+    let mut queue = FakeQueue::default()
+        .strict_items()
+        .refuse(QueueCall::File, "not used")
+        .refuse(QueueCall::ReopenCounted, "not used")
+        .refuse(QueueCall::Close, "not used")
+        .refuse(QueueCall::Note, "not used");
+    for (id, state) in known {
+        queue = queue.with_item_id(id, id, *state);
     }
-    fn item(&self, queue: &str, id: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(match self.0.get(id) {
-            Some(state) => Ok(ItemRef {
-                queue: queue.to_string(),
-                id: id.to_string(),
-                state: *state,
-                attempts: 0,
-                sightings: 1,
-            }),
-            None => Err("no such item".to_string()),
-        })
-    }
-    fn reopen_counted(&self, _: &str, _: &str, _: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err("not used".to_string()))
-    }
-    fn close(&self, _: &str, _: &str, _: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err("not used".to_string()))
-    }
-    fn note(&self, _: &str, _: &str, _: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err("not used".to_string()))
-    }
-    fn done_items(&self, _: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
-        Task::ready(Ok(Vec::new()))
-    }
-    fn changed(&self, _: Box<dyn Fn(&mut App)>) {}
+    queue
 }
 
 /// A world whose master holds [`REGISTRY`], with one item and a history for `a::first`.
@@ -171,16 +152,16 @@ fn flaky_world(cx: &mut TestAppContext, registry_on: bool) -> World {
     outcomes.extend([true; 4]);
     world
         .writer()
-        .transact(|tx| put_history(tx, &signature("unit", "a::first"), &HistoryRow { outcomes }))
+        .transact(|tx| {
+            put_history(
+                tx,
+                &Registry::signature(&FlakeId::new("unit", "a::first"), Platform::default()),
+                &HistoryRow { outcomes },
+            )
+        })
         .unwrap();
     cx.update(|cx| {
-        FlakyQueueRegistry::set(
-            Rc::new(Items(BTreeMap::from([(
-                "fixes#7".to_string(),
-                FlakyItemState::Claimed,
-            )]))),
-            cx,
-        );
+        FlakyQueueRegistry::set(Rc::new(items(&[("fixes#7", ItemState::Claimed)])), cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let checks = content.task_checks.get_or_insert_default();

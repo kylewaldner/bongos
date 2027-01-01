@@ -7,7 +7,7 @@ use bongos_workflow::definitions::validate_definitions_in;
 use bongos_workflow_model::{LayerDirs, Severity};
 use tempfile::TempDir;
 
-use crate::definitions::{prompt_lane_diagnostics, validate_folder};
+use crate::definitions::{lanes_diagnostics, prompt_lane_diagnostics};
 
 const TABLE: &str = r#"schema = 1
 
@@ -23,6 +23,14 @@ workflow = "implement step"
 task = "0193"
 kind = "build"
 "#;
+
+/// The problems of one file of the `lanes` folder, as its findings print them.
+fn validate_folder(path: &Path, text: &str) -> Vec<bongos_project_repo_model::Problem> {
+    lanes_diagnostics(path, text, &[])
+        .iter()
+        .map(bongos_project_repo_model::Diagnostic::to_problem)
+        .collect()
+}
 
 fn reasons(path: &str, text: &str) -> Vec<String> {
     validate_folder(Path::new(path), text)
@@ -108,9 +116,7 @@ fn hook_on_disk(
     dir: &Path,
 ) -> Vec<bongos_workflow_model::Diagnostic> {
     bongos_workflow::run_hooks_on_disk(
-        &[bongos_workflow_model::ValidationHook::new(
-            prompt_lane_diagnostics,
-        )],
+        &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
         definition,
         dir,
     )
@@ -118,8 +124,11 @@ fn hook_on_disk(
 
 /// A rule set holding what lanes contribute.
 fn rules() -> bongos_project_repo::DefinitionRuleSet {
-    let mut set = bongos_project_repo::DefinitionRuleSet::new();
-    crate::definitions::contribute(&mut set, &bongos_project_repo::CheckSettings::empty());
+    let mut set = bongos_project_repo::DefinitionRuleSet::default();
+    crate::definitions::contribute(
+        &mut set,
+        &bongos_project_repo::RuleContext::new(bongos_project_repo::CheckSettings::empty()),
+    );
     set
 }
 
@@ -154,7 +163,6 @@ fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
         None,
         &bongos_workflow_model::ValidationContext::default(),
         &rules(),
-        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let errors: Vec<_> = report.definitions[0]
@@ -174,10 +182,8 @@ fn lanes_a_landing_whose_prompt_names_a_lane_instance_is_refused_by_line() {
     let refusals = bongos_workflow::landing::problems(
         &definitions.join("workflows"),
         &["implement".to_string()],
-        &[bongos_workflow_model::ValidationHook::new(
-            prompt_lane_diagnostics,
-        )],
-        bongos_workflow::definitions::NeedsJudge::Exactly(None),
+        &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
+        None,
     );
     assert_eq!(
         refusals,
@@ -270,7 +276,6 @@ fn lanes_validate_prints_the_hosted_count_warning_and_still_succeeds() {
         None,
         &bongos_workflow_model::ValidationContext::default(),
         &rules(),
-        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert!(
@@ -306,59 +311,198 @@ fn github_settings_are_validated_by_line_and_other_files_are_not_judged() {
 const PULLS_KIND: &str =
     "schema = 1\n\n[[kind]]\nname = \"build\"\npulls = [{ queue = \"fixes\" }]\n";
 
-#[gpui::test]
-fn registering_a_lane_table_field_twice_keeps_it_once(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        assert!(crate::LaneTableFields::registered(cx).is_empty());
-        crate::LaneTableFields::register("kind.pulls", cx);
-        crate::LaneTableFields::register("kind.binding.pools", cx);
-        crate::LaneTableFields::register("kind.pulls", cx);
-        assert_eq!(
-            crate::LaneTableFields::registered(cx),
-            ["kind.pulls", "kind.binding.pools"]
-        );
-    });
+/// The problems the `lanes` folder validators of `set` find in `text` at `lanes/lanes.toml`.
+fn lane_table_problems(set: &bongos_project_repo::DefinitionRuleSet, text: &str) -> Vec<String> {
+    let path = Path::new("lanes/lanes.toml");
+    set.folders()
+        .iter()
+        .filter(|(name, _)| name == "lanes")
+        .flat_map(|(_, validator)| (validator.validate)(path, text, set))
+        .map(|diagnostic| diagnostic.to_problem().to_string())
+        .collect()
 }
 
-#[gpui::test]
-fn unregistering_a_lane_table_field_refuses_it_again(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let path = Path::new("lanes/lanes.toml");
-        assert!(!crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
-        crate::LaneTableFields::register("kind.pulls", cx);
-        crate::LaneTableFields::register("kind.binding.pools", cx);
-        assert!(crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
-        crate::LaneTableFields::unregister("kind.pulls", cx);
-        assert_eq!(
-            crate::LaneTableFields::registered(cx),
-            ["kind.binding.pools"]
-        );
-        assert!(!crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
-        crate::LaneTableFields::unregister("kind.missing", cx);
-        assert_eq!(crate::LaneTableFields::registered(cx).len(), 1);
-    });
+#[test]
+fn registering_a_lane_table_field_twice_keeps_it_once() {
+    let mut set = rules();
+    assert!(set.accepted_keys("lanes/lanes.toml").is_empty());
+    set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    set.extends("lanes/lanes.toml", &["kind.binding.pools"]);
+    set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    assert_eq!(
+        set.accepted_keys("lanes/lanes.toml"),
+        ["kind.pulls", "kind.binding.pools"]
+    );
+}
+
+/// Rules installed as an app installs them: what lanes contribute, then `others`.
+fn installed(others: &[bongos_project_repo::Contributor]) -> bongos_project_repo::InstalledRules {
+    let mut rules =
+        bongos_project_repo::InstalledRules::new(bongos_project_repo::CheckSettings::empty());
+    rules.install(crate::definitions::RULES);
+    for contributor in others {
+        rules.install(*contributor);
+    }
+    rules
+}
+
+fn contribute_pulls(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.pulls", "kind.binding.pools"]);
+}
+
+fn contribute_pools_only(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.binding.pools"]);
+}
+
+fn contribute_hooks(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.binding.hooks"]);
+}
+
+/// A contributor that declares `kind.pulls` (and `kind.binding.pools`).
+const PULLS: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-fields",
+    contribute: contribute_pulls,
+};
+
+/// The same contributor, no longer declaring `kind.pulls`.
+const POOLS_ONLY: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-fields",
+    contribute: contribute_pools_only,
+};
+
+/// Another contributor, declaring `kind.binding.hooks`.
+const HOOKS: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-hooks",
+    contribute: contribute_hooks,
+};
+
+#[test]
+fn unregistering_a_lane_table_field_refuses_it_again() {
+    let mut rules = installed(&[]);
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    rules.install(PULLS);
+    assert!(lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    // The contributor installed again without the field, in its own place, refuses it again.
+    rules.install(POOLS_ONLY);
+    assert_eq!(
+        rules.contributor_names().collect::<Vec<_>>(),
+        [crate::definitions::RULES.name, "lane-fields"]
+    );
+    assert_eq!(
+        rules.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.binding.pools"]
+    );
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    assert!(rules.set().accepted_keys("lanes/missing.toml").is_empty());
+    // A rebuild over new settings runs the installed contributors again: still refused.
+    rules.rebuild_with(Ok(bongos_project_repo::CheckSettings::shipped()));
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
 }
 
 #[test]
 fn two_apps_do_not_share_lane_table_fields() {
-    let mut first = gpui::TestAppContext::single();
-    let mut second = gpui::TestAppContext::single();
-    first.update(|cx| crate::LaneTableFields::register("kind.pulls", cx));
-    first.update(|cx| {
-        assert_eq!(crate::LaneTableFields::registered(cx), ["kind.pulls"]);
-    });
-    second.update(|cx| {
-        assert!(crate::LaneTableFields::registered(cx).is_empty());
-        crate::LaneTableFields::register("kind.binding.hooks", cx);
-    });
-    first.update(|cx| {
-        assert_eq!(crate::LaneTableFields::registered(cx), ["kind.pulls"]);
-    });
-    second.update(|cx| {
+    let mut first = installed(&[]);
+    let mut second = installed(&[]);
+    first.install(PULLS);
+    assert!(lane_table_problems(&first.set(), PULLS_KIND).is_empty());
+    assert!(second.set().accepted_keys("lanes/lanes.toml").is_empty());
+    assert!(!lane_table_problems(&second.set(), PULLS_KIND).is_empty());
+    second.install(HOOKS);
+    assert_eq!(
+        first.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.pulls", "kind.binding.pools"]
+    );
+    assert_eq!(
+        second.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.binding.hooks"]
+    );
+    assert!(lane_table_problems(&first.set(), PULLS_KIND).is_empty());
+    assert!(!lane_table_problems(&second.set(), PULLS_KIND).is_empty());
+}
+
+const GITHUB_FIXTURES: [&str; 4] = [
+    "schema = 1\n",
+    "schema = 1\nnot_a_key = true\n",
+    "schema = 1\nnot_a_key = true\nother_key = 2\n",
+    "schema = = 1\n",
+];
+
+#[test]
+fn the_hosted_duplicate_gives_the_texts_of_the_hosted_validator() {
+    use crate::definitions::hosted_diagnostics;
+    let path = Path::new("github/github.toml");
+    for text in GITHUB_FIXTURES {
+        let wrapped: Vec<_> = hosted_diagnostics(path, text)
+            .iter()
+            .map(|diagnostic| diagnostic.to_problem())
+            .collect();
         assert_eq!(
-            crate::LaneTableFields::registered(cx),
-            ["kind.binding.hooks"]
+            wrapped,
+            crate::github_host::validate_hosted_folder(path, text)
         );
-    });
-    let _ = (&mut first, &mut second);
+    }
+    let other = Path::new("github/notes.md");
+    assert!(hosted_diagnostics(other, "x = [").is_empty());
+}
+
+#[test]
+fn the_github_diagnostics_give_the_texts_of_the_github_problems() {
+    use crate::definitions::{github_diagnostics, validate_github_folder};
+    let path = Path::new("github/github.toml");
+    for text in GITHUB_FIXTURES {
+        let found = github_diagnostics(path, text);
+        let parsed = bongos_hosted_model::HostedSettings::parse(text)
+            .err()
+            .unwrap_or_default();
+        assert_eq!(found.len(), parsed.len());
+        for (diagnostic, old) in found.iter().zip(&parsed) {
+            assert_eq!(diagnostic.file, "github/github.toml");
+            assert_eq!(
+                diagnostic.span.map(|span| span.line as usize),
+                Some(old.line)
+            );
+            assert_eq!(diagnostic.to_problem().reason, old.to_string());
+        }
+        let problems: Vec<_> = found.iter().map(|d| d.to_problem()).collect();
+        assert_eq!(problems, validate_github_folder(path, text));
+    }
+}
+
+#[test]
+fn the_lanes_diagnostics_carry_the_line_as_the_span() {
+    let path = Path::new("lanes/lanes.toml");
+    let broken = TABLE.replace("count = 2", "count = = 2");
+    let found = lanes_diagnostics(path, &broken, &[]);
+    assert_eq!(found[0].span.map(|span| span.line), Some(5));
+    assert!(!found[0].message.starts_with("line "));
+}
+
+#[test]
+fn the_github_folder_keeps_both_hosted_validators_in_check_one() {
+    let set = rules();
+    let path = Path::new("github/github.toml");
+    let shown: Vec<String> = set
+        .folders()
+        .iter()
+        .filter(|(name, _)| name == "github")
+        .flat_map(|(_, validator)| {
+            (validator.validate)(path, "schema = 1\nnot_a_key = true\n", &set)
+        })
+        .map(|diagnostic| diagnostic.to_problem().to_string())
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .all(|line| line.starts_with("github/github.toml: line 2: "))
+    );
 }

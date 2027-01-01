@@ -14,9 +14,9 @@ use crate::branch_files::{
     BranchRole, FILE_BYTES_MAX, FILES_PER_NODE_MAX, FileDecl, roles as branch_roles,
 };
 use crate::definition::{
-    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
-    Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
-    Width, checks_output, slack_post_output, slack_read_output,
+    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, Located, NO_VERDICT, Node,
+    NodeKind, Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM,
+    Scope, Target, Width, checks_output, slack_post_output, slack_read_output,
 };
 use crate::failure::{FailureClass, FailureReason};
 use crate::template;
@@ -196,8 +196,11 @@ impl Default for Ceilings {
     }
 }
 
+/// The check another crate adds for a node key it lets nodes carry: what it finds in one node.
+pub type NodeKeyRule = std::sync::Arc<dyn Fn(&Node) -> Vec<Diagnostic> + Send + Sync>;
+
 /// What validation needs from outside the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ValidationContext {
     pub ceilings: Ceilings,
     /// `workflows.fan_out_width`: the widest per-item fan-out a route may declare.
@@ -229,11 +232,14 @@ pub struct ValidationContext {
     /// prompt's text are checked; with `None`, or a prompt that cannot be read, only the
     /// definition's own text is checked.
     pub prompt_dir: Option<PathBuf>,
+    /// The rule for a node's `needs`, declared by whoever reads it (the pools feature, while
+    /// `pools.enabled`). With `None`, every node that has `needs` is refused.
+    pub needs: Option<NodeKeyRule>,
 }
 
 /// What validation needs that the definitions themselves decide: the ceilings, the program set and
 /// the files of the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct DefinitionsContext {
     pub ceilings: Ceilings,
     pub fan_out_width: u32,
@@ -246,6 +252,68 @@ pub struct DefinitionsContext {
     pub fan_beside: bool,
     pub branch_files: bool,
     pub prompt_dir: Option<PathBuf>,
+    pub needs: Option<NodeKeyRule>,
+}
+
+/// Whether two optional node key rules are the same rule (the same allocation) or both absent.
+fn same_rule(left: &Option<NodeKeyRule>, right: &Option<NodeKeyRule>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for DefinitionsContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.ceilings == other.ceilings
+            && self.fan_out_width == other.fan_out_width
+            && self.loop_bound == other.loop_bound
+            && self.allow_network == other.allow_network
+            && self.programs == other.programs
+            && self.dir_exists == other.dir_exists
+            && self.files == other.files
+            && self.spread_kinds == other.spread_kinds
+            && self.fan_beside == other.fan_beside
+            && self.branch_files == other.branch_files
+            && self.prompt_dir == other.prompt_dir
+            && same_rule(&self.needs, &other.needs)
+    }
+}
+
+impl std::fmt::Debug for DefinitionsContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefinitionsContext")
+            .field("ceilings", &self.ceilings)
+            .field("fan_out_width", &self.fan_out_width)
+            .field("loop_bound", &self.loop_bound)
+            .field("allow_network", &self.allow_network)
+            .field("programs", &self.programs)
+            .field("dir_exists", &self.dir_exists)
+            .field("files", &self.files)
+            .field("spread_kinds", &self.spread_kinds)
+            .field("fan_beside", &self.fan_beside)
+            .field("branch_files", &self.branch_files)
+            .field("prompt_dir", &self.prompt_dir)
+            .field("needs", &self.needs.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for ValidationContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.definitions_part() == other.definitions_part()
+            && self.machine_part() == other.machine_part()
+    }
+}
+
+impl std::fmt::Debug for ValidationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidationContext")
+            .field("definitions", &self.definitions_part())
+            .field("machine", &self.machine_part())
+            .finish()
+    }
 }
 
 impl Default for DefinitionsContext {
@@ -279,6 +347,7 @@ impl ValidationContext {
             fan_beside: self.fan_beside,
             branch_files: self.branch_files,
             prompt_dir: self.prompt_dir.clone(),
+            needs: self.needs.clone(),
         }
     }
 
@@ -305,7 +374,13 @@ impl ValidationContext {
             fan_beside: definitions.fan_beside,
             branch_files: definitions.branch_files,
             prompt_dir: definitions.prompt_dir,
+            needs: definitions.needs,
         }
+    }
+
+    /// This context with `needs` as the rule for a node's `needs`.
+    pub fn with_needs(self, needs: Option<NodeKeyRule>) -> Self {
+        Self { needs, ..self }
     }
 
     /// This context with its machine half replaced by `machine`.
@@ -343,6 +418,7 @@ impl Default for ValidationContext {
             fan_beside: true,
             branch_files: true,
             prompt_dir: None,
+            needs: None,
         }
     }
 }
@@ -502,6 +578,10 @@ impl<'a> Validator<'a> {
             self.warning(warning.node.as_deref(), warning.line, warning.message);
         }
 
+        if let Some(token) = &definition.token {
+            self.check_token_name(None, token);
+        }
+
         if !self.context.dir_exists {
             self.error(None, 1, "the definition directory is missing");
         }
@@ -604,6 +684,26 @@ impl<'a> Validator<'a> {
                     format!("'{}' is both a node and an end", end.name),
                 );
             }
+            if end.kind == EndKind::GiveBack {
+                if end
+                    .reason
+                    .as_deref()
+                    .is_none_or(|reason| reason.trim().is_empty())
+                {
+                    self.error(
+                        Some(&end.name),
+                        end.line,
+                        format!("give_back end '{}' needs a non-empty reason", end.name),
+                    );
+                }
+                if !end.outcomes.is_empty() {
+                    self.error(
+                        Some(&end.name),
+                        end.line,
+                        format!("give_back end '{}' cannot declare outcomes", end.name),
+                    );
+                }
+            }
         }
 
         let start = definition.start_node();
@@ -674,6 +774,24 @@ impl<'a> Validator<'a> {
         }
     }
 
+    fn check_token_name(&mut self, node: Option<&str>, token: &Located<String>) {
+        let name = token.value.as_str();
+        let valid = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !valid {
+            self.error(
+                node,
+                token.line,
+                format!(
+                    "token name '{name}' is not valid; use lowercase letters, digits, '-' and \
+                     '_', starting with a letter"
+                ),
+            );
+        }
+    }
+
     fn check_node(&mut self, node: &'a Node) {
         let name = node.name.as_str();
         if !is_safe_node_name(name) {
@@ -685,6 +803,9 @@ impl<'a> Validator<'a> {
                      starting with a letter or digit (it names branches and directories)"
                 ),
             );
+        }
+        if let Some(token) = &node.token {
+            self.check_token_name(Some(name), token);
         }
         match node.kind.value {
             NodeKind::Agent => self.check_agent(node),
@@ -1175,7 +1296,8 @@ impl<'a> Validator<'a> {
                 "a checks node's output is fixed: verdict (choice: pass, fail, no_verdict), \
                  failing (list of text), scope (text), evidence (list of text), summary (text), \
                  and the optional cleared (list of text), failing_tests (list of text) and \
-                 failing_tests_more (number); leave `output` out or declare exactly \
+                 failing_tests_more (number), failing_output (text) and failing_output_file \
+                 (text); leave `output` out or declare exactly \
                  these fields",
             );
         }

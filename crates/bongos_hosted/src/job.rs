@@ -39,6 +39,7 @@
 
 use std::time::Duration;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_model::note::EndClass;
 use serde_json::Value;
 
@@ -59,18 +60,22 @@ pub const GIVE_BACK_KEY: &str = "give_back";
 pub const HEALING_KEY: &str = "healing";
 
 /// The lane came to rest: it stopped (or paused) at a job boundary.
-pub const EXIT_AT_REST: i32 = 0;
+pub const EXIT_AT_REST: i32 = ExitClass::Done.code();
 /// The lane halted, or the host could not be read or stopped.
-pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_FAILED: i32 = ExitClass::Refused.code();
 /// The job never started working: the host, the give-back, the preparation, the preflight or the
 /// lane start failed.
-pub const EXIT_NOT_READY: i32 = 3;
+pub const EXIT_NOT_READY: i32 = ExitClass::HostStart.code();
 
 /// The wait reason of a lane on a runner that holds its task while it starts the task's worktree.
 pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
 
 /// How many status reads in a row may fail before the job gives up.
 pub const STATUS_FAILURES: u32 = 5;
+
+/// How long status reads may keep failing while the engine host is still alive and serving (a host
+/// starved by a compile answers slowly) before the job gives up.
+pub const SLOW_STATUS_BOUND: Duration = Duration::from_secs(20 * 60);
 
 /// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
 /// and then once this much time has passed.
@@ -125,6 +130,11 @@ impl JobTiming {
     /// The timing of the `timing` table of a `github status --json` document; the defaults of the
     /// hosted settings for a key it lacks.
     pub fn from_status(doc: &Value) -> Self {
+        Self::from_status_of_kind(doc, "")
+    }
+
+    /// As `from_status`, for a job of lane kind `kind`.
+    pub fn from_status_of_kind(doc: &Value, kind: &str) -> Self {
         let defaults = bongos_hosted_model::Timing::default();
         let number = |key: &str, default: u32| {
             doc["timing"][key]
@@ -136,7 +146,10 @@ impl JobTiming {
             .max(1);
         let mut stop_new_work_minutes =
             number("stop_new_work_minutes", defaults.stop_new_work_minutes);
-        let unit_minutes = number("unit_minutes", defaults.unit_minutes);
+        // The kind's own expected unit length, else the global one.
+        let unit_minutes = doc["timing"]["unit_minutes_by_kind"][kind]
+            .as_u64()
+            .unwrap_or_else(|| number("unit_minutes", defaults.unit_minutes));
         if unit_minutes > 0 {
             // A unit started later than this could not finish before the job is cut.
             stop_new_work_minutes =
@@ -188,8 +201,14 @@ pub trait JobHost {
         pause_until: Option<u64>,
     ) -> Result<String, String>;
     /// Sets the end class of the claim the lane of `kind` holds, so its release writes the note
-    /// of `class` ([`crate::finish::mark_end`]).
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
+    /// of `class` ([`crate::finish::mark_end`]); for a usage limit, `pause_until` is its reset
+    /// time, `None` when it named none.
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String>;
     /// Cancels the workflow run `run`; `end` is why it ends (the host records it on the run's
     /// report), `None` a plain cancel. A host that refuses `end` answers an error, and the driver
     /// then cancels again with `None`.
@@ -237,6 +256,11 @@ pub trait JobHost {
     fn lanes_status(&mut self) -> Result<Value, String>;
     /// `lanes stop`.
     fn stop_lanes(&mut self) -> Result<String, String>;
+    /// Whether the engine host process is still alive and serving, so a failed status read is
+    /// slowness, not loss.
+    fn host_serving(&mut self) -> bool {
+        false
+    }
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
     /// Keeps `text` (what the host said about `step`) in the host's detail file in full. The job's
@@ -409,7 +433,7 @@ fn run_started(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let timing = match host.hosted_status() {
-        Ok(doc) => JobTiming::from_status(&doc),
+        Ok(doc) => JobTiming::from_status_of_kind(&doc, &options.kind),
         Err(text) => {
             host.record("github status", &text);
             log("github job: the hosted settings could not be read");
@@ -558,6 +582,8 @@ fn watch(
     // Whether that early end is the run's own give-back ([`GIVE_BACK_KEY`]).
     let mut given_back_seen = false;
     let mut last: Option<LaneView> = None;
+    // When the current streak of failed status reads began.
+    let mut failing_since: Option<Duration> = None;
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
@@ -578,13 +604,26 @@ fn watch(
         let (view, doc) = match host.lanes_status() {
             Ok(doc) => {
                 failures = 0;
+                failing_since = None;
                 (LaneView::of(&doc, &lane), doc)
             }
             Err(text) => {
                 host.record("lanes status", &text);
                 failures += 1;
-                if failures >= STATUS_FAILURES {
+                let first = *failing_since.get_or_insert(clock.now());
+                let give_up = if host.host_serving() {
+                    // The blind streak never outlasts the job's own deadline, so the stop and
+                    // the give-back still run before the job is cut.
+                    clock.now().saturating_sub(first) >= SLOW_STATUS_BOUND
+                        || clock.now().saturating_sub(started) >= timing.deadline
+                } else {
+                    failures >= STATUS_FAILURES
+                };
+                if give_up {
                     log("github job: the lanes' status could not be read; giving up");
+                    if let Err(text) = host.stop_lanes() {
+                        host.record("lanes stop", &text);
+                    }
                     if let Some(run) = &trigger_run
                         && probe_trigger(host, run) == Some(true)
                     {
@@ -667,6 +706,7 @@ fn watch(
                     &lane,
                     class,
                     EndWork {
+                        pause_until: until,
                         given_back: given_back_seen,
                         stop_sent,
                         live_trigger,
@@ -802,6 +842,8 @@ fn lane_entry<'a>(doc: &'a Value, lane: &str) -> Option<&'a Value> {
 
 /// What [`end_work`] knows besides the lane and the class.
 struct EndWork<'a> {
+    /// A usage limit's reset time, `None` when it named none (or the end is no usage limit).
+    pause_until: Option<u64>,
     /// The early end is the run's own give-back ([`GIVE_BACK_KEY`]).
     given_back: bool,
     /// `lanes stop` was sent already.
@@ -842,7 +884,7 @@ fn end_work(
         EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
     };
-    match host.mark_end(&options.kind, class) {
+    match host.mark_end(&options.kind, class, more.pause_until) {
         Ok(text) => host.record(step, &text),
         Err(text) => {
             host.record(step, &text);

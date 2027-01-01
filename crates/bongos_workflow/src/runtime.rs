@@ -98,6 +98,7 @@ use crate::graph_edits::{
 use crate::lifecycle::BY_PERSON;
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::reports::{self, Deletions, UnattendedRules};
+use crate::token_policy::{TokenGrantSource, TokenGrants};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
 /// The name of the checkpoint log in an attempt directory (D5).
@@ -150,8 +151,9 @@ pub struct Finish {
     pub turns: Option<u32>,
     pub elapsed_ms: u64,
     pub session_id: Option<String>,
-    /// The writes the confinement refused, each as the annotation naming the rule; empty for an
-    /// unconfined try.
+    /// The writes the confinement refused, each as the annotation naming the rule, then the tool
+    /// calls an agent was refused in a try that still ended with a valid result; empty for an
+    /// unconfined try with none.
     pub confinement_refusals: Vec<String>,
     /// What an agent's try said beyond its outcome; empty for any other try.
     pub agent: AgentEnd,
@@ -265,6 +267,9 @@ pub struct RunSetup {
     /// A detached branch job ([`crate::detached`]): it runs one node away from its run's attempt,
     /// so it has no files folder.
     pub detached: bool,
+    /// The token grants of the run's project, read when the node this binding is handed to
+    /// started ([`Runtime::token_grants_for`]); off for a binding not handed to a node start.
+    pub token_grants: TokenGrants,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -902,14 +907,30 @@ pub enum RuntimeError {
     OverCap { run: String, cost: f64 },
     #[error("run {0} is not waiting for an answer about running without a sandbox")]
     NothingAsked(String),
-    #[error("run {0} has no environment wait {1}")]
-    NotWaiting(String, String),
+    /// No prerequisite wait at the key ([`Runtime::clear_prereq_wait_by`],
+    /// [`Runtime::record_prereq_cannot_arrive`]).
+    #[error("run {0} has no environment wait at {1}")]
+    NoPrereqWait(String, NodeKey),
+    /// No environment wait to clear ([`Runtime::clear_wait_at`]); the second field is `at <key>`
+    /// or `of the run`.
+    #[error("run {0} has no environment wait {wait}", wait = wait_at(.1))]
+    NotWaiting(String, WaitKey),
+    /// No environment wait to act on ([`Runtime::ask_wait`], [`Runtime::record_cleanup`],
+    /// [`Runtime::record_recheck`]); the second field is `at <key>` or `of the run`.
+    #[error("run {0} has no environment wait {wait}", wait = wait_at(.1))]
+    NoWaitHeld(String, WaitKey),
     #[error("run {0} has no question held at {1}")]
-    NoQuestion(String, String),
+    NoQuestion(String, NodeKey),
     #[error("run {0} has no blocked step {1}")]
-    NotBlocked(String, String),
+    NotBlocked(String, NodeKey),
     #[error("run {0} has no try of {1} in flight")]
-    NoTryRunning(String, String),
+    NoTryRunning(String, NodeKey),
+}
+
+/// `at <key>` or `of the run`: where an environment wait was looked for.
+fn wait_at(key: &WaitKey) -> String {
+    key.as_ref()
+        .map_or("of the run".to_string(), |key| format!("at {key}"))
 }
 
 /// Who a retry step of a blocked step is recorded as letting it go.
@@ -995,6 +1016,9 @@ pub struct Runtime<R: Runner> {
     /// Where a node's gate reads the project's `[[gates]]` rules when it opens
     /// ([`Runtime::set_gate_rules`]); with none every gate asks.
     gate_rules: Option<Box<dyn GateRuleSource>>,
+    /// Where a step reads the project's token grants ([`Runtime::set_token_grants`]); with none
+    /// the grants read as off.
+    token_grants: Option<Box<dyn TokenGrantSource>>,
     /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
     /// spread is kept here and runs as a plain fan-out.
     fan_placement: Option<Box<dyn FanPlacement>>,
@@ -1007,6 +1031,10 @@ pub struct Runtime<R: Runner> {
     /// The runs whose placement gave their task back ([`Runtime::given_back`]), until their
     /// cancel ends them as given back.
     given_back: BTreeMap<String, GivenBack>,
+    /// Whether a hosted job drives this runtime ([`Runtime::set_give_back_consumer`]): it reads
+    /// each give-back ([`Runtime::given_back`]) and cancels the run, so a give-back end waits for
+    /// that cancel. Off, a run reaching a give-back end ends itself.
+    give_back_consumer: bool,
     /// The spreads whose placement answered [`Placed::Wait`]: not offered again until the next
     /// tick, by run and fan.
     spread_waits: BTreeSet<(String, NodeKey)>,
@@ -1120,11 +1148,13 @@ impl<R: Runner> Runtime<R> {
             rules: UnattendedRules::default(),
             test_mode_rules: Vec::new(),
             gate_rules: None,
+            token_grants: None,
             fan_placement: None,
             wiring: Arc::default(),
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             given_back: BTreeMap::new(),
+            give_back_consumer: false,
             spread_waits: BTreeSet::new(),
             spread_waiting: BTreeSet::new(),
             #[cfg(test)]
@@ -1252,10 +1282,34 @@ impl<R: Runner> Runtime<R> {
         self.gate_rules = Some(source);
     }
 
+    /// Reads the project's token grants from `source` each time a step asks for them, from now on
+    /// ([`crate::token_policy`]).
+    pub fn set_token_grants(&mut self, source: Box<dyn TokenGrantSource>) {
+        self.token_grants = Some(source);
+    }
+
+    /// The token grants of `run`'s project as they are now; [`TokenGrants::Off`] with no source.
+    pub fn token_grants_for(&self, run: &str) -> TokenGrants {
+        self.token_grants
+            .as_ref()
+            .map_or(TokenGrants::Off, |source| source.grants(run))
+    }
+
     /// Offers every spreading fan-out to `placement` before its branches start, from now on
     /// ([`crate::fan_placement`]).
+    /// A placement is only installed by a hosted job, so it also marks this runtime as driven by
+    /// one ([`Self::set_give_back_consumer`]).
     pub fn set_fan_placement(&mut self, placement: Box<dyn FanPlacement>) {
         self.fan_placement = Some(placement);
+        self.give_back_consumer = true;
+    }
+
+    /// Sets whether a hosted job drives this runtime: one reads each run's give-back
+    /// ([`Self::given_back`]) from the lanes' status and cancels the run, whose cancel ends it as
+    /// given back. A hosted job sets it whether or not a fan placement is installed; otherwise a
+    /// run reaching a give-back end ends itself, as that cancel would end it.
+    pub fn set_give_back_consumer(&mut self, on: bool) {
+        self.give_back_consumer = on;
     }
 
     /// How the gate about to open on `key` of run `index` closes (a matching rule, else the
@@ -1984,6 +2038,7 @@ impl<R: Runner> Runtime<R> {
         let run = &mut self.runs[index];
         if !run.state().halted {
             run.append(Event::Halted);
+            log::info!("{}", halt_line(id, &run.events));
         }
         // A run held back at its workflow's instance limit stays held back while halted, so a
         // resume does not start it past the limit.
@@ -2010,7 +2065,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let run = &mut self.runs[index];
         if key.is_verify() || !run.in_flight.remove(key) {
-            return Err(RuntimeError::NoTryRunning(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NoTryRunning(id.to_string(), key.clone()));
         }
         let try_number = run.next_try(key).saturating_sub(1).max(1);
         self.stop_tries(vec![(id.to_string(), key.clone())]);
@@ -2049,7 +2104,18 @@ impl<R: Runner> Runtime<R> {
         self.release_placed(id);
         self.drop_landings(index);
         self.spread_waiting.retain(|(run, _)| run != id);
-        if let Some(given) = self.given_back.remove(id)
+        self.end_given_back(index);
+        self.runs[index].append(Event::Cancelled);
+        self.hold(index);
+        self.notify_drained();
+        Ok(())
+    }
+
+    /// Takes the give-back of run `index` and, when the run is not over, ends it Failed with the
+    /// give-back's text as failure and note.
+    fn end_given_back(&mut self, index: usize) {
+        let id = self.runs[index].id.clone();
+        if let Some(given) = self.given_back.remove(&id)
             && !self.runs[index].state().is_over()
         {
             let text = given.text();
@@ -2063,10 +2129,6 @@ impl<R: Runner> Runtime<R> {
                 note: Some(text),
             });
         }
-        self.runs[index].append(Event::Cancelled);
-        self.hold(index);
-        self.notify_drained();
-        Ok(())
     }
 
     /// Tells the placement once to give up what of run `id` is placed.
@@ -2669,6 +2731,7 @@ impl<R: Runner> Runtime<R> {
                 key,
             });
             run.append(Event::Halted);
+            log::info!("{}", halt_line(&run.id, &run.events));
             self.hold(index);
             changed = true;
         }
@@ -3158,6 +3221,15 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
+            Command::GiveBack { end, reason, .. } => {
+                let id = self.runs[index].id.clone();
+                self.give_back(&id, "given-back".into(), format!("{end}: {reason}"));
+                // Only a hosted job ([`Self::set_give_back_consumer`]) reads the record and
+                // cancels the run; any other run ends itself, the way that cancel would end it.
+                if !self.give_back_consumer {
+                    self.end_given_back(index);
+                }
+            }
             Command::Spread { fan, keys } => {
                 return (true, self.spread(index, fan, keys, freeze));
             }
@@ -3637,7 +3709,28 @@ impl<R: Runner> Runtime<R> {
         let builtin = self.builtins.for_key(&self.runs[index].definition, &key);
         // A node that reads landed files never runs with one of them gone or changed.
         let files_gap = self.files_gap(index, &key, builtin.is_some());
+        // Every node start reads the grants afresh, so the nodes of one run may differ; its
+        // binding is handed on with them.
+        let token_grants = self.token_grants_for(&self.runs[index].id);
         let run = &mut self.runs[index];
+        let node_binding = match token_grants {
+            TokenGrants::Off => None,
+            grants => run.binding.clone().map(|mut binding| {
+                binding.setup.token_grants = grants;
+                binding
+            }),
+        };
+        // A built-in asking for a token the run does not hold fails before it starts; the agent
+        // and program kinds check it themselves, as they need the node's edits.
+        let files_gap = files_gap.or_else(|| {
+            let binding = node_binding
+                .as_ref()
+                .or(run.binding.as_ref())
+                .filter(|_| builtin.is_some())?;
+            crate::token_policy::node_edits_for(binding, &run.definition, &key.node)
+                .err()
+                .map(|refusal| refusal.failure(&key))
+        });
         let try_number = run.next_try(&key);
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
@@ -3666,7 +3759,7 @@ impl<R: Runner> Runtime<R> {
                     state: &state,
                     key: &key,
                     try_number,
-                    binding: run.binding.as_ref(),
+                    binding: node_binding.as_ref().or(run.binding.as_ref()),
                     facts: run.facts(),
                     permit,
                     mode,
@@ -3744,7 +3837,7 @@ impl<R: Runner> Runtime<R> {
                     try_number,
                     state: &state,
                     budget_left_usd,
-                    binding: run.binding.as_ref(),
+                    binding: node_binding.as_ref().or(run.binding.as_ref()),
                     grant,
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),
@@ -4460,9 +4553,14 @@ impl<R: Runner> Runtime<R> {
             &mut || bongos_work_model::new_id(),
         );
         let id = run.id.clone();
+        // The line names the try's refused calls: a denial that failed it, and the calls it
+        // was refused and recovered from, so a try blocked for another reason shows them too.
+        let recovered = recovered_refusals(&run.events, Some((key, finished.try_number)));
         for event in events {
             if let Event::Blocked { stop, .. } = &event {
-                log::info!("workflows: run {id} stops at {key}: {}", stop.label());
+                let label = stop.label();
+                let refused = refused_suffix(&label, finished.failure.as_ref(), &recovered);
+                log::info!("workflows: run {id} stops at {key}: {label}{refused}");
             }
             self.runs[index].append(event);
         }
@@ -4585,7 +4683,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         if !state.questions.contains_key(key) {
-            return Err(RuntimeError::NoQuestion(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NoQuestion(id.to_string(), key.clone()));
         }
         // A yes to the question an `ask_once` refusal asked allows its rule for the rest of the
         // run; the consent is written first, so the next try carries it.
@@ -4633,7 +4731,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().blocked.contains_key(key) {
-            return Err(RuntimeError::NotBlocked(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NotBlocked(id.to_string(), key.clone()));
         }
         self.runs[index]
             .try_append(Event::Unblocked {
@@ -4736,10 +4834,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         if !state.prereq_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                format!("at {key}"),
-            ));
+            return Err(RuntimeError::NoPrereqWait(id.to_string(), key.clone()));
         }
         if state.prereq_cannot_arrive.get(key) == Some(why) {
             return Ok(false);
@@ -4769,10 +4864,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().prereq_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                format!("at {key}"),
-            ));
+            return Err(RuntimeError::NoPrereqWait(id.to_string(), key.clone()));
         }
         self.runs[index]
             .try_append(Event::PrereqWaitCleared {
@@ -4910,13 +5002,7 @@ impl<R: Runner> Runtime<R> {
         at: Option<String>,
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
-        let not_waiting = || {
-            RuntimeError::NotWaiting(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            )
-        };
+        let not_waiting = || RuntimeError::NotWaiting(id.to_string(), key.clone());
         let state = self.runs[index].state();
         let wait = state.env_waits.get(key).ok_or_else(not_waiting)?;
         if count.is_some_and(|count| state.env_wait_count.get(key).copied() != Some(count)) {
@@ -4978,11 +5064,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let Some(wait) = state.env_waits.get(key) else {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         };
         let mut wait = wait.clone();
         wait.action = WaitAction::Ask;
@@ -5019,11 +5101,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().env_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         }
         self.runs[index].append(Event::EnvCleanupRan {
             key: key.clone(),
@@ -5048,11 +5126,7 @@ impl<R: Runner> Runtime<R> {
         if !state.env_waits.contains_key(key)
             || state.env_wait_count.get(key).copied() != Some(count)
         {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         }
         self.runs[index].append(Event::EnvRechecked {
             key: key.clone(),
@@ -5427,6 +5501,69 @@ pub fn holds_session(definition: &Definition, key: &NodeKey) -> bool {
         && !definition
             .node(&key.node)
             .is_some_and(bongos_workflow_model::definition::Node::is_checks)
+}
+
+/// The calls an agent was refused and recovered from in the finishes of `events` (of `key`'s try
+/// `try_number` when given), as the Claude runner recorded them (redacted and cut), once each.
+pub(crate) fn recovered_refusals(events: &[Event], only: Option<(&NodeKey, u32)>) -> Vec<String> {
+    let mut refused: Vec<String> = Vec::new();
+    for event in events {
+        let Event::NodeFinished {
+            key,
+            try_number,
+            confinement_refusals,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if only.is_some_and(|(only, number)| only != key || number != *try_number) {
+            continue;
+        }
+        for refusal in confinement_refusals {
+            if let Some(call) = refusal.strip_prefix(crate::runner_claude::RECOVERED_DENIAL)
+                && !refused.iter().any(|seen| seen == call)
+            {
+                refused.push(call.to_string());
+            }
+        }
+    }
+    refused
+}
+
+/// What a stop line adds after the stop's `label`: the refused calls of the try (a denial that
+/// failed it, then the recovered ones) the label does not already hold, or nothing.
+pub(crate) fn refused_suffix(
+    label: &str,
+    failure: Option<&Failure>,
+    recovered: &[String],
+) -> String {
+    let denied = failure
+        .filter(|failure| failure.reason == FailureReason::PermissionDenied)
+        .map(|failure| failure.detail.as_str());
+    let calls: Vec<&str> = denied
+        .into_iter()
+        .chain(recovered.iter().map(String::as_str))
+        .filter(|call| !label.contains(call))
+        .collect();
+    if calls.is_empty() {
+        String::new()
+    } else {
+        format!(" (refused: {})", calls.join("; "))
+    }
+}
+
+/// The log line of run `id` halting, with the calls its agents were refused and recovered from.
+pub(crate) fn halt_line(id: &str, events: &[Event]) -> String {
+    let refused = recovered_refusals(events, None);
+    if refused.is_empty() {
+        format!("workflows: run {id} halted")
+    } else {
+        format!(
+            "workflows: run {id} halted (refused: {})",
+            refused.join("; ")
+        )
+    }
 }
 
 #[path = "runtime_test_mode.rs"]

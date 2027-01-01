@@ -6,9 +6,7 @@
 //! refuses unknown names and a change of a started task's repositories, through real landings.
 //! The rows round-trip through the `repos` exporter.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key};
@@ -16,6 +14,7 @@ use bongos_project_repo::{
     CheckOutcome, LandMode, LandRequest, LandingResult, ProjectRepo, StateExporter as _,
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
+use bongos_test_support::git::TempRepo;
 use bongos_work_engine::TaskStartHooks;
 use bongos_work_engine::TaskStarted;
 use bongos_work_engine::settings::Repository;
@@ -31,31 +30,10 @@ use crate::test_support::{PROJECT_ID, PROJECT_TITLE, mark_started, now, project_
 const TASK: &str = "t-backfill";
 const SLUG: &str = "backfill";
 
-/// The environment every git of a test runs with: no user or system configuration.
-fn git_env(home: &Path) -> Vec<(OsString, OsString)> {
-    vec![
-        ("HOME".into(), home.as_os_str().to_owned()),
-        (
-            "XDG_CONFIG_HOME".into(),
-            home.join(".config").into_os_string(),
-        ),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-    ]
-}
-
 /// Runs git in `dir` isolated from the user's configuration; its trimmed output, or `Err` with
 /// its error output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
-fn try_git(home: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .envs(git_env(home))
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .output()
-        .expect("git runs");
+fn try_git(isolation: &TempRepo, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = isolation.output_in(dir, args);
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
@@ -67,6 +45,7 @@ fn try_git(home: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
 struct World {
     temp: TempDir,
     home: PathBuf,
+    isolation: TempRepo,
     repo: ProjectRepo,
     hook: ExtraRepositories,
 }
@@ -76,11 +55,19 @@ impl World {
         let temp = TempDir::new().unwrap();
         let home = temp.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(&home).unwrap();
+        let isolation = TempRepo::new();
         let repo = project_with(&temp, &[]);
-        let hook = ExtraRepositories::with_env(git_env(&home));
+        let hook = ExtraRepositories::with_env(
+            isolation
+                .env()
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        );
         Self {
             temp,
             home,
+            isolation,
             repo,
             hook,
         }
@@ -102,12 +89,12 @@ impl World {
     }
 
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        try_git(&self.home, dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
+        try_git(&self.isolation, dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
     }
 
     fn has_branch(&self, dir: &Path, branch: &str) -> bool {
         try_git(
-            &self.home,
+            &self.isolation,
             dir,
             &[
                 "rev-parse",
@@ -222,6 +209,47 @@ fn task_start_makes_the_branch_and_worktree_in_each_repository_and_records_them(
     // Only the repositories after the primary get a row; the primary keeps its own fields.
     assert_eq!(world.rows().len(), 1);
     assert_eq!(world.worktree_count(&app), 1, "the primary is not touched");
+}
+
+#[test]
+fn the_start_commit_is_the_named_directorys_whatever_git_variables_are_inherited() {
+    if bongos_git::testing::in_hostile_child() {
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("the work directory"),
+        );
+        let world = World::new();
+        let app = world.code_repository("app", false);
+        world.git(&app, &["branch", SLUG]);
+        let expected = world.git(&work, &["rev-parse", "main"]);
+        let mut started = world.started(BOTH, true);
+        for repository in &mut started.repositories {
+            if repository.name == "docs" {
+                repository.path = work.to_string_lossy().into_owned();
+            }
+        }
+        block_on(world.hook.start(&started)).unwrap();
+        assert_eq!(world.row("docs").unwrap().base_sha, expected);
+        return;
+    }
+    let decoy = TempRepo::new();
+    decoy.commit_all("decoy");
+    let work = TempRepo::new();
+    work.commit_all("work");
+    assert_ne!(
+        decoy.git(&["rev-parse", "main"]),
+        work.git(&["rev-parse", "main"])
+    );
+    let output = bongos_git::testing::hostile_child(
+        "repos_tests::the_start_commit_is_the_named_directorys_whatever_git_variables_are_inherited",
+        decoy.path(),
+        work.path(),
+    );
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

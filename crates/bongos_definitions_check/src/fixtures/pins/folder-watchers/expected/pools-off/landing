@@ -1,0 +1,2 @@
+watchers/disk.toml: line 2: unknown key `bogus`
+watchers/disk.toml: line 1: unknown key `schema`

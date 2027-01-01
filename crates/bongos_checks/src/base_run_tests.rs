@@ -17,13 +17,13 @@ use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, ensure_apar
 use crate::engine::RunChecksRequest;
 use crate::engine_tests::{World, finish, set_kill_grace};
 use crate::pools_tests::FakeClock;
-use crate::process::StopHandle;
 use crate::task_git::TaskGit;
 use crate::test_support::{
     FakeSecond, FakeTrees, commit_everything, git_in, init_git_repo, tree_snapshot, write_file,
 };
 use crate::tree_key::{TreeKey, combine_trees, tree_key, trees_key};
 use crate::trees::TaskTreesRegistry;
+use bongos_core::cancel::CancelToken;
 
 const TASK: &str = "l1";
 
@@ -742,8 +742,8 @@ async fn a_stop_during_the_checkout_runs_no_further_git_in_the_lent_tree(cx: &mu
     let tip = git_in(&second, &["rev-parse", "HEAD"]);
 
     // Stopped before it began: nothing runs in the tree.
-    let stop = StopHandle::default();
-    stop.stop();
+    let stop = CancelToken::default();
+    stop.cancel();
     assert_eq!(
         check_out_lent_tree(&git(&world), &second, &base, &protected, &stop).await,
         Err(LentTreeError::Stopped)
@@ -757,7 +757,7 @@ async fn a_stop_during_the_checkout_runs_no_further_git_in_the_lent_tree(cx: &mu
         &second,
         &base,
         &protected,
-        &StopHandle::default(),
+        &CancelToken::default(),
     )
     .await
     .unwrap();

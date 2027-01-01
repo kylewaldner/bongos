@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
@@ -77,6 +76,8 @@ const TIMING_KEYS: &[&str] = &[
     "timer_minutes",
     "provider_job_limit_minutes",
     "job_minutes",
+    "verify_minutes",
+    "dispatch_job_minutes",
     "stop_new_work_minutes",
     "push_interval_minutes",
     "progress_seconds",
@@ -85,9 +86,13 @@ const TIMING_KEYS: &[&str] = &[
     "queued_grace_minutes",
     "idle_exit_seconds",
     "max_pause_minutes",
+    "no_reset_pause_minutes",
     "max_attempts",
     "max_limit_ends",
+    "max_give_backs",
+    "max_failed_starts",
     "unit_minutes",
+    "unit_minutes_by_kind",
 ];
 
 /// A problem with a line (1-based; 1 when the file gives none).
@@ -205,6 +210,11 @@ pub struct Timing {
     /// The longest a job may run on the provider (a value, not a code constant).
     pub provider_job_limit_minutes: u32,
     pub job_minutes: u32,
+    /// The length of the verify job, within `timing.provider_job_limit_minutes`.
+    pub verify_minutes: u32,
+    /// The length of the dispatcher job, within `timing.provider_job_limit_minutes`: a hung
+    /// step cuts the pass instead of blocking every later one.
+    pub dispatch_job_minutes: u32,
     pub stop_new_work_minutes: u32,
     pub push_interval_minutes: u32,
     pub progress_seconds: u32,
@@ -213,13 +223,24 @@ pub struct Timing {
     pub queued_grace_minutes: u32,
     pub idle_exit_seconds: u32,
     pub max_pause_minutes: u32,
+    /// The minutes a usage limit with no reset time pauses the lanes for, doubled on each
+    /// repeat for the same task; the pause never passes `max_pause_minutes` (a value above it
+    /// is used as `max_pause_minutes`).
+    pub no_reset_pause_minutes: u32,
     pub max_attempts: u32,
     /// How many job-time-limit ends that made progress a task may have in a row before it is
     /// kept halted.
     pub max_limit_ends: u32,
+    /// How many workflow give-backs in a row a task may have before it is kept halted.
+    pub max_give_backs: u32,
+    /// How many runs of a kind in a row may fail before any claim before the kind is held.
+    pub max_failed_starts: u32,
     /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
     /// unit later than this many minutes before the job is cut.
     pub unit_minutes: u32,
+    /// The expected minutes one unit of work takes, by lane kind; a kind written here uses its
+    /// own number in place of `unit_minutes` (0 turns the bound off for that kind).
+    pub unit_minutes_by_kind: BTreeMap<String, u32>,
 }
 
 impl Default for Timing {
@@ -229,6 +250,8 @@ impl Default for Timing {
             // GitHub-hosted jobs stop after 6 hours.
             provider_job_limit_minutes: 360,
             job_minutes: 330,
+            verify_minutes: 60,
+            dispatch_job_minutes: 15,
             stop_new_work_minutes: 210,
             push_interval_minutes: 15,
             progress_seconds: 300,
@@ -237,9 +260,13 @@ impl Default for Timing {
             queued_grace_minutes: 30,
             idle_exit_seconds: 120,
             max_pause_minutes: 360,
+            no_reset_pause_minutes: 30,
             max_attempts: 3,
             max_limit_ends: 6,
+            max_give_backs: 3,
+            max_failed_starts: 3,
             unit_minutes: 0,
+            unit_minutes_by_kind: BTreeMap::new(),
         }
     }
 }
@@ -553,52 +580,18 @@ impl Default for HostedSettings {
     }
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn of(&self, span: Option<Range<usize>>) -> usize {
-        span.map_or(1, |span| self.line(span.start))
-    }
-}
-
-struct Reader<'a> {
-    index: &'a LineIndex,
-    diagnostics: Vec<Diagnostic>,
+struct Reader {
+    inner: bongos_definition_reader::Reader,
     positions: BTreeMap<String, usize>,
 }
 
-impl Reader<'_> {
+impl Reader {
     fn report(&mut self, line: usize, message: String) {
-        self.diagnostics.push(Diagnostic { line, message });
+        self.inner.report(line, message);
     }
 
     fn check_keys(&mut self, table: &dyn TableLike, known: &[&str], place: &str) {
-        for (key, item) in table.iter() {
-            if known.contains(&key) {
-                continue;
-            }
-            let span = table
-                .get_key_value(key)
-                .and_then(|(key, _)| key.span())
-                .or_else(|| item.span());
-            let line = self.index.of(span);
-            self.report(line, format!("unknown key \"{key}\" in {place}"));
-        }
+        self.inner.check_keys(table, known, place);
     }
 
     /// The table `name` of `parent`, if written; wrong type is reported.
@@ -606,14 +599,14 @@ impl Reader<'_> {
         let item = parent.get(name)?;
         let table = item.as_table_like();
         if table.is_none() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.report(line, format!("wrong type: [{name}] must be a table"));
         }
         table
     }
 
     fn string(&mut self, path: &str, key: &str, item: &Item) -> Option<String> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         match item.as_str() {
             Some("") => {
@@ -629,7 +622,7 @@ impl Reader<'_> {
     }
 
     fn number(&mut self, path: &str, key: &str, item: &Item) -> Option<u32> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         let Some(value) = item.as_integer() else {
             self.report(line, format!("wrong type: {key} must be a whole number"));
@@ -650,7 +643,7 @@ impl Reader<'_> {
     /// A kind's share: a number, `{ min = N }` (N at least 1) or the string "rest".
     fn kind_share(&mut self, path: &str, key: &str, item: &Item) -> Option<KindShare> {
         if let Some(text) = item.as_str() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.positions.insert(path.to_string(), line);
             if text == "rest" {
                 return Some(KindShare::Rest);
@@ -662,7 +655,7 @@ impl Reader<'_> {
             return None;
         }
         if let Some(table) = item.as_table_like() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.positions.insert(path.to_string(), line);
             self.check_keys(table, &["min"], &format!("the share of {key}"));
             let Some(min) = table.get("min") else {
@@ -671,7 +664,7 @@ impl Reader<'_> {
             };
             let value = self.number(path, "min", min)?;
             if value == 0 {
-                let line = self.index.of(min.span());
+                let line = self.inner.index.of(min.span());
                 self.report(
                     line,
                     format!("min of {key} is out of range: it must be at least 1"),
@@ -684,7 +677,7 @@ impl Reader<'_> {
     }
 
     fn boolean(&mut self, path: &str, key: &str, item: &Item) -> Option<bool> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         let value = item.as_bool();
         if value.is_none() {
@@ -697,7 +690,7 @@ impl Reader<'_> {
 impl HostedSettings {
     /// Parses and validates `github.toml`. Every problem found comes back, in line order.
     pub fn parse(text: &str) -> Result<HostedSettings, Vec<Diagnostic>> {
-        let index = LineIndex::new(text);
+        let index = bongos_definition_reader::LineIndex::new(text);
         let document = match ImDocument::parse(text) {
             Ok(document) => document,
             Err(error) => {
@@ -708,8 +701,7 @@ impl HostedSettings {
             }
         };
         let mut reader = Reader {
-            index: &index,
-            diagnostics: Vec::new(),
+            inner: bongos_definition_reader::Reader::new(text),
             positions: BTreeMap::new(),
         };
         let mut settings = HostedSettings::default();
@@ -835,6 +827,8 @@ impl HostedSettings {
                     &mut timing.provider_job_limit_minutes,
                 ),
                 ("job_minutes", &mut timing.job_minutes),
+                ("verify_minutes", &mut timing.verify_minutes),
+                ("dispatch_job_minutes", &mut timing.dispatch_job_minutes),
                 ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
                 ("push_interval_minutes", &mut timing.push_interval_minutes),
                 ("progress_seconds", &mut timing.progress_seconds),
@@ -846,14 +840,31 @@ impl HostedSettings {
                 ("queued_grace_minutes", &mut timing.queued_grace_minutes),
                 ("idle_exit_seconds", &mut timing.idle_exit_seconds),
                 ("max_pause_minutes", &mut timing.max_pause_minutes),
+                ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
+                ("max_give_backs", &mut timing.max_give_backs),
+                ("max_failed_starts", &mut timing.max_failed_starts),
                 ("unit_minutes", &mut timing.unit_minutes),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("timing.{key}");
                     if let Some(value) = reader.number(&path, key, item) {
                         *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "timing") {
+            if let Some(kinds) = reader.section(table, "unit_minutes_by_kind") {
+                for (name, item) in kinds.iter() {
+                    let path = format!("timing.unit_minutes_by_kind.{name}");
+                    if let Some(value) = reader.number(&path, name, item) {
+                        settings
+                            .timing
+                            .unit_minutes_by_kind
+                            .insert(name.to_string(), value);
                     }
                 }
             }
@@ -1060,7 +1071,13 @@ impl HostedSettings {
         }
 
         settings.lines = KeyLines(std::mem::take(&mut reader.positions));
-        let mut diagnostics = std::mem::take(&mut reader.diagnostics);
+        let mut diagnostics: Vec<Diagnostic> = std::mem::take(&mut reader.inner.messages)
+            .into_iter()
+            .map(|found| Diagnostic {
+                line: found.line,
+                message: found.message,
+            })
+            .collect();
         // Problems of the values themselves come first; judging values that failed to read
         // against each other would only add noise.
         if diagnostics.is_empty() {
@@ -1111,6 +1128,8 @@ impl HostedSettings {
                 timing.provider_job_limit_minutes,
             ),
             ("job_minutes", timing.job_minutes),
+            ("verify_minutes", timing.verify_minutes),
+            ("dispatch_job_minutes", timing.dispatch_job_minutes),
             ("stop_new_work_minutes", timing.stop_new_work_minutes),
             ("push_interval_minutes", timing.push_interval_minutes),
             ("progress_seconds", timing.progress_seconds),
@@ -1122,8 +1141,11 @@ impl HostedSettings {
             ("queued_grace_minutes", timing.queued_grace_minutes),
             ("idle_exit_seconds", timing.idle_exit_seconds),
             ("max_pause_minutes", timing.max_pause_minutes),
+            ("no_reset_pause_minutes", timing.no_reset_pause_minutes),
             ("max_attempts", timing.max_attempts),
             ("max_limit_ends", timing.max_limit_ends),
+            ("max_give_backs", timing.max_give_backs),
+            ("max_failed_starts", timing.max_failed_starts),
         ] {
             if value == 0 {
                 problem(
@@ -1138,6 +1160,27 @@ impl HostedSettings {
                 format!(
                     "job_minutes ({}) is above provider_job_limit_minutes ({})",
                     timing.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.verify_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["timing.verify_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "verify_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.verify_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.dispatch_job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &[
+                    "timing.dispatch_job_minutes",
+                    "timing.provider_job_limit_minutes",
+                ],
+                format!(
+                    "dispatch_job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.dispatch_job_minutes, timing.provider_job_limit_minutes
                 ),
             );
         }
@@ -1159,6 +1202,18 @@ impl HostedSettings {
                     timing.unit_minutes, timing.job_minutes
                 ),
             );
+        }
+
+        for (name, minutes) in &timing.unit_minutes_by_kind {
+            if *minutes > 0 && *minutes >= timing.job_minutes.saturating_sub(20) {
+                problem(
+                    &[&format!("timing.unit_minutes_by_kind.{name}")],
+                    format!(
+                        "unit_minutes_by_kind.{name} ({minutes}) must be below job_minutes ({}) minus 20",
+                        timing.job_minutes
+                    ),
+                );
+            }
         }
 
         let caps = &self.caps;

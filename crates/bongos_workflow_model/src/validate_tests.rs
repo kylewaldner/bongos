@@ -456,6 +456,32 @@ fn no_success_end() {
     assert_error(&text, None, "start = ", "no success end");
 }
 
+const STUCK_END: &str = "kind = \"failure\"\nreason = \"merge conflict needs a hand\"";
+
+#[test]
+fn a_give_back_end_with_a_reason_passes() {
+    let text = mutate(
+        STUCK_END,
+        "kind = \"give_back\"\nreason = \"no hosted job is free\"",
+    );
+    assert_no_errors(&text);
+}
+
+#[test]
+fn a_give_back_end_without_a_reason_is_an_error() {
+    let text = mutate(STUCK_END, "kind = \"give_back\"");
+    assert_error(&text, Some("stuck"), "[ends.stuck]", "reason");
+}
+
+#[test]
+fn a_give_back_end_with_outcomes_is_an_error() {
+    let text = mutate(
+        STUCK_END,
+        "kind = \"give_back\"\nreason = \"no hosted job is free\"\noutcomes = [\"pr\"]",
+    );
+    assert_error(&text, Some("stuck"), "[ends.stuck]", "outcomes");
+}
+
 #[test]
 fn success_end_not_reachable() {
     let text = mutate(
@@ -1010,7 +1036,9 @@ fn a_checks_node_gets_its_fixed_output_and_needs_no_no_verdict_route() {
             "summary",
             "cleared",
             "failing_tests",
-            "failing_tests_more"
+            "failing_tests_more",
+            "failing_output",
+            "failing_output_file"
         ]
     );
     assert!(check.output[5..].iter().all(|field| field.optional));
@@ -1023,7 +1051,12 @@ fn a_declared_five_field_checks_output_still_validates_and_gets_the_failing_test
     assert_no_errors(&text);
     let definition = parse(&text).unwrap();
     let check = definition.node("check").unwrap();
-    for name in ["failing_tests", "failing_tests_more"] {
+    for name in [
+        "failing_tests",
+        "failing_tests_more",
+        "failing_output",
+        "failing_output_file",
+    ] {
         assert!(
             check
                 .output
@@ -2548,4 +2581,39 @@ fn an_unreadable_prompt_file_adds_no_diagnostic() {
     let text = files_entries(&[TIMINGS]);
     let found = diagnostics_with(&text, &context);
     assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn token_names_must_be_lowercase_words() {
+    let good = mutate("start = \"triage\"", "start = \"triage\"\ntoken = \"ship\"").replacen(
+        "purpose = \"Decide one-shot or planned\"",
+        "purpose = \"Decide one-shot or planned\"\ntoken = \"work-1_a\"",
+        1,
+    );
+    assert_no_errors(&good);
+
+    let text = mutate(
+        "start = \"triage\"",
+        "start = \"triage\"\ntoken = \"Ship!\"",
+    );
+    assert_error(
+        &text,
+        None,
+        "token = \"Ship!\"",
+        "token name 'Ship!' is not valid",
+    );
+
+    let text = mutate(
+        "purpose = \"Decide one-shot or planned\"",
+        "purpose = \"Decide one-shot or planned\"\ntoken = \"1work\"",
+    );
+    assert_error(
+        &text,
+        Some("triage"),
+        "token = \"1work\"",
+        "token name '1work' is not valid",
+    );
+
+    let text = mutate("start = \"triage\"", "start = \"triage\"\ntoken = \"\"");
+    assert_error(&text, None, "token = \"\"", "token name '' is not valid");
 }

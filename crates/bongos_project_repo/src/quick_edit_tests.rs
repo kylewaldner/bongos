@@ -28,8 +28,8 @@ use crate::test_support::{
 };
 use crate::{
     CheckOutcome, LANDING_MARK, LandingEvent, LandingResult, LoadedProject, MasterStatus,
-    NOT_LANDED_MARK, ProjectRepo, QuickEdit, QuickEditStarted, Recovery, STALE_SNAPSHOT, StateOp,
-    check_fresh, written_tasks,
+    NOT_LANDED_MARK, ProjectRepo, QuickEdit, QuickEditStarted, Recovery, StateOp, check_fresh,
+    written_tasks,
 };
 
 pub(crate) type Landing = Fuse<BoxFuture<'static, anyhow::Result<LandingResult>>>;
@@ -126,7 +126,7 @@ pub(crate) async fn until_waiting(
             next = events.next() => {
                 let (id, event) = next.expect("the landing events");
                 if id == change_id
-                    && matches!(&event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+                    && matches!(&event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
                 {
                     return;
                 }
@@ -172,6 +172,54 @@ fn landing_record(repo: &ProjectRepo, change_id: &str) -> LandingRecord {
 pub(crate) fn copy_path(repo: &ProjectRepo, change_id: &str) -> PathBuf {
     let row = repo.change(change_id).unwrap().unwrap();
     repo.working_copy_path(&row.name)
+}
+
+#[test]
+fn a_second_land_of_a_quick_edit_being_landed_waits_and_does_not_mark_it_not_landed() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let loaded = loaded(&repo);
+    let started = start_edit(&repo, &loaded, keyboard(), rename("l1", "Backfill events"));
+    let seen = Arc::new(parking_lot::Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let loaded = loaded.clone();
+        let seen = seen.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let loaded = loaded.clone();
+            let seen = seen.clone();
+            async move {
+                if point == crate::landing::ProbePoint::InQueue {
+                    let second = repo.land_quick_edit(&change, start()).await.unwrap();
+                    loaded.load().await.unwrap();
+                    let label = loaded
+                        .work_tree()
+                        .unwrap()
+                        .task_by_id("l1")
+                        .unwrap()
+                        .pending
+                        .clone()
+                        .map(|pending| pending.label);
+                    *seen.lock() = Some((second, label, staged(&repo, &change).is_some()));
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let first = block_on(repo.land_quick_edit(&started.change_id, start())).unwrap();
+    assert!(matches!(first, LandingResult::Landed { .. }), "{first:?}");
+    let (second, label, still_staged) = seen.lock().clone().expect("the probe ran");
+    assert_eq!(
+        second,
+        LandingResult::NoVerdict {
+            reason: crate::LandingWait::AlreadyLanding
+        }
+    );
+    assert_eq!(label.as_deref(), Some(LANDING_MARK));
+    assert!(still_staged);
+    assert_eq!(goal(&loaded, "l1"), "Backfill events");
 }
 
 #[test]
@@ -301,7 +349,7 @@ fn a_refused_attestation_starts_no_quick_edit() {
     let error =
         block_on(repo.quick_edit(edit, Some(PersonAtKeyboard::for_test_refused()), start()))
             .unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert!(repo.read_state(|read| read.changes()).unwrap().is_empty());
     assert_eq!(crate::test_support::refs(&repo), refs_before);
 
@@ -532,7 +580,15 @@ fn a_write_through_a_stale_snapshot_is_refused() {
 
     let change = rename("l1", "Something else")(&stale, &keyboard()).unwrap();
     let error = check_fresh(&stale, &change, &loaded.definitions()).unwrap_err();
-    assert!(error.ends_with(STALE_SNAPSHOT), "{error}");
+    assert!(
+        matches!(error, crate::RepoError::StaleSnapshot { .. }),
+        "{error:?}"
+    );
+    let goal = stale.task_by_id("l1").unwrap().named_goal();
+    assert_eq!(
+        error.to_string(),
+        format!("{goal} changed since it was read; try again")
+    );
     // A task the newer commit did not change is still writable from that snapshot.
     let change = rename("l2", "Monthly")(&stale, &keyboard()).unwrap();
     check_fresh(&stale, &change, &loaded.definitions()).unwrap();
@@ -942,7 +998,14 @@ fn a_project_write_through_a_stale_snapshot_is_refused() {
     // the archive.
     let change = archive(&stale, &keyboard()).unwrap();
     let error = check_fresh(&stale, &change, &loaded.definitions()).unwrap_err();
-    assert_eq!(error, format!("the project {STALE_SNAPSHOT}"));
+    assert!(
+        matches!(error, crate::RepoError::StaleSnapshot { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the project changed since it was read; try again"
+    );
     // From the fresh snapshot the project file is writable.
     let fresh = loaded.work_tree().unwrap();
     let change = commands::project_unarchive(&fresh, &keyboard(), &slug).unwrap();
@@ -1135,7 +1198,9 @@ fn a_person_claim_approves_no_quick_edit_by_another_author_or_from_an_unverified
         // approves it: never as a person's edit.
         let mut ended = None;
         until_landing_event(&mut events, &change_id, |event| match event {
-            LandingEvent::Waiting { reason, .. } => reason.starts_with("waiting for approval"),
+            LandingEvent::Waiting { reason, .. } => {
+                reason.to_string().starts_with("waiting for approval")
+            }
             LandingEvent::Landed { .. } => {
                 ended = Some(event.clone());
                 true
@@ -1203,7 +1268,7 @@ fn an_agent_chat_sent_by_a_peer_is_never_trusted_by_own_subtree() {
         LandingEvent::Waiting {
             reason: waiting, ..
         } => {
-            reason = waiting.clone();
+            reason = waiting.to_string();
             true
         }
         _ => false,
@@ -1304,6 +1369,15 @@ fn an_abandoned_change_ends_its_waiting_landing_for_its_watchers() {
         }
     }
     assert!(ended >= 1);
+    assert_eq!(
+        repo.landing_status_and_end(&started.change_id),
+        Some((
+            LandingEvent::Ended {
+                reason: crate::LANDING_ABANDONED.to_string()
+            },
+            Some(crate::LandingEnd::Abandoned)
+        ))
+    );
 }
 
 #[test]
@@ -1377,7 +1451,7 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
     let loaded = loaded(&repo);
-    crate::approval_tests::ApprovalsElsewhere::open(&repo);
+    crate::approval_tests::approvals_elsewhere(&repo);
     let rows_before = repo.read_state(|read| read.changes()).unwrap().len();
     let refs_before = crate::test_support::refs(&repo);
 
@@ -1388,7 +1462,10 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
     let change = rename("l1", "Backfill events")(&tree, &ctx).unwrap();
     let edit = quick_edit_of(&loaded, &tree, &change, &ctx.author);
     let error = block_on(repo.quick_edit(edit.clone(), marker, start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert_eq!(
         repo.read_state(|read| read.changes()).unwrap().len(),
         rows_before
@@ -1405,6 +1482,9 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(repo.approvals(&started.change_id).unwrap().is_empty());
 }

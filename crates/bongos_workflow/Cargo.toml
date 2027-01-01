@@ -22,6 +22,7 @@ bongos_chat = { package = "bongos_chat_engine", path = "../bongos_chat_engine" }
 bongos_confine.workspace = true
 bongos_definitions_check_model.workspace = true
 bongos_forge.workspace = true
+bongos_git.workspace = true
 bongos_hosted.workspace = true
 bongos_version.workspace = true
 bongos_graph_model.workspace = true
@@ -53,11 +54,14 @@ util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
 bongos_hosted_model.workspace = true
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_review_model.workspace = true
+bongos_test_support.workspace = true
 bongos_wait_graph_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow_model = { workspace = true, features = ["test-support"] }

@@ -1,0 +1,87 @@
+//! Who may mark a change safe to run beside the old version, as pure decisions: the person's own
+//! open working copy (the mark goes into the landing's metadata) and a landed change no lane has
+//! taken yet (a person mark row `roll/mark/<seq>` the classifier reads beside the trailer). The
+//! mark is set by the change's author, as the project repository recorded the author, never by a
+//! commit trailer.
+
+use bongos_project_repo_model::{CompatibilityMark, author_kind_word};
+use bongos_supervision_model::compat::{Mark, kind_of};
+use bongos_supervision_model::roll::{ChangeRow, MarkRow, SetBy};
+use bongos_supervision_model::snapshot::Timestamp;
+
+use crate::core::roll_error::{REASON_NEEDED, RecordedAuthor, RollError};
+
+/// The mark `roll: mark safe` puts on the person's open working copy when it lands, or why not:
+/// the working copy must be open and written by `person`.
+pub fn decide_open_mark(
+    author: &RecordedAuthor,
+    open: bool,
+    person: &str,
+    reason: &str,
+) -> Result<CompatibilityMark, String> {
+    if reason.trim().is_empty() {
+        return Err(REASON_NEEDED.to_string());
+    }
+    if !open || !author.is_person(person) {
+        return Err(format!(
+            "this working copy is not yours (written by {} {}); its author sets the mark",
+            author_kind_word(author.kind),
+            author.name
+        ));
+    }
+    Ok(CompatibilityMark {
+        safe: true,
+        reason: reason.trim().to_string(),
+    })
+}
+
+/// The mark row `roll: mark safe` records on the landed change `change`, or why not. `taken_by`
+/// are the lanes whose job commit is at or after the change, `existing` the person mark row it
+/// has.
+pub(crate) fn decide_landed_mark(
+    change: &ChangeRow,
+    existing: Option<&MarkRow>,
+    taken_by: &[String],
+    author: Option<&RecordedAuthor>,
+    person: &str,
+    reason: &str,
+    now: Timestamp,
+) -> Result<MarkRow, RollError> {
+    if reason.trim().is_empty() {
+        return Err(RollError::ReasonNeeded);
+    }
+    if existing.is_some() || change.mark != Mark::None {
+        return Err(RollError::MarkedAlready {
+            seq: change.seq,
+            mark: change.mark,
+        });
+    }
+    if !taken_by.is_empty() {
+        return Err(RollError::TakenAlready {
+            seq: change.seq,
+            lanes: taken_by.to_vec(),
+        });
+    }
+    if !author.is_some_and(|author| author.is_person(person)) {
+        return Err(RollError::NotTheAuthor(author.cloned()));
+    }
+    if let (_, Some(never_safe)) = kind_of(&change.files, Mark::Safe) {
+        return Err(RollError::NeverSafe(never_safe));
+    }
+    if matches!(
+        change.kind,
+        bongos_supervision_model::compat::Kind::Outside
+            | bongos_supervision_model::compat::Kind::Live
+    ) {
+        return Err(RollError::RollsWithoutAMark { seq: change.seq });
+    }
+    Ok(MarkRow {
+        mark: Mark::Safe,
+        reason: reason.trim().to_string(),
+        by: SetBy {
+            kind: "person".to_string(),
+            name: person.to_string(),
+        },
+        at: now,
+    })
+}

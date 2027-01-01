@@ -18,8 +18,10 @@ bongos_buffers_model.workspace = true
 bongos_engine_host.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_settings_editor.workspace = true
 bongos_supervision.workspace = true
 bongos_supervision_model.workspace = true
+bongos_unattended_model.workspace = true
 bongos_unattended_ui.workspace = true
 bongos_work.workspace = true
 bongos_work_model.workspace = true
@@ -38,10 +40,10 @@ ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_lanes.workspace = true
 bongos_lanes_model.workspace = true
 bongos_supervision = { workspace = true, features = ["test-support"] }
-bongos_unattended_model.workspace = true
 bongos_work = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

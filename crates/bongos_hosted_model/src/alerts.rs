@@ -43,16 +43,19 @@ pub enum NeedKind {
     WatcherAlert,
     /// A fix-queue item holds a run that hit the job time limit.
     TimeLimit,
+    /// A fix-queue item has been claimed longer than a hosted job can run.
+    StaleClaim,
 }
 
 impl NeedKind {
-    pub const ALL: [NeedKind; 6] = [
+    pub const ALL: [NeedKind; 7] = [
         NeedKind::NeedsYou,
         NeedKind::RepairExhausted,
         NeedKind::VerifyFailed,
         NeedKind::DispatchHeld,
         NeedKind::WatcherAlert,
         NeedKind::TimeLimit,
+        NeedKind::StaleClaim,
     ];
 
     /// The word of the kind, the first part of a need's key.
@@ -64,6 +67,7 @@ impl NeedKind {
             NeedKind::DispatchHeld => "dispatch-held",
             NeedKind::WatcherAlert => "watcher",
             NeedKind::TimeLimit => "time-limit",
+            NeedKind::StaleClaim => "stale-claim",
         }
     }
 
@@ -142,6 +146,7 @@ impl Need {
                 None => format!("Watcher {subject}"),
             },
             NeedKind::TimeLimit => format!("Job time limit: {subject}"),
+            NeedKind::StaleClaim => format!("Claimed too long: {subject}"),
         }
     }
 }

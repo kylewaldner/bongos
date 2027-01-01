@@ -1,0 +1,13 @@
+schema = 1
+name = "tools"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+agent = "claude"
+prompt = "work.md"
+allowed_tools = ["Read", "mcp__github__get_issue"]
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

@@ -1,0 +1,30 @@
+Definitions
+definitions/pools/pools.toml: schema: not a known file or folder of definitions/
+definitions/workflows/ghosty/workflow.toml:8: workflow: node work: `needs` is not available (pools are off: pools.enabled)
+definitions/workflows/needy/workflow.toml:8: workflow: node work: `needs` is not available (pools are off: pools.enabled)
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+3 problems (definitions 3, machine 0, hosted offline 0)

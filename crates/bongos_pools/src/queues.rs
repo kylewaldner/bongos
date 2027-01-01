@@ -1160,7 +1160,7 @@ pub(crate) fn requeue_subject_in(
 /// Counts a failed attempt at `item`, as of run `run` failing with `reason`: the attempt and the
 /// failure are recorded (the oldest dropped past `failures_kept`), the claim cleared, and the
 /// item reopened, or exhausted once `max_attempts` attempts failed.
-fn count_failure(
+pub(crate) fn count_failure(
     item: &mut Item,
     run: &str,
     reason: String,
@@ -3025,9 +3025,9 @@ impl QueuePulls {
         else {
             return Ok(None);
         };
-        let Some(pulls) = kind.raw.get("pulls") else {
+        if kind.raw.get("pulls").is_none() {
             return Ok(None);
-        };
+        }
         let queues = self.book.queues(&context.project);
         // With links on, a lane pulls every entry before the picker, whatever its priority.
         let linked = self.links();
@@ -3035,17 +3035,14 @@ impl QueuePulls {
             return Ok(None);
         }
         let mut pulled = Vec::new();
-        for entry in parse_pulls(&pulls.value, pulls.line) {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    log::warn!(
-                        "queues: lanes/lanes.toml line {}: {error}; the entry is skipped",
-                        pulls.line
-                    );
-                    continue;
-                }
-            };
+        for error in &kind.pulls.errors {
+            log::warn!(
+                "queues: lanes/lanes.toml line {}: {}; the entry is skipped",
+                error.line,
+                error.value
+            );
+        }
+        for entry in kind.pulls.values.iter().map(|entry| entry.value.clone()) {
             if !linked && entry.priority != priority {
                 continue;
             }
@@ -4682,15 +4679,11 @@ impl QueueClaims {
         let mut notes: Vec<String> = Vec::new();
         for kind in &table.kinds {
             let entries: Vec<PullsEntry> = kind
-                .raw
-                .get("pulls")
-                .map(|pulls| {
-                    parse_pulls(&pulls.value, pulls.line)
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .collect()
-                })
-                .unwrap_or_default();
+                .pulls
+                .values
+                .iter()
+                .map(|entry| entry.value.clone())
+                .collect();
             if linked && let Some(pulls) = kind.raw.get("pulls") {
                 notes.extend(legacy_priority_notes(&pulls.value, pulls.line));
             }

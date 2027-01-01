@@ -239,6 +239,18 @@ fn hosted_wrong_types_name_their_line() {
 }
 
 #[test]
+fn hosted_max_failed_starts_defaults_to_3_parses_and_must_be_at_least_1() {
+    assert_eq!(Timing::default().max_failed_starts, 3);
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_failed_starts = 5\n").unwrap();
+    assert_eq!(parsed.timing.max_failed_starts, 5);
+    assert_error_at(
+        "schema = 1\n[timing]\nmax_failed_starts = 0\n",
+        3,
+        "at least 1",
+    );
+}
+
+#[test]
 fn hosted_out_of_range_numbers_name_their_line() {
     assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
     assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
@@ -277,6 +289,98 @@ fn hosted_an_empty_name_is_refused() {
 }
 
 #[test]
+fn hosted_verify_minutes_defaults_to_60_and_parses() {
+    assert_eq!(HostedSettings::default().timing.verify_minutes, 60);
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nverify_minutes = 90\n").unwrap();
+    assert_eq!(parsed.timing.verify_minutes, 90);
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_defaults_to_30_and_parses() {
+    assert_eq!(HostedSettings::default().timing.no_reset_pause_minutes, 30);
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\nno_reset_pause_minutes = 45\n").unwrap();
+    assert_eq!(parsed.timing.no_reset_pause_minutes, 45);
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_zero_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\nno_reset_pause_minutes = 0\n",
+        3,
+        "no_reset_pause_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_above_the_max_pause_is_kept_for_the_give_back_to_clamp() {
+    // A file with a short longest pause and no `no_reset_pause_minutes` still parses.
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_pause_minutes = 20\n").unwrap();
+    assert_eq!(
+        (
+            parsed.timing.max_pause_minutes,
+            parsed.timing.no_reset_pause_minutes
+        ),
+        (20, 30)
+    );
+    let parsed = HostedSettings::parse(
+        "schema = 1\n[timing]\nmax_pause_minutes = 60\nno_reset_pause_minutes = 61\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.timing.no_reset_pause_minutes, 61);
+}
+
+#[test]
+fn hosted_verify_minutes_below_one_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\nverify_minutes = 0\n",
+        3,
+        "verify_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_verify_minutes_above_the_provider_limit_is_refused() {
+    let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\nverify_minutes = 121\n";
+    assert_error_at(
+        text,
+        6,
+        "verify_minutes (121) is above provider_job_limit_minutes (120)",
+    );
+    let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\nverify_minutes = 120\n";
+    assert!(HostedSettings::parse(ok).is_ok());
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_defaults_to_15_and_parses() {
+    assert_eq!(HostedSettings::default().timing.dispatch_job_minutes, 15);
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\ndispatch_job_minutes = 20\n").unwrap();
+    assert_eq!(parsed.timing.dispatch_job_minutes, 20);
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_below_one_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\ndispatch_job_minutes = 0\n",
+        3,
+        "dispatch_job_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_above_the_provider_limit_is_refused() {
+    let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 121\n";
+    assert_error_at(
+        text,
+        6,
+        "dispatch_job_minutes (121) is above provider_job_limit_minutes (120)",
+    );
+    let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 120\n";
+    assert!(HostedSettings::parse(ok).is_ok());
+}
+
+#[test]
 fn hosted_a_job_longer_than_the_provider_limit_is_refused() {
     let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 121\nstop_new_work_minutes = 60\n";
     assert_error_at(text, 4, "above provider_job_limit_minutes");
@@ -306,6 +410,29 @@ fn hosted_stop_new_work_must_be_before_the_job_ends() {
     assert_error_at(above, 4, "must be below job_minutes");
     let below = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 99\n";
     assert!(HostedSettings::parse(below).is_ok());
+}
+
+#[test]
+fn hosted_unit_minutes_by_kind_parses_and_is_checked_like_unit_minutes() {
+    let head = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 50\n";
+    let ok = format!("{head}[timing.unit_minutes_by_kind]\nstep = 45\nfinish = 79\n");
+    let settings = HostedSettings::parse(&ok).expect("a kind below job_minutes minus 20 is fine");
+    assert_eq!(settings.timing.unit_minutes_by_kind.get("step"), Some(&45));
+    assert_eq!(
+        settings.timing.unit_minutes_by_kind.get("finish"),
+        Some(&79)
+    );
+    assert!(
+        HostedSettings::parse(head)
+            .unwrap()
+            .timing
+            .unit_minutes_by_kind
+            .is_empty()
+    );
+    let too_long = format!("{head}[timing.unit_minutes_by_kind]\nfinish = 80\n");
+    assert_error_at(&too_long, 6, "must be below job_minutes");
+    let negative = format!("{head}[timing.unit_minutes_by_kind]\nfinish = -1\n");
+    assert!(!errors(&negative).is_empty());
 }
 
 #[test]
@@ -391,6 +518,19 @@ fn cache_keyed_defaults_to_true() {
             .unwrap()
             .cache
             .keyed
+    );
+}
+
+#[test]
+fn hosted_an_unknown_key_and_a_wrong_type_come_back_together_in_line_order() {
+    let found = errors("schema = 1\nbogus = 1\n[cache]\nkeyed = 3\n");
+    let found: Vec<(usize, &str)> = found.iter().map(|d| (d.line, d.message.as_str())).collect();
+    assert_eq!(
+        found,
+        vec![
+            (2, "unknown key \"bogus\" in the hosted settings"),
+            (4, "wrong type: keyed must be true or false"),
+        ]
     );
 }
 

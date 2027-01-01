@@ -1,0 +1,58 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/triggers/triggers.toml",
+      "line": 5,
+      "rule": "pool-references",
+      "message": "queue `fixes` is not declared in queues/queues.toml",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/triggers/triggers.toml",
+      "line": 5,
+      "rule": "pool-references",
+      "message": "trigger `t`: field `a` reads \"run.task\"; a trigger sets only literal:<text> and item.<field>",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/triggers/triggers.toml",
+      "line": 5,
+      "rule": "triggers",
+      "message": "trigger `t`: source \"run.task\" is only valid in a halt or alert trigger",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 3,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

@@ -8,9 +8,10 @@
 //! repository, the code repository is read with its own token and never falls back to another. A
 //! forge with no tree call gives every cache `Unavailable`. No token value reaches a message.
 
+use bongos_core::time::Clock;
 use bongos_forge::{Forge, RepoRef};
 
-use crate::cache_words::{self, KeyFailure, KeyRequest, ToolClock, ToolRunner};
+use crate::cache_words::{self, KeyFailure, KeyRequest, ToolRunner};
 
 /// What one keyed cache came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +52,7 @@ pub fn cache_facts_with(
     request: &KeyRequest,
     workflow: Option<&RepoRef>,
     env: &dyn Fn(&str) -> Option<String>,
-    tools: Option<(&dyn ToolRunner, &dyn ToolClock)>,
+    tools: Option<(&dyn ToolRunner, &dyn Clock)>,
 ) -> Vec<CacheFactRow> {
     let secrets: Vec<String> = cache_words::redacted_vars(request)
         .iter()

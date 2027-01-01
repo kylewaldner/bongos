@@ -9,9 +9,9 @@
 //! run waits on the environment and its checks run again from their start once the wait clears.
 
 use std::collections::VecDeque;
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
+use bongos_core::jsonl::{self, Invalid, ReadOptions, TornLast};
 use bongos_unattended_model::secrets::{self, PatternList, SecretPatterns};
 use bongos_workflow::runner_claude::PASSED_ENV;
 use bongos_workflow::{
@@ -49,6 +49,28 @@ pub fn final_result(state: &RunState) -> Option<&Value> {
         .find_map(|finished| finished.result.as_ref())
 }
 
+/// The `text` blocks of one `stream.jsonl` line when it is an assistant message (none otherwise);
+/// a line that is not JSON is an error, which the reader skips.
+fn assistant_texts(line: &str) -> Result<Vec<String>, String> {
+    let event: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+    if event.get("type").and_then(Value::as_str) != Some("assistant") {
+        return Ok(Vec::new());
+    }
+    let Some(blocks) = event
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect())
+}
+
 /// The last `lines` lines of the text the agents wrote in `sessions` (their `stream.jsonl`, in
 /// order): only the `text` blocks of assistant messages, never a tool's input or output.
 pub fn text_tail(sessions: &[PathBuf], lines: usize) -> Vec<String> {
@@ -57,39 +79,21 @@ pub fn text_tail(sessions: &[PathBuf], lines: usize) -> Vec<String> {
         return Vec::new();
     }
     for session in sessions {
-        let Ok(file) = std::fs::File::open(session) else {
+        let options = ReadOptions {
+            invalid: Invalid::Skip,
+            torn_last: TornLast::Skip,
+        };
+        // A file that cannot be read is left out.
+        // Each event is reduced to the text of its assistant text blocks as it is read.
+        let Ok(read) = jsonl::read_all_with(session, options, assistant_texts) else {
             continue;
         };
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if event.get("type").and_then(Value::as_str) != Some("assistant") {
-                continue;
-            }
-            let Some(blocks) = event
-                .get("message")
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_array)
-            else {
-                continue;
-            };
-            for block in blocks {
-                if block.get("type").and_then(Value::as_str) != Some("text") {
-                    continue;
+        for text in read.items.into_iter().flatten() {
+            for text_line in text.lines() {
+                if tail.len() == lines {
+                    tail.pop_front();
                 }
-                let Some(text) = block.get("text").and_then(Value::as_str) else {
-                    continue;
-                };
-                for text_line in text.lines() {
-                    if tail.len() == lines {
-                        tail.pop_front();
-                    }
-                    tail.push_back(text_line.to_string());
-                }
+                tail.push_back(text_line.to_string());
             }
         }
     }

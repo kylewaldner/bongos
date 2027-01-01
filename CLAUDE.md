@@ -98,6 +98,71 @@ The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this sectio
 
 The test `claude_md_states_the_engine_wiring_section` keeps this section in place.
 
+## Hosted set up and the forge
+
+Hosted set up runs as one session with a front end, so the window and the headless path share it:
+
+* The session code lives in `crates/bongos_hosted_setup`; a front end only shows its steps and answers its prompts. Never write a second set up flow.
+* GitHub is reached only through the `Forge` trait (`crates/bongos_forge`), from the `bongos_hosted*` crates. Never spawn `gh` there; `script/bongos/forge-check` guards this.
+* Out of scope, and still spawning `gh` themselves: `bongos_work_engine` (`pr_watch`), `bongos_review` (`gh_command`), `bongos_unattended` (`run_checks`), `bongos_authority` (`pull_request`) and `bongos_workflow` (the wait node).
+* Tests use `FakeForge` through the `test-support` feature of `bongos_forge`, enabled only under `[dev-dependencies]`. Extend `FakeForge` instead of writing another `Forge` impl.
+
+The test `claude_md_states_the_one_set_up_session_rule` keeps this section in place.
+
+# Test support
+
+Three shared crates hold what tests need in common; they are used as dev-dependencies only.
+
+* `bongos_test_window`: one call (`app_with_window` with `Options`) builds the app state, a fake file system with the given files, a project and a painted workspace window; `open` opens a file in an editor, `paint` redraws, and `FakeItem` is a workspace item with save outcomes and counters.
+* `bongos_test_support`: isolated real git repositories (`git::TempRepo`) and a fake HTTP server over the fake HTTP client (`http`); it needs no `gpui`.
+* `bongos_keymap_tests`: the keymap tables (one row per binding asserted, `src/tables/`), the window-driven keymap tests and `census.toml`, which gives the number of distinct keymap queries each table must make at least.
+
+Crates keep their fakes behind a `test-support` feature, never enabled in a normal build:
+
+* `bongos_project_repo::test_support`: `FakeAuthority` (a configurable authority system over the local one, built with methods such as `shared`, `remote_main`, `down`, `backups`, `refresh_fails`), `FakeState` (a shared state that loses swaps and records writes), and helpers for a project location, a state writer and state records.
+* `bongos_checks::test_support::fakes`: `FakeTaskSource`, `FakeRuns` and `NoRuns`, `FakeQueue` (the flaky-test fix queue) and `FakeRegistryRepo`, each built with `with_*` methods.
+
+The rule: use the shared bootstrap, the shared fake, or add a row to a keymap table. When a fake lacks a behavior, extend it with a builder method instead of writing a new impl of the trait. `script/bongos/test-support-check` (part of `script/bongos/check`) counts the leftovers (`*_keymap_tests.rs` files, `AppState::test`, `MultiWorkspace::test_new`, `LoadThemes::JustBase`, and test impls of `AuthoritySystem`, `TaskSource`, `FlakyQueue`, `RegistryRepo`) against the ceilings in `script/bongos/test-support-ceilings.toml`; a count above its ceiling fails, and a count below it asks for the ceiling to be lowered.
+
+# Shared core helpers
+
+`crates/bongos_core` holds the helpers several bongos crates need. It names no UI, settings or bongos crate. Use it instead of writing a new copy:
+
+* `fs`: atomic file writes (`write_atomic` and its checked and option forms), `create_atomic` and `write_if_absent`.
+* `ids`: new ids (UUID v7) and slugs.
+* `paths`: data-directory paths (`project_hex`, `checkout_cache_dir`) and `expand_home`.
+* `cancel`: `CancelToken`, a flag that stops work early and a future that resolves when it is set.
+* `time`: the `Clock` and `AsyncClock` traits, `SystemClock`, `FakeClock` (with the `test-support` feature), `Timestamp`, duration parsing, the age and duration formatters and the `serde_as` forms.
+* `process`: `ProcessIdentity` (pid plus start time), `start_time`, `process_is`, `pid_exists` and `pid_alive`.
+* `lock`: lock files held by a process (`LockFile`, `LockGuard`).
+* `jsonl`: JSON lines files, append and read.
+
+The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
+
+# Engine protocol
+
+`crates/bongos_engine_protocol` holds the wire types of the engine host's protocol, free of the host's own dependencies, and the typed client that speaks them:
+
+* The wire messages: the `hello` and the `request` (`ServerMessage` and the rest of `wire`). The `github` verb types, `GithubVerb` and `GithubRequest`, live in `crates/bongos_hosted_model/src/github_request.rs`.
+* `CommandOutput` (what a command prints and returns) and `ExitClass` (the exit codes of the command line).
+* The typed client (`client`, Unix only) and the host file, locations and records list the CLI and the host share.
+
+Engine hosts speak the typed protocol only. Do not hand-build `"message": "hello"` or `"message": "request"` JSON, and do not read `payload["verb"]` (with `.as_str`, `==` or `!=`) outside the crate, except in the spots the guard allowlists. `bongos_engine_host` does not depend on `bongos_engine_cli`. Exit-code literals in the CLI crates stay under their ceilings: use `ExitClass`.
+
+The guards `script/bongos/engine-protocol-check` and `script/bongos/engine-protocol-ceilings` fail on a new copy of one of these; `script/bongos/check` runs them.
+
+# One git and gh layer
+
+`bongos_git` is the only way to run `git` or `gh`: `GitCommand` with a named `EnvPolicy` (for example `EnvPolicy::PLAIN`) for git, `GhCommand` with `Credentials` for gh. `run_blocking` (and `GitCommand::run_blocking`) is never called on the main thread; use a background task. Tests use `bongos_test_support::git` and `bongos_git::testing::hostile_child`. The guard `script/bongos/git-layer-check` (part of `script/bongos/check`) fails on any raw git or gh spawn, or `GH_TOKEN` env write, outside `crates/bongos_git/` and `crates/bongos_test_support/src/git.rs`; every ceiling in `script/bongos/git-layer-ceilings` is 0.
+
+# Integrations and server installs
+
+* A new HTTP integration builds on `bongos_integration_core` (the loopback URL, endpoint resolution, redirect policy and response size limit) and publishes an `IntegrationStatus`.
+* Markdown structure comes from `bongos_markdown_model`; `bongos_notion_model` does not use `pulldown_cmark`.
+* A language server download goes through `bongos_server_install`, not `pinned::ensure_installed`; `bongos_java` and `bongos_terraform` do not depend on `bongos_kotlin`.
+
+`script/bongos/integration-core-check` (part of `script/bongos/check`) enforces these; its self-test is `script/bongos/fixtures/integration_core_check_test.py`.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.
@@ -212,3 +277,32 @@ Other entities can then register a callback to handle these events by doing `cx.
 - Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
 - `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
 - The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.
+
+# Errors
+
+- A function that can fail for a reason a caller might act on returns a typed error (a `thiserror` enum in a library crate), never `Result<_, String>`.
+- Never decide an outcome by comparing or searching message text: match a variant. Where text crosses a stored or wire boundary, decode it once, beside its encoder.
+- Every variant's `Display` text is pinned by a test.
+- One error enum per area, each variant carrying the data its message needs, never a preformatted sentence or a `Message(String)` catch-all. The `anyhow` rule below describes the target; `script/bongos/string-errors-check` ratchets the existing uses down.
+- Add context with `.context(..)` or `with_context`. Find a typed error you need to match with `downcast_ref` only in-process, never after `format!`, `{e:#}` or the socket.
+- `anyhow` is allowed only in the binaries and handlers `bongos`, `bongos_headless`, `bongos_engine_cli` and `bongos_engine_start`; never in `_model` crates or in seam (trait) signatures.
+- Anything with a location (a file, a line, a definition) reports it as a `Diagnostic` (`bongos_project_repo_model`, re-exported by `bongos_definitions_check_model`), not a second diagnostic type.
+- `script/bongos/string-errors-check` counts `Result<_, String>` types and named message-text matches per crate and compares them with `script/bongos/string-errors.toml`. A count may only go down: run `script/bongos/string-errors-check --write` after lowering one.
+
+# Definition rules
+
+- A crate adds definition rules only through its `contribute(set, context)`, listed as its `RULES` in `CONTRIBUTORS` (`bongos_definitions_check`). Nothing else registers a validator, tree check or hook.
+- A rule that needs data takes it from the `RuleContext` or the `DefinitionRuleSet`, never from a `static`. A `static` in a definition-rule module (an interior-mutable one: `Mutex`, `RwLock`, `OnceLock`, `LazyLock`, an atomic) is allowed only when listed in `script/bongos/definition-rules-allow` with a reason, and no rule reads it.
+- Extra keys in another crate's file are declared with `extends`; workflow node keys with `node_key`.
+- Problems are `Diagnostic`s with structured fields, never text another crate parses (no `split_line`). Do not add `*Problem` or `*Diagnostic` types: `script/bongos/problem-types-ceiling` holds the count, which may only go down.
+- Hooks have names; compare them by name, never by `fn_addr_eq`.
+- `script/bongos/definition-rules-check` enforces this from `script/bongos/check`; its self-test is `script/bongos/fixtures/definition_rules_check_test.py`.
+
+# Supervision and checks
+- A capability the supervision, roll or router code needs from the project or the engine is a method on the port `ProjectPort` or `EnginePort` (`crates/bongos_supervision/src/core/ports.rs`, crate-internal), and one the watcher needs from its host is a method on `HostPort` (`bongos_supervision::watch::host_port`). Do not add a new trait for it.
+- Tests use the shared fakes in `bongos_supervision::test_support`, one fake per port (`FakeProject`, `FakeEngine`, `FakeHostPort`), built with their answer and hook builders. When a fake lacks a behavior, extend it; do not write a second impl of the port.
+- A notice goes through the `bongos_notify::Notifier` handle, reached by the router through its `NoticeRoute`. Never call `bongos_notify::notify(` directly and never add a `DesktopNotifier`.
+- A flaky test is identified by `FlakeId` (check and key) plus `Platform`, both in `bongos_checks_model::flaky`. The registry file `definitions/checks/flaky.toml` names no `platform` for the default platform; a `platform` key in the file is an error. The committed fixtures are in `crates/bongos_checks_model/test-fixtures/`.
+- The checks engine has one run queue (`RunTable::waiting`, taken by `RunTable::next_ready` in `bongos_checks`' `run_table.rs`): direct runs and the tries of workflow checks nodes wait in it together, oldest first, and one starts when its task has no live run and the engine is not drained. A new kind of run waits in that queue; never add a second one. Flaky tests are filed through the registry's fix queue (`FlakyQueue`, `bongos_checks::flaky_seams`).
+- `script/bongos/check` runs three guards that only ratchet down: `supervision-seams-check` (the port-trait count, `DesktopNotifier` and direct `bongos_notify::notify(` uses, against `supervision-seams-ceilings.toml`), `long-functions-check` (function length in `bongos_checks`, against `long-functions.toml`) and `test-support-check` (leftover hand-written fakes, against `test-support-ceilings.toml`). A count above its ceiling fails; a count below it asks for the ceiling to be lowered. Never raise a ceiling.
+- The smoke scenario `script/bongos/scenarios/136-supervision-checks-seams.sh` checks that a flaky test landed by the real app names no platform.

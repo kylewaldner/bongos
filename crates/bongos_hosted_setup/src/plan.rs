@@ -37,7 +37,8 @@ use bongos_approvals_model::{
     plan_files_digest,
 };
 use bongos_engine_host::{ReadExit, ReadModes};
-use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, RepoRef};
+use bongos_engine_protocol::exit::ExitClass;
+use bongos_forge::{Forge, ForgeError, GhForge, RepoRef};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements::PresenceOptions;
@@ -48,10 +49,10 @@ use bongos_hosted::set_up::{
     FileChange, Proposal, RegeneratePlan, SetUpInput, declared_branch, default_branch,
     plan_regenerate, propose,
 };
-use bongos_hosted::setup_listing::regenerate_listing;
+use bongos_hosted::setup_listing::{existing_workflows, regenerate_listing};
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, is_edited,
+    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, bodies_match, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
@@ -60,7 +61,7 @@ use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_tra
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
-use bongos_redact::{Keys, Redactor, SecretValue, walk};
+use bongos_redact::{Keys, walk};
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
@@ -257,7 +258,7 @@ fn listing_json(listing: &SetupListing) -> Value {
 
 /// The files the plan writes, as `(target, path, content digest)`, and what the repositories hold
 /// now for each file the plan looks at, as `(key, current text)`.
-struct Digests {
+pub(crate) struct Digests {
     written: Vec<(String, String, String)>,
     before: Vec<(String, Option<String>)>,
 }
@@ -277,7 +278,7 @@ fn listed_target(target: FileTarget) -> Target {
 /// listing (with the comparison set up's apply makes: as generated, missing, edited by hand or
 /// changed) and the digests from that one read. A failed read refuses the plan: a statement
 /// cannot bind a state that is not known.
-fn set_up_reads(
+pub(crate) fn set_up_reads(
     proposal: &Proposal,
     input: &SetUpInput,
     forge: &dyn Forge,
@@ -312,7 +313,7 @@ fn set_up_reads(
         };
         let change = match &current {
             None => ListedChange::New,
-            Some(text) if *text == file.content => ListedChange::Unchanged,
+            Some(text) if bodies_match(text, &file.content) => ListedChange::Unchanged,
             Some(text) if is_edited(text) => ListedChange::EditedByHand,
             Some(_) => ListedChange::Changed,
         };
@@ -589,93 +590,6 @@ pub async fn read_input(
     })
 }
 
-/// What `gh api repos/<repo>/contents/<workflows folder>` answered.
-pub struct GhListing<'a> {
-    pub success: bool,
-    pub stdout: &'a str,
-    pub stderr: &'a str,
-}
-
-/// The paths a `gh api` listing of the workflows folder gives. Only a 404 for the folder of a
-/// repository that can be read means the repository holds no workflow files; `repo_readable`
-/// tells (a 404 also answers a repository that is missing or that the token cannot see, and
-/// reading that as "no files" would drop the files the generator no longer writes from a
-/// regeneration's listing).
-pub fn workflows_of_listing(
-    repo: &RepoRef,
-    answer: &GhListing<'_>,
-    repo_readable: &dyn Fn() -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let failed = |reason: &str| format!("listing {WORKFLOWS_DIR} of {repo}: {reason}");
-    if answer.success {
-        return Ok(answer
-            .stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect());
-    }
-    let stderr = answer.stderr.trim();
-    if !stderr.contains("(HTTP 404)") {
-        return Err(failed(stderr));
-    }
-    match repo_readable() {
-        Ok(()) => Ok(Vec::new()),
-        Err(error) => Err(failed(&format!("{stderr}; and the repository: {error}"))),
-    }
-}
-
-/// The bongos workflow files `repo` holds now (paths), by `gh api` with the token of `call` (and
-/// no token of this process's environment, as `GhForge` calls `gh`). A repository with no
-/// workflows folder holds none; a 404 is taken for that only when `forge` can read the
-/// repository itself.
-pub fn gh_list_workflows(
-    call: &CallOptions,
-    forge: &dyn Forge,
-    repo: &RepoRef,
-) -> Result<Vec<String>, String> {
-    let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
-    let mut command = smol::process::Command::new("gh");
-    command
-        .args(["api", &route, "--jq", ".[].path"])
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_ENTERPRISE_TOKEN")
-        .env_remove("GITHUB_ENTERPRISE_TOKEN")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1");
-    if let Some(token) = &call.token {
-        command.env("GH_TOKEN", token.expose());
-    }
-    let redactor = match &call.token {
-        Some(token) => Redactor::new([SecretValue::new(token.expose())]),
-        None => Redactor::new([]),
-    }
-    .with_marker("<redacted>");
-    let output = smol::block_on(command.output())
-        .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = redactor
-        .redact_str(&String::from_utf8_lossy(&output.stderr))
-        .into_owned();
-    workflows_of_listing(
-        repo,
-        &GhListing {
-            success: output.status.success(),
-            stdout: &stdout,
-            stderr: &stderr,
-        },
-        &|| {
-            forge
-                .repo_view(call, repo)
-                .map(|_| ())
-                .map_err(|error| redactor.redact_str(&error.to_string()).into_owned())
-        },
-    )
-}
-
 /// Serves the read mode `hosted-setup`.
 pub fn init(cx: &mut App) {
     ReadModes::register_async(MODE, hosted_setup_mode, cx);
@@ -700,7 +614,7 @@ pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
 /// [`parse_args`] with whether `--no-wait` was given, which only `set-up apply` takes (a
 /// regeneration starts no verify, and a plan waits for nothing).
 pub fn parse_call(args: &[String]) -> Result<(PlanVerb, Call, bool), ReadExit> {
-    let usage = || ReadExit::message(2, format!("usage: {USAGE}"));
+    let usage = || ReadExit::message(ExitClass::Usage.code(), format!("usage: {USAGE}"));
     let (no_wait, args) = match args {
         [rest @ .., flag] if flag == NO_WAIT => (true, rest),
         _ => (false, args),
@@ -759,7 +673,10 @@ fn hosted_setup_mode(
     cx.background_spawn(async move {
         let env = |name: &str| std::env::var(name).ok();
         let input = read_input(&repo, settings).await.map_err(|error| {
-            anyhow::Error::new(ReadExit::message(1, fallback_scrub(&env).text(&error)))
+            anyhow::Error::new(ReadExit::message(
+                ExitClass::Refused.code(),
+                fallback_scrub(&env).text(&error),
+            ))
         })?;
         let nonce = new_nonce();
         let forge = GhForge::new();
@@ -772,10 +689,15 @@ fn hosted_setup_mode(
             forge: &forge,
             clock: &SystemClock::new(),
             limits,
-            list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+            list_workflows: &|repo| existing_workflows(&forge, &input.call, repo),
             env: &env,
         })
-        .map_err(|refusal| anyhow::Error::new(ReadExit::message(1, refusal.to_string())))?;
+        .map_err(|refusal| {
+            anyhow::Error::new(ReadExit::message(
+                ExitClass::Refused.code(),
+                refusal.to_string(),
+            ))
+        })?;
         // The last verify of the host's current files; printed beside the statement, never in it.
         let current = host_files_now(
             &forge,

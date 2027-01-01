@@ -9,14 +9,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use bongos_project_repo::test_support::FakeAuthority;
 use bongos_project_repo::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AuthoritySystem,
-    EngineEnvironment, FetchedMain, Git, HandoffSide, Identity, LandingEvent, LandingRoute,
-    LocalAuthority, Location, MAIN_BRANCH, Missing, ProjectRepo, RefreshReport, RemoteLanding,
-    RemoteLock, RemoteLockGuard, RemoteMain, SharedLocks, SharedWrites, StateApplyHooks,
-    StateError, StateHandle, StateStore,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, FetchedMain, Git, Identity,
+    LandingEvent, LocalAuthority, Location, MAIN_BRANCH, ProjectRepo, RemoteLanding, RemoteLock,
+    RemoteLockGuard, RemoteMain, StateApplyHooks, StateError, StateHandle, StateStore,
 };
-use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RetryPolicy};
+use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, RetryPolicy};
 use bongos_project_repo_model::checks::LiveSource;
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
@@ -877,10 +876,14 @@ impl BareRemote {
                 &["push", "-q", &url, "main:refs/heads/main"],
             )
             .unwrap();
-        repo.use_authority(Arc::new(RemoteMainAuthority {
-            local: LocalAuthority::new(EngineId::new(engine).unwrap(), AuthorityRecord::default()),
-            remote: remote.clone(),
-        }));
+        repo.use_authority(Arc::new(
+            FakeAuthority::new(LocalAuthority::new(
+                EngineId::new(engine).unwrap(),
+                AuthorityRecord::default(),
+            ))
+            .remote_main(remote.clone())
+            .sentence("main kept on a remote"),
+        ));
         remote
     }
 }
@@ -976,57 +979,5 @@ impl RemoteLanding for BareRemote {
 
     fn pause(&self, _retries: u32) -> Task<()> {
         Task::ready(())
-    }
-}
-
-/// An authority whose main lives on a [`BareRemote`], the rest the local authority's.
-pub struct RemoteMainAuthority {
-    pub local: LocalAuthority,
-    pub remote: Arc<BareRemote>,
-}
-
-impl AuthoritySystem for RemoteMainAuthority {
-    fn engine_id(&self) -> &EngineId {
-        self.local.engine_id()
-    }
-
-    fn record(&self) -> &AuthorityRecord {
-        self.local.record()
-    }
-
-    fn sentence(&self) -> String {
-        "main kept on a remote".to_string()
-    }
-
-    fn shared(&self) -> SharedWrites {
-        self.local.shared()
-    }
-
-    fn landing(&self) -> LandingRoute {
-        LandingRoute::Remote(self.remote.clone())
-    }
-
-    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, namespace: &str) -> Provenance {
-        self.local.provenance(namespace)
-    }
-
-    fn approvals_here(&self) -> bool {
-        self.local.approvals_here()
-    }
-
-    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<Missing>> {
-        self.local.readiness(env)
-    }
-
-    fn refresh(&self) -> Task<anyhow::Result<RefreshReport>> {
-        self.local.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn HandoffSide> {
-        self.local.handoff()
     }
 }

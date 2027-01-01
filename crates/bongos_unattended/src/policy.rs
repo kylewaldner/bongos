@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet};
-use bongos_project_repo_model::Problem;
+use bongos_project_repo::{DefinitionRuleSet, FolderValidator, RuleContext};
+use bongos_project_repo_model::{Diagnostic as FolderDiagnostic, Problem};
 use bongos_unattended_model::node_policy::read_folder_from;
 pub use bongos_unattended_model::node_policy::{NodePolicy, node_policy, read_folder};
 use bongos_unattended_model::node_policy::{declared, policy_stem};
@@ -16,51 +16,55 @@ use bongos_unattended_model::policy::{
     POLICY_FOLDER, PolicySet, parse_layer, parse_policy_file, summary_line,
 };
 use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, Severity};
-use gpui::App;
 
 /// The workflows folder of `definitions/` and the definition file in each workflow's folder.
 const WORKFLOWS_DIR: &str = "workflows";
 const WORKFLOW_FILE: &str = "workflow.toml";
 
-/// Registers the `policy` definition folder and the check of `[policy]` tables in workflow
-/// validation. It is called once `unattended_runs.enabled` is on.
-pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    let live = CheckSettings::empty().with(ENABLED_KEY, true.into());
-    contribute(&mut rules, &live);
-    DefinitionFolders::register_all(&rules, cx);
-}
-
 /// The setting that turns unattended runs, and with them the `policy` folder, on.
 const ENABLED_KEY: &str = "unattended_runs.enabled";
 
-/// Adds the `policy` folder and the check of `[policy]` tables to `set` while `unattended_runs.enabled` is on in `settings`.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    if settings.bool_at(ENABLED_KEY, false) {
-        set.add_folder(POLICY_FOLDER, validate_folder);
-        set.add_hook(bongos_workflow_model::ValidationHook::new(
-            workflow_diagnostics,
-        ));
+/// Adds the `policy` folder and the check of `[policy]` tables to `set` while
+/// `unattended_runs.enabled` is on in the context's settings.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if context.settings().bool_at(ENABLED_KEY, false) {
+        set.add_folder_validator(
+            POLICY_FOLDER,
+            FolderValidator::new(
+                std::any::type_name_of_val(&validate_folder),
+                |path, text, _| folder_diagnostics(path, text),
+            ),
+        );
+        set.add_fn_hook(workflow_diagnostics);
     }
 }
 
-/// The problems of one file of the `policy` folder (`path` relative to `definitions/`): only
-/// `policy/<name>.toml` files, each a valid policy file; each problem names its line.
+/// The problems of one file of the `policy` folder (`path` relative to `definitions/`), as the
+/// landing check prints them.
 pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
+    folder_diagnostics(path, text)
+        .iter()
+        .map(FolderDiagnostic::to_problem)
+        .collect()
+}
+
+/// The findings of one file of the `policy` folder: only `policy/<name>.toml` files, each a valid
+/// policy file; each parse problem names its line.
+pub fn folder_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
     let shown = path.to_string_lossy().replace('\\', "/");
     if policy_stem(path).is_none() {
-        return vec![Problem {
-            path: shown,
-            reason: format!("the `{POLICY_FOLDER}` folder holds only `<name>.toml` files"),
-        }];
+        return vec![FolderDiagnostic::new(
+            shown,
+            format!("the `{POLICY_FOLDER}` folder holds only `<name>.toml` files"),
+        )];
     }
     match parse_policy_file(text) {
         Ok(_) => Vec::new(),
         Err(problems) => problems
             .into_iter()
-            .map(|problem| Problem {
-                path: shown.clone(),
-                reason: format!("line {}: {}", problem.line, problem.message),
+            .map(|problem| {
+                FolderDiagnostic::new(shown.clone(), problem.message)
+                    .at(u32::try_from(problem.line).unwrap_or(u32::MAX))
             })
             .collect(),
     }

@@ -997,11 +997,11 @@ mod tests {
     use crate::{
         install::{
             ensure_installed,
-            tests::{entry_for, files, sha256, tar_gz},
+            test_support::{entry_for, files, sha256, tar_gz},
         },
-        locks::tests::thread_registry,
+        locks::test_support::thread_registry,
         manifest::ArchiveKind,
-        manifest_cache::tests::{key_pair, now, release_keys, servers, signed, signed_with},
+        manifest_cache::test_support::{key_pair, now, release_keys, servers, signed, signed_with},
     };
     use collections::HashMap;
     use futures::{FutureExt as _, executor::block_on};
@@ -1900,7 +1900,7 @@ mod tests {
         let updates = harness.updates_with(cx, locks.clone());
         advance(cx, STARTUP_DELAY);
         let active = harness.build(A, "263.2.0");
-        crate::installed::tests::install(&harness.install_root(), &active);
+        crate::installed::test_support::install(&harness.install_root(), &active);
         block_on(harness.cache().with_state(|state| {
             state.kotlin_lsp.active = Some(BuildId {
                 version: active.version.clone(),
@@ -2175,7 +2175,7 @@ mod tests {
         let updates = harness.updates_with(cx, locks.clone());
         advance(cx, STARTUP_DELAY);
         let active = harness.build(A, "263.2.0");
-        crate::installed::tests::install(&harness.install_root(), &active);
+        crate::installed::test_support::install(&harness.install_root(), &active);
         block_on(harness.cache().with_state(|state| {
             state.kotlin_lsp.active = Some(BuildId {
                 version: active.version.clone(),

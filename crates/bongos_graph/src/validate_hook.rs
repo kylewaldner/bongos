@@ -2,38 +2,45 @@
 //! name exactly one open project, by title or id. An unknown or ambiguous name is an error on its
 //! line. With no project open there is nothing to resolve against, and nothing is reported.
 
+use std::sync::Arc;
+
+use bongos_project_repo::{OpenProject, OpenProjects};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow_model::definition::{Definition, Scope};
-use bongos_workflow_model::{DefinitionSource, Diagnostic, Severity, ValidationHook};
+use bongos_workflow_model::{DefinitionSource, Diagnostic, NamedHook, Severity};
 
-/// `(id, title)` of each project open in `projects`.
-fn open_projects(projects: &OpenProjectRepos) -> Vec<(String, String)> {
-    projects
-        .list()
-        .into_iter()
-        .map(|loaded| {
-            let title = loaded
-                .definitions()
-                .project
-                .as_ref()
-                .map(|project| project.title.clone())
-                .unwrap_or_default();
-            (loaded.repo().location().id.clone(), title)
-        })
-        .collect()
+/// The name of the `workflow: validate` hook of a `projects` scope.
+pub const GRAPH_PROJECTS_HOOK: &str = "graph-projects";
+
+/// The open projects of `projects`, listed afresh on each call. The list is read once and no
+/// lock is held after it, so a project opening meanwhile is in the next call's list.
+pub fn open_projects_of(projects: OpenProjectRepos) -> OpenProjects {
+    Arc::new(move || {
+        projects
+            .list()
+            .into_iter()
+            .map(|loaded| OpenProject {
+                id: loaded.repo().location().id.clone(),
+                title: loaded
+                    .definitions()
+                    .project
+                    .as_ref()
+                    .map(|project| project.title.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    })
 }
 
-/// The identity of the `projects` check: a hook with no open projects to resolve against, which
-/// reports nothing. [`projects_hook`] is the same hook bound to a context.
-pub fn check_projects(definition: &Definition, _source: &dyn DefinitionSource) -> Vec<Diagnostic> {
-    check_projects_against(definition, &[])
-}
-
-/// The check a rule set holds while graph edits are on, resolving names against `projects` (read
-/// at each run). It reads no file: the open projects are this machine's.
-pub fn projects_hook(projects: OpenProjectRepos) -> ValidationHook {
-    ValidationHook::bound(check_projects, move |definition, _source| {
-        check_projects_against(definition, &open_projects(&projects))
+/// The hook of a `projects` scope over the open projects `open`, which it reads once per call.
+/// It reads no file: the open projects are this machine's.
+pub fn projects_hook(open: OpenProjects) -> NamedHook {
+    NamedHook::new(GRAPH_PROJECTS_HOOK, move |definition, _source| {
+        let open: Vec<(String, String)> = open()
+            .into_iter()
+            .map(|project| (project.id, project.title))
+            .collect();
+        check_projects_against(definition, &open)
     })
 }
 

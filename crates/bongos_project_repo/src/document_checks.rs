@@ -26,6 +26,7 @@ use crate::changes::ChangeState;
 use crate::create::ProjectRepo;
 use crate::git::{CommitId, Git};
 use crate::landing_checks::{CheckInput, LandingCheck};
+use crate::outcome::LandingRefusal;
 use crate::state::StateRead;
 
 /// The `kv` namespace of the document writes, keyed by change id. Only the engine writes it.
@@ -94,26 +95,14 @@ pub(crate) fn route_refusal(
 ) -> Option<crate::LandingResult> {
     let reason = match (document.is_some(), record.is_some()) {
         (false, false) => return None,
-        (true, _) if sends_requests => {
-            "a document write lands only where the landing engine merges it itself, and this \
-             project lands by pull request"
-        }
-        (true, _) if !squash => {
-            "a document write lands only as a squashed commit, which carries its trailers, and \
-             this project lands without squashing"
-        }
-        (_, true) if sends_requests => {
-            "a record append lands only where the landing engine merges it itself, and this \
-             project lands by pull request"
-        }
-        (_, true) if !squash => {
-            "a record append lands only as one squashed commit, the one its checks judged, and \
-             this project lands without squashing"
-        }
+        (true, _) if sends_requests => LandingRefusal::DocumentByPullRequest,
+        (true, _) if !squash => LandingRefusal::DocumentUnsquashed,
+        (_, true) if sends_requests => LandingRefusal::RecordByPullRequest,
+        (_, true) if !squash => LandingRefusal::RecordUnsquashed,
         _ => return None,
     };
     Some(crate::LandingResult::Refused {
-        reasons: vec![reason.to_string()],
+        reasons: vec![reason],
     })
 }
 

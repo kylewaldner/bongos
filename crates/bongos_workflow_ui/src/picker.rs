@@ -23,7 +23,7 @@ use workspace::Workspace;
 use crate::actions::show_toast;
 use crate::commands::{VALIDATE_TITLE, open_report};
 use bongos_workflow::WorkflowsSettings;
-use bongos_workflow::definitions::{NeedsJudge, Report, check_parsed_in, definition_hash};
+use bongos_workflow::definitions::{Report, check_parsed_in, definition_hash};
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::lifecycle::{StartRequest, open_todo};
 use bongos_workflow::runner_claude::AgentDefaults;
@@ -44,11 +44,7 @@ pub struct Candidate {
 /// The definitions of every layer, by name, each labeled with its winning layer and the lower
 /// layers it shadows. A definition with an error is a row with its name and first error. A
 /// dispatcher is never a row: it is not started on a task.
-pub fn candidates(
-    dirs: &LayerDirs,
-    context: &ValidationContext,
-    needs: NeedsJudge,
-) -> Vec<Candidate> {
+pub fn candidates(dirs: &LayerDirs, context: &ValidationContext) -> Vec<Candidate> {
     layers::resolve(dirs)
         .resolved
         .into_iter()
@@ -63,8 +59,7 @@ pub fn candidates(
                 label.push_str(&format!(", shadows {}", shadowed.join(", ")));
             }
             label.push(')');
-            let (report, definition) =
-                check_parsed_in(&resolved, context.clone(), needs, |_, _| {});
+            let (report, definition) = check_parsed_in(&resolved, context.clone(), |_, _| {});
             if definition.is_some_and(|definition| definition.dispatcher) {
                 return None;
             }
@@ -366,9 +361,10 @@ pub(crate) fn run_picker(
         }
     };
     let context = WorkflowsSettings::get_global(cx)
-        .validation_context(&bongos_workflow::extensions::EngineExtensions::read(cx).wiring);
+        .validation_context(&bongos_workflow::extensions::EngineExtensions::read(cx).wiring)
+        .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
     let picker = Picker::new(
-        candidates(&task_dirs.dirs, &context, engine.needs_judge()),
+        candidates(&task_dirs.dirs, &context),
         todo_workflow(&tree, &task_id).as_deref(),
     );
     if picker.candidates.is_empty() {

@@ -1,0 +1,32 @@
+Definitions
+definitions/workflows/broken/workflow.toml:2: workflow: invalid string
+expected `"`, `'`
+definitions/workflows/loose/workflow.toml:3: workflow: no success end; add an end with kind = "success"
+definitions/workflows/loose/workflow.toml:5: workflow: node work: node 'work' cannot reach any end
+definitions/workflows/loose/workflow.toml:8: workflow: node work: route names unknown node or end 'nowhere'
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+4 problems (definitions 4, machine 0, hosted offline 0)

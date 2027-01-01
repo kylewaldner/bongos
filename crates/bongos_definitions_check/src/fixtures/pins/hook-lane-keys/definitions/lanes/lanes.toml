@@ -1,0 +1,10 @@
+schema = 1
+
+[[kind]]
+name = "build"
+count = 2
+rules = ["implement"]
+binding = { pools = ["jobs"] }
+
+[rules.implement]
+workflow = "implement"

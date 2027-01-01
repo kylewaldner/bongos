@@ -13,8 +13,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bongos_definitions_check::{LOAD_RULE, MachineFacts, check};
-use bongos_definitions_check_model::{CheckProblem, DefinitionFiles, Group};
+use bongos_definitions_check::{MachineFacts, check, load_problem};
+use bongos_definitions_check_model::{DefinitionFiles, Diagnostic, Group, shown_file, shown_line};
 use bongos_project_repo::CheckSettings;
 use bongos_work::{ProjectOpenCheck, ProjectOpenCheckFn};
 use gpui::App;
@@ -49,22 +49,14 @@ impl Settings for ProjectCheckSettings {
 pub fn refusal(files: &DefinitionFiles) -> Result<(), String> {
     let report = check(files, &MachineFacts::none(), &CheckSettings::shipped());
     // Files the reader left out are the `load` problems the command reports.
-    let skipped: Vec<CheckProblem> = files
+    let skipped: Vec<Diagnostic> = files
         .skipped()
         .iter()
-        .map(|(file, message)| CheckProblem {
-            file: file.clone(),
-            line: None,
-            rule: LOAD_RULE.to_string(),
-            message: message.clone(),
-            group: Group::Definitions,
-        })
+        .map(|(file, message)| load_problem(file, message.clone()))
         .collect();
-    let problems: Vec<_> = report
-        .problems
-        .iter()
+    let problems: Vec<&Diagnostic> = report
+        .in_group(Group::Definitions)
         .chain(&skipped)
-        .filter(|problem| problem.group == Group::Definitions)
         .collect();
     if problems.is_empty() {
         return Ok(());
@@ -73,13 +65,14 @@ pub fn refusal(files: &DefinitionFiles) -> Result<(), String> {
         .iter()
         .take(LISTED)
         .map(|problem| {
-            let line = problem
-                .line
+            let line = shown_line(problem)
                 .map(|line| format!(":{line}"))
                 .unwrap_or_default();
             format!(
                 "{} ({}{line}): {}",
-                problem.rule, problem.file, problem.message
+                problem.rule,
+                shown_file(problem),
+                problem.message
             )
         })
         .collect();

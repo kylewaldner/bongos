@@ -1,5 +1,5 @@
 use super::*;
-use crate::clock::{Clock, FakeClock};
+use crate::clock::FakeClock;
 
 fn event(source: Source, kind: Option<&str>, n: usize) -> Event {
     Event {
@@ -17,19 +17,19 @@ fn five_inbox_events_collapse_at_deadline() {
     let clock = FakeClock::new();
     let mut burst = Burst::new();
     for n in 0..5 {
-        burst.push(event(Source::Inbox, None, n), clock.now());
+        burst.push(event(Source::Inbox, None, n), clock.elapsed());
         clock.advance(Duration::from_millis(500));
     }
     // 2.5 s elapsed since the first push.
-    assert!(burst.due(clock.now(), false).is_empty());
+    assert!(burst.due(clock.elapsed(), false).is_empty());
     clock.advance(Duration::from_millis(500));
-    let out = burst.due(clock.now(), true);
+    let out = burst.due(clock.elapsed(), true);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].body(), "5 new inbox items");
     assert_eq!(out[0].title(), "bongos");
     assert_eq!(out[0].target(), Some(&Target::Inbox));
     assert!(out[0].sound());
-    assert!(burst.due(clock.now(), true).is_empty());
+    assert!(burst.due(clock.elapsed(), true).is_empty());
     assert_eq!(burst.next_deadline(), None);
 }
 
@@ -38,11 +38,11 @@ fn single_event_is_unchanged() {
     let clock = FakeClock::new();
     let mut burst = Burst::new();
     let e = event(Source::Runs, Some("run-finished"), 1);
-    burst.push(e.clone(), clock.now());
-    assert!(burst.due(clock.now(), false).is_empty());
+    burst.push(e.clone(), clock.elapsed());
+    assert!(burst.due(clock.elapsed(), false).is_empty());
     clock.advance(BURST_WINDOW);
     assert_eq!(
-        burst.due(clock.now(), false),
+        burst.due(clock.elapsed(), false),
         vec![Notification::from_event(&e, false)]
     );
 }
@@ -51,11 +51,11 @@ fn single_event_is_unchanged() {
 fn sources_never_merge() {
     let clock = FakeClock::new();
     let mut burst = Burst::new();
-    burst.push(event(Source::Runs, None, 1), clock.now());
-    burst.push(event(Source::Inbox, None, 2), clock.now());
-    burst.push(event(Source::Inbox, None, 3), clock.now());
+    burst.push(event(Source::Runs, None, 1), clock.elapsed());
+    burst.push(event(Source::Inbox, None, 2), clock.elapsed());
+    burst.push(event(Source::Inbox, None, 3), clock.elapsed());
     clock.advance(BURST_WINDOW);
-    let out = burst.due(clock.now(), false);
+    let out = burst.due(clock.elapsed(), false);
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].body(), "2 new inbox items");
     assert_eq!(out[1].body(), "body 1");
@@ -66,10 +66,10 @@ fn lane_gates_summary() {
     let clock = FakeClock::new();
     let mut burst = Burst::new();
     for n in 0..3 {
-        burst.push(event(Source::LaneGates, None, n), clock.now());
+        burst.push(event(Source::LaneGates, None, n), clock.elapsed());
     }
     clock.advance(BURST_WINDOW);
-    let out = burst.due(clock.now(), false);
+    let out = burst.due(clock.elapsed(), false);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].body(), "3 lanes need you");
     assert_eq!(out[0].target(), Some(&Target::Lanes));
@@ -79,19 +79,31 @@ fn lane_gates_summary() {
 fn runs_summary_counts_failures() {
     let clock = FakeClock::new();
     let mut burst = Burst::new();
-    burst.push(event(Source::Runs, Some("run-failed"), 0), clock.now());
+    burst.push(event(Source::Runs, Some("run-failed"), 0), clock.elapsed());
     for n in 1..4 {
-        burst.push(event(Source::Runs, Some("run-finished"), n), clock.now());
+        burst.push(
+            event(Source::Runs, Some("run-finished"), n),
+            clock.elapsed(),
+        );
     }
     clock.advance(BURST_WINDOW);
-    let out = burst.due(clock.now(), false);
+    let out = burst.due(clock.elapsed(), false);
     assert_eq!(out[0].body(), "4 runs finished, 1 failed");
     assert_eq!(out[0].target(), None);
 
-    burst.push(event(Source::Runs, Some("run_finished"), 0), clock.now());
-    burst.push(event(Source::Runs, Some("run_finished"), 1), clock.now());
+    burst.push(
+        event(Source::Runs, Some("run_finished"), 0),
+        clock.elapsed(),
+    );
+    burst.push(
+        event(Source::Runs, Some("run_finished"), 1),
+        clock.elapsed(),
+    );
     clock.advance(BURST_WINDOW);
-    assert_eq!(burst.due(clock.now(), false)[0].body(), "2 runs finished");
+    assert_eq!(
+        burst.due(clock.elapsed(), false)[0].body(),
+        "2 runs finished"
+    );
 }
 
 #[test]

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, AfterRefresh, AuthoritySettings, Git, Identity, Location, ProjectHooks,
     RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError, StateExporter, StateRead,
@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 use util::rel_path::RelPathBuf;
 
-use crate::cache::{Cache, CacheClock, CacheConfig, FetchedMark, RefreshTimer, fetched_key};
+use crate::cache::{Cache, CacheConfig, FetchedMark, RefreshTimer, fetched_key};
 use crate::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 
 const PROJECT: &str = "project-1";
@@ -35,20 +35,6 @@ impl RetryWaiter for NoWait {
     }
     fn wait(&self, _delay: Duration) -> Task<()> {
         Task::ready(())
-    }
-}
-
-struct FakeClock(AtomicU64);
-
-impl FakeClock {
-    fn set(&self, now: UnixSeconds) {
-        self.0.store(now, Ordering::SeqCst);
-    }
-}
-
-impl CacheClock for FakeClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -203,7 +189,9 @@ impl Fixture {
             remote,
             seed,
             writer,
-            clock: Arc::new(FakeClock(AtomicU64::new(START))),
+            clock: Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+                START as i64,
+            ))),
             hook,
             hooks,
             reports,
@@ -458,7 +446,9 @@ async fn a_refresh_imports_what_changed_and_shows_its_age(cx: &mut TestAppContex
     );
 
     // Nothing changed: nothing is imported, the marks move on, and the hooks run again.
-    fixture.clock.set(START + 100);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 100) as i64));
     let refreshed = cache.refresh().await.unwrap();
     assert!(refreshed.namespaces.is_empty());
     assert!(refreshed.changed.is_empty());
@@ -492,7 +482,9 @@ async fn a_failed_fetch_keeps_the_cache_and_its_time_and_runs_no_hook(cx: &mut T
     assert_eq!(fixture.hook_runs(), 1);
 
     fixture.set_reachable(false);
-    fixture.clock.set(START + 2);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 2) as i64));
     let error = cache.refresh().await.unwrap_err();
     assert!(
         matches!(
@@ -510,13 +502,43 @@ async fn a_failed_fetch_keeps_the_cache_and_its_time_and_runs_no_hook(cx: &mut T
     assert_eq!(provenance.label(START + 3), "cache, 3 s ago");
 
     fixture.set_reachable(true);
-    fixture.clock.set(START + 5);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 5) as i64));
     cache.refresh().await.unwrap();
     assert_eq!(fixture.hook_runs(), 2);
     assert_eq!(
         cache.provenance("queues", START + 6),
         Provenance::Remote { at: START + 5 }
     );
+}
+
+#[gpui::test]
+async fn a_failed_refresh_keeps_its_error_and_time_until_a_good_refresh(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    let cache = fixture.cache(cx);
+    assert_eq!(cache.last_refresh_error(), None);
+    cache.refresh().await.unwrap();
+    assert_eq!(cache.last_refresh_error(), None);
+
+    fixture.set_reachable(false);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 2) as i64));
+    cache.refresh().await.unwrap_err();
+    let (at, reason) = cache.last_refresh_error().expect("the failure is kept");
+    assert_eq!(at, START + 2);
+    assert!(!reason.is_empty());
+
+    fixture.set_reachable(true);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 5) as i64));
+    cache.refresh().await.unwrap();
+    assert_eq!(cache.last_refresh_error(), None);
 }
 
 #[gpui::test]

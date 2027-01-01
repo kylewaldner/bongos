@@ -5,6 +5,9 @@
 //! The row of a run is `supervision/estimate/<run id>` in the `kv` namespace `supervision`.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
+
+use bongos_core::time::{DurationStyle, format_duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -186,10 +189,8 @@ pub fn estimate(
 
 /// How long `ms` is, as "1 h 40 m" (hours dropped under one hour, minutes under one minute).
 pub fn duration_text(ms: i64) -> String {
-    let minutes = (ms.max(0) + 30_000) / 60_000;
-    match (minutes / 60, minutes % 60) {
-        (0, m) => format!("{m} m"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} m"),
-    }
+    format_duration(
+        Duration::from_millis(ms.max(0).unsigned_abs()),
+        DurationStyle::Spaced,
+    )
 }

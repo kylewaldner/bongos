@@ -334,12 +334,7 @@ fn every_shipped_group_workflow_validates_and_has_a_give_back() {
     assert_eq!(crate::shipped::GROUP_WORKFLOWS.len(), 3);
     for name in crate::shipped::GROUP_WORKFLOWS {
         let template = crate::shipped::template(name).expect("a shipped template");
-        let report = validate_definitions(
-            &dirs,
-            Some(name),
-            crate::definitions::NeedsJudge::Exactly(None),
-        )
-        .unwrap();
+        let report = validate_definitions(&dirs, Some(name)).expect("the definitions are readable");
         assert_eq!(report.error_count(), 0, "{name}: {}", report.render());
         assert_eq!(report.warning_count(), 0, "{name}: {}", report.render());
         let definition = parse(shipped_text(template.dir)).unwrap();

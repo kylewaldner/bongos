@@ -193,7 +193,7 @@ fn the_clear_resumes_the_same_session_with_the_reached_text_and_cannot_clear_twi
         bench
             .runtime
             .clear_prereq_wait(&run_id(1), &work(), REACHED),
-        Err(RuntimeError::NotWaiting(..))
+        Err(RuntimeError::NoPrereqWait(..))
     ));
     bench.settle();
 

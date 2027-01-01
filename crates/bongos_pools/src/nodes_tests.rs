@@ -11,7 +11,6 @@ use bongos_pools_model::{Level, PoolKind, PoolTable};
 use bongos_workflow::process::ProcessRecord;
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::runtime::{Finish, NodeStart, RunSpec, Runner, Runtime};
-use bongos_workflow::{NEEDS_NOT_AVAILABLE, NodeNeeds};
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::{
     Definition, Event, Failure, FailureReason, Limits, NodeKey, Severity, parse,
@@ -1054,29 +1053,15 @@ fn a_node_whose_store_failed_waits_and_is_asked_again_at_its_next_start(cx: &mut
 }
 
 #[test]
-fn the_needs_validator_refuses_needs_while_pools_are_off() {
+fn the_needs_rule_judges_each_entry() {
     let text = SINGLE.replace("needs = [\"m\"]", "needs = [{ pool = \"m\", size = 2 }]");
     let definition = parse(&text).unwrap();
-    let node = &definition.nodes[0];
-    crate::ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
-    let off = validate_node_needs(node);
-    assert_eq!(off.len(), 1);
-    assert_eq!(off[0].message, NEEDS_NOT_AVAILABLE);
-    assert_eq!(
-        off,
-        NodeNeeds::not_available(node)
-            .into_iter()
-            .collect::<Vec<_>>()
-    );
-
-    crate::ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
-    let on = validate_node_needs(node);
-    assert_eq!(on.len(), 1);
-    assert_eq!(on[0].severity, Severity::Error);
-    assert_eq!(on[0].message, "unknown key \"size\" in a needs entry");
+    let bad = validate_node_needs(&definition.nodes[0]);
+    assert_eq!(bad.len(), 1);
+    assert_eq!(bad[0].severity, Severity::Error);
+    assert_eq!(bad[0].message, "unknown key \"size\" in a needs entry");
     let fine = parse(SINGLE).unwrap();
     assert!(validate_node_needs(&fine.nodes[0]).is_empty());
-    crate::ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 // A `hold_while_waiting` hold given up by a drain, whose node finishes before the broker starts

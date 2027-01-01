@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     Decision, Fresh, Git, Identity, LedgerAppend, RecordWrite, RefSwap, RetryWaiter, SharedState,
     StateError, SwapOutcome, swap_with_retry,
@@ -14,7 +15,6 @@ use futures::future::pending;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::cache::CacheClock;
 use crate::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 
 pub(crate) struct NoWait;
@@ -199,7 +199,7 @@ async fn first_use_with_no_meta_refuses_writes(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entry: "first".to_string(),
+            entries: vec!["first".to_string()],
         })
         .await
         .unwrap_err();
@@ -228,7 +228,7 @@ async fn an_unreachable_remote_leaves_local_state_untouched(cx: &mut TestAppCont
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entry: "first".to_string(),
+            entries: vec!["first".to_string()],
         })
         .await
         .unwrap_err();
@@ -407,7 +407,7 @@ async fn a_write_after_the_meta_moved_is_handed_over(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entry: "late".to_string(),
+            entries: vec!["late".to_string()],
         })
         .await
         .unwrap_err();
@@ -438,7 +438,7 @@ async fn a_meta_record_closed_at_a_higher_handoff_refuses_writes_at_its_own_numb
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entry: "late".to_string(),
+            entries: vec!["late".to_string()],
         })
         .await
         .unwrap_err();
@@ -497,6 +497,50 @@ async fn a_record_of_a_newer_schema_is_never_written_over(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn an_append_of_three_entries_is_one_push_of_three_commits_in_order(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let store = fixture.store(cx, "engine-a", 1);
+    let engine = EngineId::new("engine-a").unwrap();
+    assert_eq!(
+        fixture.remote_value(&RecordKey::Ledger(engine.clone())),
+        None
+    );
+    store
+        .append(LedgerAppend {
+            engine: engine.clone(),
+            entries: vec![
+                "first".to_string(),
+                "second".to_string(),
+                "third".to_string(),
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_ledger(engine.clone()).await.unwrap(),
+        ["first", "second", "third"]
+    );
+
+    // The one push moved the ref from nothing to a chain of three first-parent commits.
+    let local = fixture.root.path().join("engine-a");
+    let mut commit = fixture
+        .remote_value(&RecordKey::Ledger(engine.clone()))
+        .unwrap();
+    let mut length = 1;
+    while let Some(parent) = block_on(fixture.git.parents_of(&local, &commit))
+        .unwrap()
+        .into_iter()
+        .next()
+    {
+        commit = parent;
+        length += 1;
+    }
+    assert_eq!(length, 3);
+}
+
+#[gpui::test]
 async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
@@ -507,7 +551,7 @@ async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
         store
             .append(LedgerAppend {
                 engine: engine.clone(),
-                entry: entry.to_string(),
+                entries: vec![entry.to_string()],
             })
             .await
             .unwrap();
@@ -541,7 +585,7 @@ async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: other.clone(),
-            entry: "not mine".to_string(),
+            entries: vec!["not mine".to_string()],
         })
         .await
         .unwrap_err();
@@ -879,15 +923,6 @@ async fn a_work_ahead_lane_is_ceded_only_with_a_rewrite_of_its_work_ahead_record
     assert_eq!(fixture.remote_value(&task("t1")), Some(top));
 }
 
-/// A clock that always reads the time it holds.
-struct FixedClock(UnixSeconds);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0
-    }
-}
-
 /// The time the reading stores' fixed clock says.
 const READ_AT: UnixSeconds = 5_000;
 
@@ -944,7 +979,9 @@ impl Fixture {
 
     fn reader(&self, cx: &TestAppContext, handoff: u64) -> RemoteStore {
         self.store(cx, "reader", handoff)
-            .with_clock(Arc::new(FixedClock(READ_AT)))
+            .with_clock(Arc::new(FakeClock::starting_at(
+                Timestamp::from_unix_seconds(READ_AT as i64),
+            )))
     }
 }
 
@@ -1053,7 +1090,9 @@ async fn read_ledgers_of_an_unreachable_remote_fails_and_writes_nothing(cx: &mut
     let missing = fixture.root.path().join("no-such-remote.git");
     let store = fixture
         .store_at(cx, "reader", 1, missing.to_string_lossy().to_string())
-        .with_clock(Arc::new(FixedClock(READ_AT)));
+        .with_clock(Arc::new(FakeClock::starting_at(
+            Timestamp::from_unix_seconds(READ_AT as i64),
+        )));
     let local = fixture.root.path().join("reader");
     let refs_before = block_on(fixture.git.run(&local, &["for-each-ref"])).unwrap();
     let objects_before = block_on(fixture.git.run(&local, &["count-objects"])).unwrap();

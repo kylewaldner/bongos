@@ -3,7 +3,7 @@ use bongos_project_profile_model::requirements::{Kind, Requirement};
 use tempfile::TempDir;
 
 use crate::definition_files::DefinitionFiles;
-use crate::landing::{outcome, protected_refusals};
+use crate::landing::{outcome, protected_refusals, refusal_text};
 use crate::protected_dirs::{REQUIREMENT, requirement_problems};
 
 const PROFILE: &str = "profiles/desk/profile.toml";
@@ -50,7 +50,7 @@ fn a_lane_dir_inside_the_run_state_is_refused_naming_the_profile_and_location() 
     let refused = protected_refusals(&files(&text), &[PROFILE.to_string()], &locations);
 
     assert_eq!(refused.len(), 1, "{refused:?}");
-    let words = refused[0].to_string();
+    let words = refusal_text(&refused[0]);
     assert!(words.contains("profile 'desk'"), "{words}");
     assert!(words.contains("lanes.build.lane.0.dirs.target"), "{words}");
     assert!(
@@ -79,7 +79,7 @@ repository = {{ path = "{state}" }}
 
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(
-        refused[0].to_string().contains("locations.scratch"),
+        refusal_text(&refused[0]).contains("locations.scratch"),
         "{refused:?}"
     );
 }
@@ -161,4 +161,43 @@ fn the_preflight_refuses_an_expanded_dir_at_a_protected_location() {
         )
     );
     assert!(requirement_problems("desk", &requirements, &[]).is_empty());
+}
+
+/// The text the protected refusals have always printed, one per line, ordered as the profile's
+/// keys are.
+#[test]
+fn the_protected_refusals_print_the_text_they_always_did() {
+    let locations = vec![ProtectedLocation {
+        path: "/protected/state".into(),
+        kind: ProtectedKind::RunState,
+    }];
+    let text = format!(
+        "{}\n[locations]\nscratch = {{ path = \"/protected\" }}\n",
+        profile_with_dir("/protected/state/target")
+    );
+    let refused = protected_refusals(&files(&text), &[PROFILE.to_string()], &locations);
+    assert!(refused.iter().all(|found| found.span.is_some()));
+    let printed: Vec<String> = refused.iter().map(refusal_text).collect();
+    assert_eq!(
+        printed,
+        [
+            "profiles/desk/profile.toml line 11: profile 'desk' declares locations.scratch at \
+             /protected, which overlaps the run-state database /protected/state; no job may \
+             write there",
+            "profiles/desk/profile.toml line 8: profile 'desk' declares \
+             lanes.build.lane.0.dirs.target at /protected/state/target, which overlaps the \
+             run-state database /protected/state; no job may write there",
+        ]
+    );
+    let outcome = outcome(
+        &files(&text),
+        &files(&text),
+        &[PROFILE.to_string()],
+        &crate::folder::default_rules(),
+        &locations,
+    );
+    assert_eq!(
+        outcome,
+        bongos_project_repo_model::checks::CheckOutcome::fail(printed.join("\n"))
+    );
 }

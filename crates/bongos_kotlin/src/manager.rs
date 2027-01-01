@@ -42,10 +42,9 @@ use crate::{
 };
 
 /// The name of the language server Kotlin buffers use, whichever server runs behind it.
-pub const ADAPTER_NAME: &str = "kotlin";
+pub use bongos_jdk::KOTLIN_ADAPTER_NAME as ADAPTER_NAME;
 
-/// The status text of a server whose build has expired (decision D18).
-pub const EXPIRED_REASON: &str = "server expired, update bongos";
+pub use crate::versions::EXPIRED_REASON;
 
 /// The status text of an install whose start was dropped before it ended.
 pub const INTERRUPTED_REASON: &str = "install interrupted";
@@ -3168,7 +3167,7 @@ mod tests {
         fn cache(&self) -> ManifestCache {
             ManifestCache::new(
                 &self.dirs.install_root,
-                crate::locks::tests::thread_registry(),
+                crate::locks::test_support::thread_registry(),
             )
         }
 

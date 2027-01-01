@@ -233,3 +233,18 @@ fn the_project_routing_layer_sits_between_the_table_and_the_app() {
     assert_eq!(effective.ceiling.as_deref(), Some("mid"));
     assert_eq!(effective.escalate, Some(false));
 }
+
+#[test]
+fn the_routing_diagnostics_print_the_text_the_problems_always_had() {
+    let found = crate::routing::diagnostics(Path::new("routing.toml"), "[tiers.a]\n");
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|found| found.span.is_some()));
+    assert_eq!(found[0].to_problem().path, "routing.toml");
+    assert_eq!(
+        found[0].to_problem().reason,
+        "line 1: tier 'a' needs a runner"
+    );
+    let problems = validate_folder(Path::new("routing.toml"), "[tiers.a]\n");
+    let printed: Vec<_> = found.iter().map(|found| found.to_problem()).collect();
+    assert_eq!(problems, printed);
+}

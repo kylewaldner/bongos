@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Guards the definition rules (see the `# Definition rules` section of CLAUDE.md).
+
+A definition-rule module is a non-test `.rs` file under `crates/bongos_*/src` that, outside `#[cfg(test)]` items and
+blocks, defines `fn contribute` or registers a validator, tree check or hook (`add_folder*`, `add_tree*`, `add_hook`,
+`add_fn_hook`, `node_key`). Naming `DefinitionRuleSet` or `RuleContext` alone does not make a module one.
+
+Fails on:
+  * `fn_addr_eq` in a definition-rule module;
+  * a `static` of Mutex, RwLock, OnceLock, LazyLock or an atomic in a definition-rule module, unless listed in
+    `script/bongos/definition-rules-allow` (`<path> <name>: <reason>` per line);
+  * `split_line` in bongos_definitions_check*, bongos_project_repo*, bongos_project_profile* or a definition-rule module;
+  * more `pub` structs and enums named `*Problem` or `*Diagnostic` in `crates/bongos_*` than the count in
+    `script/bongos/problem-types-ceiling` (`<count>: <reason>`; the count may only go down).
+
+Usage: definition-rules-check [root]   (root holds `crates/` and `script/bongos/`; default is this checkout)
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+SECTION = "CLAUDE.md, section '# Definition rules'"
+SPLIT_LINE_CRATES = ("bongos_definitions_check", "bongos_project_repo", "bongos_project_profile")
+
+CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+MOD_DECL = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+CONTRIBUTE = re.compile(r"\bfn\s+contribute\b")
+REGISTERS = re.compile(r"\.\s*(?:add_folder\w*|add_tree\w*|add_hook|add_fn_hook|node_key)\s*\(")
+STATIC = re.compile(r"\bstatic\s+(?:mut\s+)?(\w+)\s*:([^=;]*)")
+SYNC_TYPE = re.compile(r"\b(?:Mutex|RwLock|OnceLock|LazyLock|Atomic\w+)\b")
+PROBLEM_TYPE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:struct|enum)\s+(\w*(?:Problem|Diagnostic))\b")
+TOKEN = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r"|'(?:\\[^']*|[^'\\])'"
+    r"|r(#*)\".*?\"\1"
+    r"|\"(?:\\.|[^\"\\])*\"",
+    re.S,
+)
+
+
+def blank(match):
+    """The same text with everything but newlines turned into spaces, so offsets and line numbers hold."""
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+def strip_noise(text):
+    """Blanks comments and string literals (so braces and names inside them do not count)."""
+    return TOKEN.sub(blank, text)
+
+
+def cfg_test_spans(text):
+    """Spans of the `#[cfg(test)]` items in blanked `text`, and the names of the `#[cfg(test)] mod x;` files."""
+    spans = []
+    mods = set()
+    for attr in CFG_TEST.finditer(text):
+        at = attr.end()
+        decl = MOD_DECL.match(text, at)
+        if decl:
+            mods.add(decl.group(1))
+            spans.append((attr.start(), decl.end()))
+            continue
+        # Skip further attributes, then run to the item's body or its end.
+        depth = 0
+        i = at
+        end = None
+        while i < len(text):
+            c = text[i]
+            if c in "([":
+                depth += 1
+            elif c in ")]":
+                depth -= 1
+            elif c == ";" and depth <= 0:
+                end = i + 1
+                break
+            elif c == "{" and depth <= 0:
+                level = 0
+                j = i
+                while j < len(text):
+                    if text[j] == "{":
+                        level += 1
+                    elif text[j] == "}":
+                        level -= 1
+                        if level == 0:
+                            break
+                    j += 1
+                end = j + 1
+                break
+            i += 1
+        spans.append((attr.start(), end if end is not None else len(text)))
+    return spans, mods
+
+
+def non_test_text(text):
+    """`text` with comments, strings and cfg(test) items blanked, and the names of cfg(test) module files."""
+    text = strip_noise(text)
+    spans, mods = cfg_test_spans(text)
+    chars = list(text)
+    for start, end in spans:
+        for k in range(start, min(end, len(chars))):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars), mods
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel or name.endswith("_test.rs")
+
+
+def crate_of(rel):
+    parts = rel.split("/")
+    return parts[1] if len(parts) > 1 and parts[0] == "crates" else ""
+
+
+def module_files(root):
+    """(rel path, blanked non-test text) of every non-test `.rs` file under crates/bongos_*/src."""
+    crates = os.path.join(root, "crates")
+    loaded = {}
+    test_mod_paths = set()
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            parts = rel.split("/")
+            if len(parts) < 4 or not parts[1].startswith("bongos_") or parts[2] != "src":
+                continue
+            with open(path, encoding="utf-8") as handle:
+                text, mods = non_test_text(handle.read())
+            loaded[rel] = text
+            here = os.path.dirname(rel)
+            stem = os.path.splitext(name)[0]
+            below = here if stem in ("mod", "lib", "main") or stem == parts[1] else here + "/" + stem
+            for mod in mods:
+                test_mod_paths.add(f"{below}/{mod}.rs")
+                test_mod_paths.add(f"{below}/{mod}/mod.rs")
+                test_mod_paths.add(f"{below}/{mod}/")
+    result = {}
+    for rel, text in loaded.items():
+        if is_test_file(rel) or any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in test_mod_paths):
+            continue
+        result[rel] = text
+    return result
+
+
+def is_rule_module(text):
+    return bool(CONTRIBUTE.search(text) or REGISTERS.search(text))
+
+
+def line_of(text, at):
+    return text.count("\n", 0, at) + 1
+
+
+def read_allow(root):
+    allowed = set()
+    path = os.path.join(root, "script", "bongos", "definition-rules-allow")
+    if not os.path.exists(path):
+        return allowed
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            head = line.split(":", 1)[0].split()
+            if len(head) == 2:
+                allowed.add((head[0], head[1]))
+    return allowed
+
+
+def read_ceiling(root):
+    path = os.path.join(root, "script", "bongos", "problem-types-ceiling")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                match = re.match(r"(\d+)\s*:", line)
+                return int(match.group(1)) if match else None
+    return None
+
+
+def statics_in(text):
+    """(line, name) of every sync-primitive static in blanked `text`."""
+    found = []
+    for m in STATIC.finditer(text):
+        if SYNC_TYPE.search(m.group(2)):
+            found.append((line_of(text, m.start()), m.group(1)))
+    return found
+
+
+def check(root):
+    """(failures, problem type count, rule modules, statics found as (rel, name, line))."""
+    files = module_files(root)
+    allowed = read_allow(root)
+    failures = []
+    modules = sorted(rel for rel, text in files.items() if is_rule_module(text))
+    seen_statics = []
+    for rel in modules:
+        text = files[rel]
+        for m in re.finditer(r"\bfn_addr_eq\b", text):
+            failures.append(f"{rel}:{line_of(text, m.start())}: fn_addr_eq in a definition-rule module; give the hook a name")
+        for line, name in statics_in(text):
+            seen_statics.append((rel, name, line))
+            if (rel, name) not in allowed:
+                failures.append(
+                    f"{rel}:{line}: static {name} (shared state) in a definition-rule module; "
+                    "take the data from the RuleContext or the set, or list it in script/bongos/definition-rules-allow"
+                )
+    module_set = set(modules)
+    for rel, text in sorted(files.items()):
+        if crate_of(rel).startswith(SPLIT_LINE_CRATES) or rel in module_set:
+            for m in re.finditer(r"\bsplit_line\b", text):
+                failures.append(f"{rel}:{line_of(text, m.start())}: split_line here; diagnostics carry structured fields, nobody splits text")
+    count = 0
+    for rel, text in files.items():
+        count += len(PROBLEM_TYPE.findall(text))
+    ceiling = read_ceiling(root)
+    if ceiling is None:
+        failures.append("script/bongos/problem-types-ceiling is missing or not in the form '<count>: <reason>'")
+    elif count > ceiling:
+        failures.append(f"{count} pub *Problem/*Diagnostic types, above the ceiling {ceiling} in script/bongos/problem-types-ceiling; it may only go down")
+    return failures, count, modules, seen_statics
+
+
+def main(argv):
+    if len(argv) > 2:
+        print("usage: definition-rules-check [root]", file=sys.stderr)
+        return 2
+    root = argv[1] if len(argv) == 2 else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if os.environ.get("DEFINITION_RULES_LIST_STATICS"):
+        for rel, name, line in check(root)[3]:
+            print(f"{rel} {name}: line {line}")
+        return 0
+    failures, count, _, _ = check(root)
+    for failure in failures:
+        print(failure)
+    if failures:
+        print(f"bongos: definition rules break the rules of {SECTION}")
+        return 1
+    print(f"definition rules ok: {count} pub *Problem/*Diagnostic types")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -782,8 +782,9 @@ struct ConfigurationView {
 
 impl ConfigurationView {
     fn new(state: Entity<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let api_key_editor =
-            cx.new(|cx| InputField::new(window, cx, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
+        let api_key_editor = cx.new(|cx| {
+            InputField::new(window, cx, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx").tab_index(0)
+        });
 
         cx.observe(&state, |_, _, cx| {
             cx.notify();
@@ -860,7 +861,10 @@ impl Render for ConfigurationView {
             if api_url == MISTRAL_API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!(
+                    "API key configured for {}",
+                    language_model::url_host(&api_url)
+                )
             }
         };
 

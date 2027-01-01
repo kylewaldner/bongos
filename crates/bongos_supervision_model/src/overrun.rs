@@ -16,6 +16,8 @@
 //! While the `stall` watcher is enabled and its condition holds for a run, the deadline and the
 //! silence are left to the stall key.
 
+use bongos_core::time::{AgeStyle, Timestamp as CoreTimestamp, format_optional_age};
+
 use crate::estimate::{EstimateSource, duration_text};
 use crate::heal::OverrunStop;
 use crate::pass::{Thresholds, stall_considers, stall_silence};
@@ -210,9 +212,11 @@ fn silence_entry(
 }
 
 fn ago(at: Option<Timestamp>, now: Timestamp) -> String {
-    at.map_or("never".to_string(), |at| {
-        format!("{} ago", duration_text(now - at))
-    })
+    format_optional_age(
+        at.map(CoreTimestamp::from_unix_millis),
+        CoreTimestamp::from_unix_millis(now),
+        AgeStyle::SpacedOrNever,
+    )
 }
 
 /// The name of the watcher whose lines these are.

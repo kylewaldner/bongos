@@ -22,6 +22,27 @@ use workspace::{
     pane_group::Member,
 };
 
+/// `names` as `<name>.txt` files of `lines` lines each, `<name> <line>`, for a test project.
+pub fn numbered_files(names: &[&str], lines: usize) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| {
+            let text = (1..=lines)
+                .map(|ix| format!("{name} {ix}\n"))
+                .collect::<String>();
+            (format!("{name}.txt"), text)
+        })
+        .collect()
+}
+
+/// The borrowed form of `files` that the window bootstrap's options take.
+pub fn file_refs(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect()
+}
+
 /// One pane: what a window command could change in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneSnapshot {

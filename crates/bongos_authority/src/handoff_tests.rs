@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bongos_approvals_model::{
@@ -22,6 +22,7 @@ use gpui::TestAppContext;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
@@ -30,7 +31,7 @@ use crate::handoff::{
     HandoffOutcome, HandoffRefused, HandoffRequest, HandoffStep, InFlight, LocalState,
     LocalStateSource, hand_over_to_github, handoff_message, with_authority,
 };
-use crate::landing_tests::{ApproveAll, FixedClock, NoWait, fixture_definitions, now};
+use crate::landing_tests::{ApproveAll, NoWait, fixture_definitions, now};
 use crate::store::{RecordFile, write_record_commit};
 
 /// Fixture time, in seconds since the epoch; tests move the lock clock by offsets from it.
@@ -304,7 +305,7 @@ pub(crate) struct Local {
     state: Arc<FakeState>,
     source: Arc<CountingSource>,
     reopened: Arc<AtomicUsize>,
-    pub(crate) clock: Arc<FixedClock>,
+    pub(crate) clock: Arc<FakeClock>,
 }
 
 impl Local {
@@ -358,7 +359,9 @@ impl Local {
             state: Arc::default(),
             source: Arc::default(),
             reopened: Arc::default(),
-            clock: Arc::new(FixedClock(AtomicU64::new(START))),
+            clock: Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+                START as i64,
+            ))),
         }
     }
 
@@ -633,7 +636,7 @@ async fn another_engines_lock_is_refused_showing_holder(cx: &mut TestAppContext)
         }
     );
     // Seen again 90 s later by this engine's clock.
-    local.clock.0.fetch_add(90, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(90));
     let refused = refusal(
         local
             .hand_over(local.config(&remote, cx))
@@ -867,7 +870,7 @@ async fn the_landed_handoff_passes_protected_changes_while_a_jobs_would_not(
     assert!(
         reasons
             .iter()
-            .any(|reason| reason.contains("only a person")),
+            .any(|reason| reason.to_string().contains("only a person")),
         "{reasons:?}"
     );
     job_side.assert_local_in_force();
@@ -909,10 +912,12 @@ async fn real_exporters_are_exported_ceded_or_kept_and_items_lose_their_claims(
     }
     assert_eq!(items[0]["attempts"].as_integer(), Some(1));
 
-    let trigger =
-        table(&body(&remote, &RecordKey::Trigger("nightly-build".to_string()), 1).unwrap());
-    assert_eq!(trigger["last_slot"].as_str(), Some("slot-3"));
-    assert!(!trigger.contains_key("firing"), "{trigger:?}");
+    // `slot-3` is no due time and the trigger has no tip: no mark is written for it.
+    assert!(
+        remote
+            .record(&RecordKey::Trigger("nightly-build".to_string()))
+            .is_none()
+    );
 
     let ledger = RecordKey::Ledger(local.engine.clone()).ref_name();
     assert_eq!(
@@ -1389,4 +1394,54 @@ fn ceding_claims_keeps_a_group_record_as_it_is() {
     ]);
     assert_eq!(kept, vec![(group, group_body)]);
     assert_eq!(ceded, vec![task, lane]);
+}
+
+/// What a hosted trigger record must hold to be read as a mark.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct MarkShape {
+    sequence: u64,
+    last_slot: String,
+    engine: String,
+    marked_at: u64,
+    tip: Option<String>,
+}
+
+#[gpui::test]
+async fn a_handed_over_trigger_is_written_as_a_mark_without_its_local_record(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    local.repo.use_exporters(vec![exporter(
+        "triggers.toml",
+        vec![(
+            "triggers.toml",
+            "[trigger.on-push]\nlast_slot = \"2026-01-02T03:04:05Z\"\nlast_tip = \"abc123\"\n\
+             last_run = \"run-1\"\n\
+             [[trigger.on-push.history]]\nslot = \"2026-01-02T03:04:05Z\"\nrun = \"run-1\"\n\
+             [trigger.on-push.last_result]\nstatus = \"ok\"\n\
+             [trigger.never-fired]\nlast_slot = \"slot-3\"\n",
+        )],
+    )]);
+    let mut config = local.config(&remote, cx);
+    config.source = Arc::new(ExporterState::new(local.repo.clone(), local.engine.clone()));
+    local.hand_over(config).await.unwrap();
+
+    let text = body(&remote, &RecordKey::Trigger("on-push".to_string()), 1).unwrap();
+    let mark: MarkShape = toml::from_str(&text).unwrap();
+    assert_eq!(mark.sequence, 1);
+    assert_eq!(mark.last_slot, "2026-01-02T03:04:05Z");
+    assert_eq!(mark.tip.as_deref(), Some("abc123"));
+    let keys = table(&text);
+    for key in ["history", "last_result", "last_run", "last_tip"] {
+        assert!(!keys.contains_key(key), "{key} in {text}");
+    }
+    assert!(
+        remote
+            .record(&RecordKey::Trigger("never-fired".to_string()))
+            .is_none()
+    );
 }

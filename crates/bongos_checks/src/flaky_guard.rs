@@ -33,7 +33,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_checks_model::decl::Severity;
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestVerdict,
+};
 use bongos_project_repo::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, CheckInput,
     CheckOutcome, CheckPhase, LandingCheck, LandingChecks, StateRead, StateTx,
@@ -47,6 +49,7 @@ use futures::future::BoxFuture;
 use gpui::{App, Context, Entity};
 
 use crate::engine::ChecksEngine;
+use crate::error::ChecksError;
 use crate::evidence_store::EVIDENCE_NAMESPACE;
 use crate::flaky_state::{
     ChangeKind, ClosingRow, ProofRow, delete_proof, proof_key, scan_closing, scan_proof,
@@ -115,7 +118,7 @@ impl ApprovalHook for FlakyWriterScope {
             Ok((master, change)) => {
                 writer_opinion(author, &paths, master.as_deref(), change.as_deref())
             }
-            Err(error) => ApprovalOpinion::NeedsPerson(error),
+            Err(error) => ApprovalOpinion::NeedsPerson(error.to_string()),
         }
     }
 }
@@ -198,20 +201,20 @@ pub fn read_facts(read: &StateRead) -> Result<ProofFacts> {
 
 /// Where the guard reads the proofs of the project a landing is for.
 pub trait ProofSource: Send + Sync + 'static {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>>;
+    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, ChecksError>>;
 }
 
 /// A question for the engine: the [`ProofFacts`] of a project's state.
 struct ProofQuery {
     project_id: String,
-    reply: oneshot::Sender<Result<ProofFacts, String>>,
+    reply: oneshot::Sender<Result<ProofFacts, ChecksError>>,
 }
 
 /// The proofs of the engine of this process, asked on its thread.
 struct EngineProofs(smol::channel::Sender<ProofQuery>);
 
 impl ProofSource for EngineProofs {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>> {
+    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, ChecksError>> {
         let (reply, answer) = oneshot::channel();
         let sent = self
             .0
@@ -222,11 +225,11 @@ impl ProofSource for EngineProofs {
             .is_ok();
         async move {
             if !sent {
-                return Err("the checks engine is not running".to_string());
+                return Err(ChecksError::EngineNotRunning);
             }
             answer
                 .await
-                .unwrap_or_else(|_| Err("the checks engine stopped".to_string()))
+                .unwrap_or_else(|_| Err(ChecksError::EngineStopped))
         }
         .boxed()
     }
@@ -234,17 +237,25 @@ impl ProofSource for EngineProofs {
 
 impl ChecksEngine {
     /// The [`ProofFacts`] of the state of `project_id` as this engine holds it.
-    fn proof_facts(&self, project_id: &str, cx: &mut Context<Self>) -> Result<ProofFacts, String> {
-        let project = self
-            .source
-            .project(project_id, cx)
-            .ok_or_else(|| format!("the project {project_id} is not open here"))?;
+    fn proof_facts(
+        &self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<ProofFacts, ChecksError> {
+        let project =
+            self.source
+                .project(project_id, cx)
+                .ok_or_else(|| ChecksError::ProjectNotOpen {
+                    project: project_id.to_string(),
+                })?;
         let state = project
             .state()
-            .ok_or_else(|| format!("the state of the project {project_id} is not open"))?;
+            .ok_or_else(|| ChecksError::ProjectStateNotOpen {
+                project: project_id.to_string(),
+            })?;
         state
             .read(read_facts)
-            .map_err(|error| format!("reading the flaky proofs: {error:#}"))
+            .map_err(|error| ChecksError::ReadingProofs(format!("{error:#}")))
     }
 }
 
@@ -283,14 +294,17 @@ pub fn judged_kind(change_author: Option<AuthorKind>, lander: AuthorKind) -> Aut
 
 /// The registry text of the tree at `root`: `Ok(None)` when it has none; a file that is not
 /// UTF-8 reads as text that does not parse.
-fn registry_text(root: &Path) -> Result<Option<String>, String> {
+fn registry_text(root: &Path) -> Result<Option<String>, ChecksError> {
     let path = root.join(DEFINITIONS_DIR).join(flaky::REGISTRY_PATH);
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Some(
             String::from_utf8(bytes).unwrap_or_else(|_| "\0 not valid UTF-8".to_string()),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("reading {}: {error}", flaky::REGISTRY_PATH)),
+        Err(error) => Err(ChecksError::ReadingRegistry {
+            path: flaky::REGISTRY_PATH.to_string(),
+            why: error.to_string(),
+        }),
     }
 }
 
@@ -319,7 +333,7 @@ impl LandingCheck for FlakyRegistryGuard {
         async move {
             let (master, change) = match texts {
                 Ok(texts) => texts,
-                Err(error) => return CheckOutcome::no_verdict(error),
+                Err(error) => return CheckOutcome::no_verdict(error.to_string()),
             };
             guard(
                 GuardInput {
@@ -440,7 +454,7 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
     }
     let mut differences = Vec::new();
     for entry in &new.tests {
-        match old.lookup(&entry.check, &entry.key) {
+        match old.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default()) {
             None => differences.push(Difference::Add(entry.clone())),
             Some(before) => {
                 let same_but_item = before.group == entry.group
@@ -458,7 +472,10 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
         }
     }
     for entry in &old.tests {
-        if new.lookup(&entry.check, &entry.key).is_none() {
+        if new
+            .lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+            .is_none()
+        {
             differences.push(Difference::Remove(entry.clone()));
         }
     }
@@ -471,7 +488,10 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
 
 /// The proof row of `kind` for `entry`, when it names the entry's check and key byte for byte.
 fn proof_of<'a>(facts: &'a ProofFacts, entry: &Entry, kind: ChangeKind) -> Option<&'a ProofRow> {
-    let key = proof_key(&flaky::signature(&entry.check, &entry.key), kind);
+    let key = proof_key(
+        &Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default()),
+        kind,
+    );
     facts.proofs.get(&key).filter(|row| {
         row.change == kind.as_str()
             && row.check == entry.check
@@ -529,7 +549,8 @@ pub fn proven(difference: &Difference, facts: &ProofFacts) -> bool {
         Difference::Relink(entry) => proof_of(facts, entry, ChangeKind::Relink)
             .is_some_and(|row| row.item == entry.item && records_show(facts, row, entry, sighted)),
         Difference::Remove(entry) => {
-            let signature = flaky::signature(&entry.check, &entry.key);
+            let signature =
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default());
             proof_of(facts, entry, ChangeKind::Remove).is_some_and(|row| {
                 facts.closing.get(&signature).is_some_and(|closing| {
                     row.record_ids
@@ -584,7 +605,14 @@ pub fn proof_row(
         key: change.key().to_string(),
         item,
     };
-    (flaky::signature(change.check(), change.key()), kind, row)
+    (
+        Registry::signature(
+            &FlakeId::new(change.check(), change.key()),
+            Platform::default(),
+        ),
+        kind,
+        row,
+    )
 }
 
 /// Deletes the proof rows whose change `master` already holds: an add or relink whose entry master
@@ -602,13 +630,16 @@ pub fn prune_proofs(tx: &mut StateTx, master: &Registry) -> Result<usize> {
             "remove" => ChangeKind::Remove,
             _ => continue,
         };
-        let entry = master.lookup(&row.check, &row.key);
+        let entry = master.lookup(&FlakeId::new(&row.check, &row.key), Platform::default());
         let held = match kind {
             ChangeKind::Add => entry.is_some_and(|entry| entry.item == row.item),
             ChangeKind::Relink => entry.is_none_or(|entry| entry.item == row.item),
             ChangeKind::Remove => entry.is_none(),
         };
-        if held && flaky::signature(&row.check, &row.key) == signature {
+        if held
+            && Registry::signature(&FlakeId::new(&row.check, &row.key), Platform::default())
+                == signature
+        {
             delete_proof(tx, signature, kind)?;
             deleted += 1;
         }

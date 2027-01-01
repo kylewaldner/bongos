@@ -10,17 +10,20 @@
 //! alone, so it never touches the credential store: a secret without the file is not connected,
 //! and the next connect overwrites it. There is no environment-variable fallback.
 //!
-//! Every message built from an error passes through [`SlackToken::redact`] or [`redact`].
+//! Every message built from an error passes through [`SlackToken::redactor`] or [`redact`].
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bongos_integration_core::{BusyGuards, Secret};
+use bongos_integration_gpui::{CredentialSlot, ReadErrorMode, SlotSpec};
 use bongos_slack_model::scopes::{SCOPES, missing_scopes};
-use bongos_slack_model::{ApiError, AuthInfo, SlackToken, TokenError, TokenKind, redact};
+use bongos_slack_model::token::SlackKey;
+use bongos_slack_model::{ApiError, AuthInfo, SlackApi, SlackToken, TokenError, TokenKind, redact};
 use chrono::{DateTime, Utc};
 use credentials_provider::CredentialsProvider;
 use gpui::{App, Global, Task};
@@ -38,6 +41,41 @@ pub const CONNECTION_FILE: &str = "connection.toml";
 pub const ALLOWED_FILE: &str = "allowed.toml";
 /// Slack error codes that mean a workspace admin has not approved the app.
 pub const NOT_APPROVED_CODES: &[&str] = &["team_access_not_granted", "access_denied"];
+
+/// Where the Slack token lives in the credential store. No environment variable is read, and a
+/// store that cannot give the token is an error.
+pub struct SlackSpec;
+
+impl SlotSpec for SlackSpec {
+    type Kind = SlackKey;
+    type Client = dyn SlackApi;
+
+    const NAME: &'static str = "Slack";
+    const CREDENTIAL_URL: &'static str = CREDENTIAL_URL;
+    const CREDENTIAL_USER: &'static str = CREDENTIAL_USER;
+    const ENV_VAR: Option<&'static str> = None;
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::Fail;
+    const NOT_TEXT: &'static str = "the stored Slack token is not text";
+
+    /// A stored text that is no longer a usable token reads as missing.
+    fn parse(text: &str) -> Option<Secret<SlackKey>> {
+        SlackToken::parse(text)
+            .ok()
+            .and_then(|token| Secret::new(token.secret()))
+    }
+
+    fn read_error(store_error: &str) -> String {
+        redact(store_error)
+    }
+}
+
+/// The credential slot of the Slack token.
+pub type Slot = CredentialSlot<SlackSpec>;
+
+/// The environment lookup handed to the slot. A [`ReadErrorMode::Fail`] slot never calls it.
+fn no_env(_: &str) -> Option<String> {
+    None
+}
 
 /// The Slack directory: `slack` in the data directory.
 pub fn default_dir() -> PathBuf {
@@ -124,9 +162,7 @@ pub fn write_connection(dir: &Path, connection: &Connection) -> io::Result<()> {
     write_atomic(dir, CONNECTION_FILE, text.as_bytes())
 }
 
-static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Whether `file_name` is a temporary file of `name`, as [`write_atomic`] names them.
+/// Whether `file_name` is a temporary file of `name`, as an older build named them.
 fn is_temporary_of(file_name: &str, name: &str) -> bool {
     file_name
         .strip_prefix(&format!(".{name}."))
@@ -134,8 +170,9 @@ fn is_temporary_of(file_name: &str, name: &str) -> bool {
 }
 
 /// Writes `bytes` to `dir/name` by writing a temporary file in `dir` and renaming it over the
-/// file, so a reader sees the old file or the new one. Temporary files left by an interrupted
-/// write are removed first.
+/// file, so a reader sees the old file or the new one. Only temporary files left by an older
+/// build (`.<name>.<pid>-<n>.tmp`) are removed first; the shared writer removes its own
+/// temporary file on failure.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     for entry in fs::read_dir(dir)? {
@@ -148,18 +185,13 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             fs::remove_file(entry.path())?;
         }
     }
-    let unique = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = dir.join(format!(".{name}.{}-{unique}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, dir.join(name))
-    })();
-    if written.is_err() {
-        fs::remove_file(&temporary).ok();
-    }
-    written
+    bongos_core::fs::write_atomic_with_options(
+        &dir.join(name),
+        bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
 }
 
 /// Removes `path`; a missing file is not an error.
@@ -270,7 +302,7 @@ fn check_error(error: ApiError, token: &SlackToken) -> ConnectError {
         ApiError::Other { code } if NOT_APPROVED_CODES.contains(&code.as_str()) => {
             ConnectError::NeedsAdmin
         }
-        _ => ConnectError::Check(token.redact(&error.to_string())),
+        _ => ConnectError::Check(token.redactor().redact_str(&error.to_string()).into_owned()),
     }
 }
 
@@ -292,8 +324,9 @@ pub fn check_scopes(granted: &[String]) -> Result<(), ConnectError> {
 pub struct SlackConnection {
     dir: PathBuf,
     connection: Option<Connection>,
-    /// A connect or a disconnect is running.
-    busy: bool,
+    /// Held by the connect or the disconnect that runs, for as long as it runs: dropping its guard
+    /// (when it finishes, fails, or returns early) frees it.
+    busy: BusyGuards<()>,
     /// Bumped whenever `connection` changes, so a client or cache of an earlier connection is
     /// never used for a later one.
     generation: u64,
@@ -307,10 +340,6 @@ fn next_generation() -> u64 {
     GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
-struct InstalledCredentials(Arc<dyn CredentialsProvider>);
-
-impl Global for InstalledCredentials {}
-
 /// Sets the Slack directory and reads the state from its `connection.toml` alone; the credential
 /// store is not touched.
 pub fn install(dir: PathBuf, cx: &mut App) {
@@ -318,7 +347,7 @@ pub fn install(dir: PathBuf, cx: &mut App) {
     cx.set_global(SlackConnection {
         dir,
         connection,
-        busy: false,
+        busy: BusyGuards::new(),
         generation: next_generation(),
     });
 }
@@ -326,13 +355,17 @@ pub fn install(dir: PathBuf, cx: &mut App) {
 /// Replaces the credential store the token is written to and deleted from. Without a call the
 /// application's store is used.
 pub fn install_credentials_provider(provider: Arc<dyn CredentialsProvider>, cx: &mut App) {
-    cx.set_global(InstalledCredentials(provider));
+    Slot::install_credentials_provider(provider, cx);
 }
 
 fn credentials(cx: &App) -> Arc<dyn CredentialsProvider> {
-    match cx.try_global::<InstalledCredentials>() {
-        Some(installed) => installed.0.clone(),
-        None => zed_credentials_provider::global(cx),
+    Slot::credentials(cx)
+}
+
+impl SlackConnection {
+    /// Whether a connect or a disconnect holds the guard now. Probes by acquiring and dropping it.
+    fn is_busy(&self) -> bool {
+        self.busy.try_acquire(()).is_err()
     }
 }
 
@@ -354,7 +387,7 @@ pub fn current(cx: &App) -> Option<Connection> {
 /// generation, so the service drops the client and the caches of the earlier connection.
 pub fn reload(found: Option<Connection>, cx: &mut App) {
     let state = state_mut(cx);
-    if state.busy || state.connection == found {
+    if state.is_busy() || state.connection == found {
         return;
     }
     state.connection = found;
@@ -373,25 +406,15 @@ pub fn generation(cx: &App) -> u64 {
 pub fn read_token(cx: &App) -> Task<Result<Option<SlackToken>, String>> {
     let provider = credentials(cx);
     cx.spawn(async move |cx| {
-        let stored = provider
-            .read_credentials(CREDENTIAL_URL, cx)
-            .await
-            .map_err(|error| redact(&format!("{error:#}")))?;
-        let Some((_, secret)) = stored else {
-            return Ok(None);
-        };
-        let Ok(text) = String::from_utf8(secret) else {
-            return Err("the stored Slack token is not text".to_string());
-        };
-        // A stored text that is no longer a usable token reads as missing.
-        Ok(SlackToken::parse(&text).ok())
+        let secret = Slot::read_token(&*provider, &no_env, cx).await?;
+        Ok(secret.and_then(|secret| SlackToken::parse(secret.expose()).ok()))
     })
 }
 
 /// Whether a connect or a disconnect is running.
 pub fn is_busy(cx: &App) -> bool {
     cx.try_global::<SlackConnection>()
-        .is_some_and(|state| state.busy)
+        .is_some_and(SlackConnection::is_busy)
 }
 
 /// The Slack directory installed, or the default one before [`install`].
@@ -417,20 +440,25 @@ pub fn connect(
         Ok(token) => token,
         Err(error) => return Task::ready(Err(ConnectError::Token(error))),
     };
-    if state_mut(cx).busy {
+    // A parsed token is never empty, so this is always a secret.
+    let Some(secret) = Secret::<SlackKey>::new(token.secret()) else {
+        return Task::ready(Err(ConnectError::Token(TokenError::NotAToken)));
+    };
+    // Held until the connect ends; an early return below drops it and frees the next connect.
+    let Ok(busy) = state_mut(cx).busy.try_acquire(()) else {
         return Task::ready(Err(ConnectError::AlreadyRunning));
-    }
+    };
     let Ok(client) = client::client(Some(&token), cx) else {
         return Task::ready(Err(ConnectError::NoClient));
     };
     let provider = credentials(cx);
     let state = state_mut(cx);
-    state.busy = true;
     let dir = state.dir.clone();
     let previous_team = state
         .connection
         .as_ref()
         .map(|connection| connection.team_id.clone());
+    let redactor = token.redactor();
     cx.spawn(async move |cx| {
         let result = async {
             let info = client
@@ -438,25 +466,24 @@ pub fn connect(
                 .await
                 .map_err(|error| check_error(error, &token))?;
             check_scopes(&info.scopes)?;
-            provider
-                .write_credentials(
-                    CREDENTIAL_URL,
-                    CREDENTIAL_USER,
-                    token.secret().as_bytes(),
-                    cx,
-                )
+            Slot::store(&*provider, &secret, cx)
                 .await
-                .map_err(|error| ConnectError::SecretStore(token.redact(&format!("{error:#}"))))?;
+                .map_err(|error| {
+                    ConnectError::SecretStore(
+                        redactor.redact_str(&format!("{error:#}")).into_owned(),
+                    )
+                })?;
             let connection = Connection::new(&info, token.kind(), now);
             // The allowed list names conversations of the previous workspace: it goes before
             // the new `connection.toml` is written, and a failure stops the connect.
             if previous_team.is_some_and(|team| team != connection.team_id) {
                 remove_if_present(&allowed_path(&dir)).map_err(|error| {
-                    ConnectError::ClearAllowed(token.redact(&error.to_string()))
+                    ConnectError::ClearAllowed(redactor.redact_str(&error.to_string()).into_owned())
                 })?;
             }
-            write_connection(&dir, &connection)
-                .map_err(|error| ConnectError::File(token.redact(&error.to_string())))?;
+            write_connection(&dir, &connection).map_err(|error| {
+                ConnectError::File(redactor.redact_str(&error.to_string()).into_owned())
+            })?;
             Ok(connection)
         }
         .await;
@@ -466,16 +493,16 @@ pub fn connect(
         ) {
             // The new token was stored but the connection is not: a disconnect would refuse to
             // run, so the secret goes now.
-            if let Err(error) = provider.delete_credentials(CREDENTIAL_URL, cx).await {
+            if let Err(error) = Slot::clear(&*provider, cx).await {
                 log::warn!(
                     "could not delete the Slack token of a failed connect: {}",
-                    token.redact(&format!("{error:#}"))
+                    redactor.redact_str(&format!("{error:#}"))
                 );
             }
         }
         cx.update(|cx| {
+            drop(busy);
             let state = state_mut(cx);
-            state.busy = false;
             match &result {
                 Ok(connection) => {
                     state.connection = Some(connection.clone());
@@ -516,20 +543,18 @@ pub fn install_disconnect_hook(hook: fn(&App), cx: &mut App) {
 /// Deletes the secret, then `allowed.toml`, then `connection.toml`, then runs the disconnect hook
 /// if one is installed. A failure to delete the secret stops there and keeps the connection.
 pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
-    if state_mut(cx).busy {
+    let Ok(busy) = state_mut(cx).busy.try_acquire(()) else {
         return Task::ready(Err(DisconnectError::AlreadyRunning));
-    }
+    };
     if state_mut(cx).connection.is_none() {
         return Task::ready(Err(DisconnectError::NotConnected));
     }
     let provider = credentials(cx);
     let state = state_mut(cx);
-    state.busy = true;
     let dir = state.dir.clone();
     cx.spawn(async move |cx| {
         let result = async {
-            provider
-                .delete_credentials(CREDENTIAL_URL, cx)
+            Slot::clear(&*provider, cx)
                 .await
                 .map_err(|error| DisconnectError::SecretStore(redact(&format!("{error:#}"))))?;
             let removed = remove_if_present(&allowed_path(&dir))
@@ -539,8 +564,8 @@ pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
         }
         .await;
         cx.update(|cx| {
+            drop(busy);
             let state = state_mut(cx);
-            state.busy = false;
             if !matches!(result, Err(DisconnectError::SecretStore(_))) {
                 state.connection = None;
                 state.generation = next_generation();

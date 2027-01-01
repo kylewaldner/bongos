@@ -1,6 +1,6 @@
 //! The `heal: promote` action: for the landed heal in front (the newest landed row of the heal
 //! log), asks whether to copy the healed definition into the user-level workflows or to write a
-//! patch for the shipped default, then runs [`bongos_supervision::heal_promote::promote`].
+//! patch for the shipped default, then runs [`bongos_supervision::heal::heal_promote::promote`].
 //!
 //! A copy is shown before it is written: the diff of what it changes in the user-level workflows
 //! is written to a file and opened, and the person answers whether to copy it. A patch is written
@@ -15,15 +15,17 @@ use gpui::{Context, Window};
 use workspace::{OpenOptions, Workspace};
 
 use crate::supervision_commands::{Promote, show_toast, source_or_toast};
-use bongos_supervision::heal_promote::{CHOICE_QUESTION, PromoteChoice, PromoteHeal, offered};
+use bongos_supervision::heal::heal_promote::{
+    CHOICE_QUESTION, PromoteChoice, PromoteHeal, offered,
+};
 #[cfg(test)]
-pub use bongos_supervision::heal_promote_engine::read_tree;
-pub use bongos_supervision::heal_promote_engine::{
+pub use bongos_supervision::heal::heal_promote_engine::read_tree;
+pub use bongos_supervision::heal::heal_promote_engine::{
     COPY_QUESTION, NO_LANDED_HEAL_MESSAGE, copy_diff, copy_diff_path, heal_in_front, parse_choice,
     parse_yes, promote_heal_of, run_promote,
 };
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::SupervisionSource;
+use bongos_supervision::watch::supervision_participant::system_clock;
 
 pub(crate) fn promote_action(
     workspace: &mut Workspace,

@@ -1318,6 +1318,62 @@ async fn another_refusal_halts_the_lane_and_its_task(cx: &mut TestAppContext) {
     assert_eq!(owner.reason.as_deref(), Some("Workflow w is not valid."));
 }
 
+// A lane on a runner whose own start of its task was refused for good halts with that refusal,
+// rather than waiting forever for a worktree nobody makes.
+#[gpui::test]
+async fn a_runner_lane_whose_task_start_was_refused_for_good_halts_with_the_refusal(
+    cx: &mut TestAppContext,
+) {
+    let table = "[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(Some("gh-1"), Some("ci")).set(cx));
+    *harness.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::NoTaskWorktree,
+        "This task has no worktree.",
+        "Start the task first (task: start).",
+    ));
+    let missing = bongos_work_engine::worktrees_engine::StartRefused {
+        message: "origin of invoicing has no group branch g1".to_string(),
+        reason: Some(bongos_workflow_model::FailureReason::GroupBranchMissing),
+    };
+    cx.update(|cx| {
+        let starts = cx.default_global::<crate::dispatch_job::RunnerTaskStarts>();
+        starts.begin("a");
+        starts.finish("a", Some(&missing));
+    });
+    let request = StartLanes {
+        only_kind: Some("ci".to_string()),
+        ..start_request()
+    };
+
+    let _started = start(&harness, request, cx).await;
+
+    let lane = harness.lane("ci", 1);
+    assert_eq!(lane.state, LaneState::Halted, "{:?}", lane.reason);
+    let want = "the task could not be started on this runner: origin of invoicing has no group \
+                branch g1";
+    assert_eq!(lane.reason, Some(WaitReason::Failed(want.to_string())));
+    let owner = harness.state().owners[&TaskId::new("a")].clone();
+    assert_eq!(owner.state, OwnerState::Halted);
+    assert_eq!(owner.reason.as_deref(), Some(want));
+}
+
+// A run's own state (loaded twice, a drain, its cost cap, no try or wait to act on) is the job's,
+// not the machine's: the lane halts on it as on an I/O refusal.
+#[test]
+fn a_runtime_refusal_is_not_an_environment_refusal() {
+    for kind in [
+        RefusalKind::AlreadyLoaded,
+        RefusalKind::Draining,
+        RefusalKind::OverCap,
+        RefusalKind::NoTry,
+        RefusalKind::NotWaiting,
+        RefusalKind::Io,
+    ] {
+        assert!(!crate::dispatcher::environment_refusal(kind), "{kind:?}");
+    }
+}
+
 // A run waiting on the person keeps its lane running; a cancel pauses the lane and the owner
 // keeps the task.
 #[gpui::test]

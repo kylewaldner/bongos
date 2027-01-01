@@ -1,0 +1,30 @@
+Definitions
+definitions/triggers/triggers.toml:5: pool-references: queue `fixes` is not declared in queues/queues.toml
+definitions/triggers/triggers.toml:5: pool-references: trigger `t`: field `a` reads "run.task"; a trigger sets only literal:<text> and item.<field>
+definitions/triggers/triggers.toml:5: triggers: trigger `t`: source "run.task" is only valid in a halt or alert trigger
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+3 problems (definitions 3, machine 0, hosted offline 0)

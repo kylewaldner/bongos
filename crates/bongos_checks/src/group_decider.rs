@@ -34,9 +34,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use bongos_checks_model::evidence::{Current, StartedBy, satisfied};
+use bongos_checks_model::evidence::{
+    CheckState, Current, EvidenceRecord, Satisfaction, StartedBy, satisfied,
+};
 use bongos_checks_model::{Row, effective_set};
-use bongos_project_repo::{ProjectRepo, StateRead, StateWriter};
+use bongos_project_repo::{ProjectRepo, StateRead, StateTx, StateWriter};
 use bongos_project_repo_model::DefinitionTree;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -58,12 +60,13 @@ use crate::evidence_store::{
 };
 use crate::live::HoldRow;
 use crate::owed::{LastChild, LastRow, OwedMarker, last_row_in, put_last, uses_unknown_set};
-use crate::process::StopHandle;
 use crate::retained::{KeptTree, delete_ref, has_tree, keep_trees, kept_tree, list_refs};
+use crate::run::Now;
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use bongos_core::cancel::CancelToken;
 
 /// "not done: the tree of <child> is gone; reopen it".
 pub fn tree_gone(child: &str) -> String {
@@ -99,13 +102,13 @@ pub(crate) fn last_rows(read: &StateRead) -> Result<Vec<(String, LastRow)>> {
 
 /// What a group decision reads of the store, once.
 #[derive(Default)]
-struct Snapshot {
-    done: BTreeMap<String, DoneRecord>,
-    owed: BTreeMap<String, OwedMarker>,
-    last: BTreeMap<String, LastRow>,
+pub(crate) struct Snapshot {
+    pub(crate) done: BTreeMap<String, DoneRecord>,
+    pub(crate) owed: BTreeMap<String, OwedMarker>,
+    pub(crate) last: BTreeMap<String, LastRow>,
 }
 
-fn snapshot(read: &StateRead) -> Result<Snapshot> {
+fn read_snapshot(read: &StateRead) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     for (id, value) in read.kv(DONE_NAMESPACE).scan("")? {
         if let Ok(done) = value.try_into() {
@@ -452,160 +455,340 @@ pub(crate) async fn decide_group(
     marker: &OwedMarker,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let hold = |reason: String| HoldRow::new(reason);
-    let write_hold = |this: &WeakEntity<ChecksEngine>, row: HoldRow, cx: &mut AsyncApp| {
-        this.update(cx, |engine, cx| {
-            engine.write_hold(project, writer, group_id, Some(row), cx)
-        })
+    let d = GroupDecision {
+        this,
+        project,
+        writer,
+        pinned,
+        group_id,
+        marker,
     };
-    let done_written = |this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp| {
-        this.update(cx, |engine, cx| engine.done_written(project, group_id, cx))
-    };
-    if uses_unknown_set(group_id, &pinned.tree, &pinned.sets) {
-        let reason = "not done: a check set it uses could not be read".to_string();
-        return write_hold(this, hold(reason), cx);
-    }
-    let rows = leaf_set(group_id, &pinned.tree, &pinned.sets, &marker.closing_from)
-        .judged()
-        .to_vec();
-    let now = this.update(cx, |engine, _| engine.now.clone())?;
-    if !rows.iter().any(|row| row.decl.is_required()) {
-        let decision = Decision {
-            task_id: group_id,
-            marker,
-            verified: &pinned.verified,
-            rows: &rows,
-            current: &Current::default(),
-            evidence: &[],
-            tree_key: "",
-            at: now(),
-        };
-        if still_deciding(this, cx)? && write_done_if(writer, &decision, |_| Ok(true))? {
-            done_written(this, cx)?;
-        }
+    let Some(snapped) = snapshot(&d, cx)? else {
         return Ok(());
+    };
+    let Some(keyed) = compute_keys(&d, &snapped, cx).await? else {
+        return Ok(());
+    };
+    let Some(unsatisfied) = write(&d, &snapped, &keyed, cx).await? else {
+        return Ok(());
+    };
+    start_runs(&d, keyed, unsatisfied, cx)
+}
+
+/// What a group decision works on: the group, its marker and the store it writes.
+struct GroupDecision<'a> {
+    this: &'a WeakEntity<ChecksEngine>,
+    project: &'a str,
+    writer: &'a Arc<StateWriter>,
+    pinned: &'a Pinned,
+    group_id: &'a str,
+    marker: &'a OwedMarker,
+}
+
+impl GroupDecision<'_> {
+    /// Writes the group's `hold/` row `row`.
+    fn write_hold(&self, row: HoldRow, cx: &mut AsyncApp) -> Result<()> {
+        self.this.update(cx, |engine, cx| {
+            engine.write_hold(self.project, self.writer, self.group_id, Some(row), cx)
+        })
     }
-    let snapshot = writer.read(snapshot)?;
-    // Every live child owes nothing or is Done. A cancelled child has no marker.
-    let children_done = pinned.tree.node(group_id).is_some_and(|node| {
+
+    /// Holds the group with `reason`.
+    fn hold(&self, reason: String, cx: &mut AsyncApp) -> Result<()> {
+        self.write_hold(HoldRow::new(reason), cx)
+    }
+
+    /// Waits for the task source to know a task: the project is decided again then.
+    fn wait(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.this.update(cx, |engine, _| {
+            engine.decider.waiting.insert(self.project.to_string());
+        })
+    }
+
+    /// The group's decision on `rows`, resting on `evidence` about the tree `tree_key`.
+    fn decision<'b>(
+        &'b self,
+        rows: &'b [Row],
+        current: &'b Current,
+        evidence: &'b [String],
+        tree_key: &'b str,
+        at: String,
+    ) -> Decision<'b> {
+        Decision {
+            task_id: self.group_id,
+            marker: self.marker,
+            verified: &self.pinned.verified,
+            rows,
+            current,
+            evidence,
+            tree_key,
+            at,
+        }
+    }
+
+    /// Writes `decision` when the engine still decides and `still_holds` in its transaction,
+    /// and tells the engine it was written.
+    fn write_done(
+        &self,
+        decision: &Decision,
+        still_holds: impl FnOnce(&mut StateTx) -> Result<bool>,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        if still_deciding(self.this, cx)? && write_done_if(self.writer, decision, still_holds)? {
+            self.this.update(cx, |engine, cx| {
+                engine.done_written(self.project, self.group_id, cx)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// What the snapshot phase found: the group's judged rows, the clock, the store and the last
+/// child.
+struct Snapped {
+    rows: Vec<Row>,
+    now: Now,
+    snapshot: Snapshot,
+    last: LastChild,
+}
+
+/// The snapshot phase: the group's rows and what the store holds. `None` when the decision is
+/// over: the group is held, or Done with no required closing check or on the checks its last
+/// child carried.
+fn snapshot(d: &GroupDecision, cx: &mut AsyncApp) -> Result<Option<Snapped>> {
+    if uses_unknown_set(d.group_id, &d.pinned.tree, &d.pinned.sets) {
+        let reason = "not done: a check set it uses could not be read".to_string();
+        d.hold(reason, cx)?;
+        return Ok(None);
+    }
+    let rows = leaf_set(
+        d.group_id,
+        &d.pinned.tree,
+        &d.pinned.sets,
+        &d.marker.closing_from,
+    )
+    .judged()
+    .to_vec();
+    let now = d.this.update(cx, |engine, _| engine.now.clone())?;
+    let current = Current::default();
+    if !rows.iter().any(|row| row.decl.is_required()) {
+        let decision = d.decision(&rows, &current, &[], "", now());
+        d.write_done(&decision, |_| Ok(true), cx)?;
+        return Ok(None);
+    }
+    let snapshot = d.writer.read(read_snapshot)?;
+    if !children_done(&d.pinned.tree, d.group_id, &snapshot) {
+        d.hold(CHILDREN_HELD.to_string(), cx)?;
+        return Ok(None);
+    }
+    let Some(last) = d.marker.last_child.clone() else {
+        d.hold(NO_LAST_CHILD.to_string(), cx)?;
+        return Ok(None);
+    };
+    // The last child carried the closing checks: its done record holds their passes.
+    if let Some(child_done) = carried_by(&snapshot, &last.id, d.group_id) {
+        let (evidence, tree_key) = (&child_done.evidence, &child_done.tree_key);
+        let decision = d.decision(&rows, &current, evidence, tree_key, now());
+        let child = last.id.clone();
+        let expected = child_done.clone();
+        d.write_done(
+            &decision,
+            |tx| Ok(done_record_in(tx, &child).ok().flatten().as_ref() == Some(&expected)),
+            cx,
+        )?;
+        return Ok(None);
+    }
+    Ok(Some(Snapped {
+        rows,
+        now,
+        snapshot,
+        last,
+    }))
+}
+
+/// Whether every live child of `group` owes nothing or is Done. A cancelled child has no marker.
+fn children_done(tree: &DefinitionTree, group: &str, snapshot: &Snapshot) -> bool {
+    tree.node(group).is_some_and(|node| {
         node.children.iter().all(|child| {
             let id = &child.definition.id;
             !snapshot.owed.contains_key(id) || snapshot.done.contains_key(id)
         })
-    });
-    if !children_done {
-        return write_hold(this, hold(CHILDREN_HELD.to_string()), cx);
-    }
-    let Some(last) = marker.last_child.clone() else {
-        return write_hold(this, hold(NO_LAST_CHILD.to_string()), cx);
+    })
+}
+
+/// The done record of `last`, the last child of `group`, when that child carried the group's
+/// closing checks and is Done.
+pub(crate) fn carried_by<'s>(
+    snapshot: &'s Snapshot,
+    last: &str,
+    group: &str,
+) -> Option<&'s DoneRecord> {
+    let (Some(marker), Some(done)) = (snapshot.owed.get(last), snapshot.done.get(last)) else {
+        return None;
     };
+    marker
+        .closing_from
+        .iter()
+        .any(|from| from == group)
+        .then_some(done)
+}
 
-    // The last child carried the closing checks: its done record holds their passes.
-    if let (Some(child_marker), Some(child_done)) =
-        (snapshot.owed.get(&last.id), snapshot.done.get(&last.id))
-        && child_marker
-            .closing_from
-            .iter()
-            .any(|group| group == group_id)
-    {
-        let decision = Decision {
-            task_id: group_id,
-            marker,
-            verified: &pinned.verified,
-            rows: &rows,
-            current: &Current::default(),
-            evidence: &child_done.evidence,
-            tree_key: &child_done.tree_key,
-            at: now(),
-        };
-        let child = last.id.clone();
-        let expected = child_done.clone();
-        if still_deciding(this, cx)?
-            && write_done_if(writer, &decision, |tx| {
-                Ok(done_record_in(tx, &child).ok().flatten().as_ref() == Some(&expected))
-            })?
-        {
-            done_written(this, cx)?;
+/// The note a reason carries when the closing checks run on the tree as found.
+pub(crate) struct Note(pub(crate) Option<String>);
+
+impl Note {
+    /// `reason`, with the note after it.
+    pub(crate) fn on(&self, reason: String) -> String {
+        match &self.0 {
+            Some(note) => format!("{reason}; {note}"),
+            None => reason,
         }
-        return Ok(());
     }
+}
 
-    let group_task = this.update(cx, |engine, cx| {
+/// What the compute_keys phase found: the recorded tree of the group's last child and how each
+/// closing check stands on it.
+struct Keyed {
+    group_task: TaskChecks,
+    /// The group's git, with the primary checkouts the trees come from.
+    git: TaskGit,
+    leaf: String,
+    leaf_name: String,
+    key: String,
+    note: Note,
+    recorded: RecordedTrees,
+    current: Current,
+}
+
+/// The compute_keys phase: the last child's tree key (computed now, on the tree as found, when
+/// there is none), its recorded trees and each closing check's state on them. `None` when the
+/// decision is over: waiting for the task source, or held.
+async fn compute_keys(
+    d: &GroupDecision<'_>,
+    snapped: &Snapped,
+    cx: &mut AsyncApp,
+) -> Result<Option<Keyed>> {
+    let group_task = d.this.update(cx, |engine, cx| {
         engine
-            .task(group_id, cx)
-            .filter(|task| task.project.location().id == project)
+            .task(d.group_id, cx)
+            .filter(|task| task.project.location().id == d.project)
     })?;
     let Some(group_task) = group_task else {
-        this.update(cx, |engine, _| {
-            engine.decider.waiting.insert(project.to_string());
-        })?;
-        return Ok(());
+        d.wait(cx)?;
+        return Ok(None);
     };
     let git = TaskGit::of_task(&group_task);
-
-    // The last child's tree key; computed now, on the tree as found, when there is none.
-    let mut found = child_key(&snapshot, &pinned.tree, group_id, &last, 0);
-    let leaf_task = this.update(cx, |engine, cx| engine.task(&found.leaf, cx))?;
+    let mut found = child_key(
+        &snapped.snapshot,
+        &d.pinned.tree,
+        d.group_id,
+        &snapped.last,
+        0,
+    );
+    let leaf_task = d
+        .this
+        .update(cx, |engine, cx| engine.task(&found.leaf, cx))?;
     let leaf_name = leaf_task
         .as_ref()
         .map_or_else(|| found.leaf.clone(), |task| task.name.clone());
-    if found.key.is_none() {
-        match compute_child_key(this, project, pinned, &found.parent, &found.leaf, cx).await? {
-            Computed::Key { key, trees } => {
-                let at = now();
-                keep(&git, &found.leaf, &trees).await;
-                let read = snapshot.last.get(&found.parent);
-                let filled = LastRow {
-                    id: found.leaf.clone(),
-                    generation: found.generation,
-                    tree_key: Some(key.clone()),
-                    found_at: Some(at.clone()),
-                };
-                if still_deciding(this, cx)? {
-                    store_last_key(writer, &found.parent, read, filled)?;
-                }
-                found.key = Some((key, Some(at)));
-            }
-            Computed::Unknown => {
-                this.update(cx, |engine, _| {
-                    engine.decider.waiting.insert(project.to_string());
-                })?;
-                return Ok(());
-            }
-            Computed::NoTree => {
-                return write_hold(this, hold(tree_gone(&leaf_name)), cx);
-            }
-            Computed::Failed(why) => {
-                return write_hold(this, hold(format!("not done: {why}")), cx);
-            }
-        }
+    if found.key.is_none() && !fill_child_key(d, snapped, &git, &mut found, &leaf_name, cx).await? {
+        return Ok(None);
     }
     let Some((key, found_at)) = found.key.clone() else {
-        return write_hold(this, hold(tree_gone(&leaf_name)), cx);
+        d.hold(tree_gone(&leaf_name), cx)?;
+        return Ok(None);
     };
-    let note = found_at.as_deref().map(|at| as_found(&leaf_name, at));
-    let with_note = |reason: String| match &note {
-        Some(note) => format!("{reason}; {note}"),
-        None => reason,
-    };
-
+    let note = Note(found_at.as_deref().map(|at| as_found(&leaf_name, at)));
     // Each repository's tree, in the repository whose object store holds it.
     let own = leaf_task
         .as_ref()
         .and_then(|task| task.repo.clone())
         .unwrap_or_default();
-    let repos = repos_of(&rows, &own);
-    let (directories, primaries) = this.update(cx, |engine, cx| {
+    let repos = repos_of(&snapped.rows, &own);
+    let (directories, primaries) = directories(d.this, leaf_task.as_ref(), &repos, &own, cx)?;
+    let git = git.with_primaries(primaries);
+    let Some(recorded) = recorded_trees(&git, &key, &found.leaf, &own, &repos, &directories).await
+    else {
+        d.hold(note.on(tree_gone(&leaf_name)), cx)?;
+        return Ok(None);
+    };
+    let Some(current) = current_states(d, &snapped.rows, &recorded, &git, &own, &note, cx).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Keyed {
+        group_task,
+        git,
+        leaf: found.leaf,
+        leaf_name,
+        key,
+        note,
+        recorded,
+        current,
+    }))
+}
+
+/// Computes the key of `found`'s leaf on its tree as found, keeps that tree and stores the key
+/// in the `checks.last` row of the leaf's parent. `false` when the decision is over: waiting
+/// for the task source, or held.
+async fn fill_child_key(
+    d: &GroupDecision<'_>,
+    snapped: &Snapped,
+    git: &TaskGit,
+    found: &mut ChildKey,
+    leaf_name: &str,
+    cx: &mut AsyncApp,
+) -> Result<bool> {
+    match compute_child_key(d.this, d.project, d.pinned, &found.parent, &found.leaf, cx).await? {
+        Computed::Key { key, trees } => {
+            let at = (snapped.now)();
+            keep(git, &found.leaf, &trees).await;
+            let read = snapped.snapshot.last.get(&found.parent);
+            let filled = LastRow {
+                id: found.leaf.clone(),
+                generation: found.generation,
+                tree_key: Some(key.clone()),
+                found_at: Some(at.clone()),
+            };
+            if still_deciding(d.this, cx)? {
+                store_last_key(d.writer, &found.parent, read, filled)?;
+            }
+            found.key = Some((key, Some(at)));
+            Ok(true)
+        }
+        Computed::Unknown => {
+            d.wait(cx)?;
+            Ok(false)
+        }
+        Computed::NoTree => {
+            d.hold(tree_gone(leaf_name), cx)?;
+            Ok(false)
+        }
+        Computed::Failed(why) => {
+            d.hold(format!("not done: {why}"), cx)?;
+            Ok(false)
+        }
+    }
+}
+
+/// The directory of each repository of `repos` whose object store holds its tree (its primary
+/// checkout, else for `own` the leaf's tree), and the primary checkouts found.
+fn directories(
+    this: &WeakEntity<ChecksEngine>,
+    leaf_task: Option<&TaskChecks>,
+    repos: &[String],
+    own: &str,
+    cx: &mut AsyncApp,
+) -> Result<(BTreeMap<String, PathBuf>, Vec<PathBuf>)> {
+    this.update(cx, |engine, cx| {
         let mut directories = BTreeMap::new();
         let mut primaries = Vec::new();
-        let leaf_tree = leaf_task
-            .as_ref()
-            .and_then(|task| engine.task_tree(task, cx));
-        for repo in &repos {
+        let leaf_tree = leaf_task.and_then(|task| engine.task_tree(task, cx));
+        for repo in repos {
             let primary = engine.source.code_repository(repo, cx);
             primaries.extend(primary.clone());
             let directory = primary.or_else(|| {
-                (repo == &own)
+                (repo == own)
                     .then(|| leaf_tree.as_ref().map(|tree| tree.path.clone()))
                     .flatten()
             });
@@ -614,86 +797,169 @@ pub(crate) async fn decide_group(
             }
         }
         (directories, primaries)
-    })?;
-    let git = git.with_primaries(primaries);
-    let Some(recorded) = recorded_trees(&git, &key, &found.leaf, &own, &repos, &directories).await
-    else {
-        return write_hold(this, hold(with_note(tree_gone(&leaf_name))), cx);
-    };
+    })
+}
 
-    // How each closing check stands on that tree.
+/// How each closing check of `rows` stands on `recorded`. `None` when the group is held because
+/// a required one could not be read.
+async fn current_states(
+    d: &GroupDecision<'_>,
+    rows: &[Row],
+    recorded: &RecordedTrees,
+    git: &TaskGit,
+    own: &str,
+    note: &Note,
+    cx: &mut AsyncApp,
+) -> Result<Option<Current>> {
     let mut current = Current::default();
-    for row in &rows {
+    for row in rows {
         let repos = row
             .decl
             .repos
             .clone()
             .filter(|repos| !repos.is_empty())
-            .unwrap_or_else(|| vec![own.clone()]);
+            .unwrap_or_else(|| vec![own.to_string()]);
         let state = recorded
-            .state(&git, &repos, &row.decl.key_inputs)
+            .state(git, &repos, &row.decl.key_inputs)
             .await
             .map_err(|reason| reason.text())
             .and_then(|(_, key, inputs)| {
-                let digest = check_digest(&row.decl, &pinned.pin).map_err(|reason| {
+                let digest = check_digest(&row.decl, &d.pinned.pin).map_err(|reason| {
                     format!("{} could not be read ({})", row.decl.name, reason.text())
                 })?;
-                Ok(bongos_checks_model::evidence::CheckState::new(
-                    &key, &inputs, &digest,
-                ))
+                Ok(CheckState::new(&key, &inputs, &digest))
             });
         match state {
             Ok(state) => {
                 current.checks.insert(row.decl.name.clone(), state);
             }
             Err(_) if !row.decl.is_required() => {}
-            Err(why) => return write_hold(this, hold(with_note(format!("not done: {why}"))), cx),
+            Err(why) => {
+                d.hold(note.on(format!("not done: {why}")), cx)?;
+                return Ok(None);
+            }
         }
     }
-    let records = writer.read(|read| scan_records(read, &task_prefix(group_id)))?;
-    let satisfaction = satisfied(&rows, &records, &current, group_id);
-    if satisfaction.is_satisfied() {
-        let evidence = evidence_of(&rows, &records, &current, group_id);
-        if has_closing_ancestor(group_id, pinned) {
-            let trees: Vec<(String, PathBuf, String)> = recorded
-                .trees
-                .iter()
-                .map(|tree| {
-                    (
-                        tree.repo.clone(),
-                        tree.repository.clone(),
-                        tree.tree.clone(),
-                    )
-                })
-                .collect();
-            keep(&git, group_id, &trees).await;
-        }
-        let decision = Decision {
-            task_id: group_id,
-            marker,
-            verified: &pinned.verified,
-            rows: &rows,
-            current: &current,
-            evidence: &evidence,
-            tree_key: &key,
-            at: now(),
-        };
-        if still_deciding(this, cx)?
-            && write_done_if(writer, &decision, |tx| {
-                let records = scan_records_in(tx, &task_prefix(group_id))?;
-                Ok(
-                    satisfied(&rows, &records, &current, group_id).is_satisfied()
-                        && evidence_of(&rows, &records, &current, group_id) == evidence,
-                )
-            })?
-        {
-            done_written(this, cx)?;
-        }
-        return Ok(());
-    }
+    Ok(Some(current))
+}
 
-    // The missing closing checks run once per key; a fail or no verdict then waits.
-    let unsatisfied: BTreeSet<&String> = [
+/// The records of a group whose closing checks are not all satisfied, and what is unsatisfied.
+struct Unsatisfied {
+    records: Vec<EvidenceRecord>,
+    satisfaction: Satisfaction,
+}
+
+/// The write phase: the group's done record when its closing checks are satisfied on the
+/// recorded tree (keeping that tree when a group above has closing checks); else what is
+/// unsatisfied, with `None` when the decision is over.
+async fn write(
+    d: &GroupDecision<'_>,
+    snapped: &Snapped,
+    keyed: &Keyed,
+    cx: &mut AsyncApp,
+) -> Result<Option<Unsatisfied>> {
+    let (group_id, rows, current) = (d.group_id, &snapped.rows, &keyed.current);
+    let records = d
+        .writer
+        .read(|read| scan_records(read, &task_prefix(group_id)))?;
+    let satisfaction = satisfied(rows, &records, current, group_id);
+    if !satisfaction.is_satisfied() {
+        return Ok(Some(Unsatisfied {
+            records,
+            satisfaction,
+        }));
+    }
+    let evidence = evidence_of(rows, &records, current, group_id);
+    if has_closing_ancestor(group_id, d.pinned) {
+        let trees: Vec<(String, PathBuf, String)> = keyed
+            .recorded
+            .trees
+            .iter()
+            .map(|tree| {
+                (
+                    tree.repo.clone(),
+                    tree.repository.clone(),
+                    tree.tree.clone(),
+                )
+            })
+            .collect();
+        keep(&keyed.git, group_id, &trees).await;
+    }
+    let decision = d.decision(rows, current, &evidence, &keyed.key, (snapped.now)());
+    d.write_done(
+        &decision,
+        |tx| {
+            let records = scan_records_in(tx, &task_prefix(group_id))?;
+            Ok(satisfied(rows, &records, current, group_id).is_satisfied()
+                && evidence_of(rows, &records, current, group_id) == evidence)
+        },
+        cx,
+    )?;
+    Ok(None)
+}
+
+/// The `hold/` row of a group with `count` unsatisfied closing checks on the tree of
+/// `leaf_name`, or whose tree could not be written out (`blocked`), carrying `note`.
+pub(crate) fn hold_row(
+    blocked: Option<String>,
+    count: usize,
+    leaf_name: &str,
+    note: &Note,
+) -> HoldRow {
+    match blocked {
+        Some(why) => HoldRow::new(note.on(format!(
+            "not done: the tree of {leaf_name} could not be written out ({why})"
+        ))),
+        None => HoldRow {
+            reason: note.on(missing_reason(count)),
+            unsatisfied: Some(u32::try_from(count).unwrap_or(u32::MAX)),
+        },
+    }
+}
+
+/// The start_runs phase: holds the group with what is unsatisfied, and starts the missing
+/// closing checks once per key; a fail or no verdict then waits.
+fn start_runs(
+    d: &GroupDecision<'_>,
+    keyed: Keyed,
+    unsatisfied: Unsatisfied,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let group_id = d.group_id;
+    let names = unsatisfied_names(&unsatisfied.satisfaction);
+    let (running, started, blocked) = d.this.update(cx, |engine, _| {
+        (
+            engine.is_running(group_id) || engine.decider.group_runs.contains_key(group_id),
+            engine.decider.started.clone(),
+            engine.decider.blocked.get(group_id).cloned(),
+        )
+    })?;
+    let to_run = to_run(
+        group_id,
+        names,
+        &keyed.current,
+        &unsatisfied.records,
+        &started,
+    );
+    let count = unsatisfied.satisfaction.unsatisfied_count();
+    d.write_hold(hold_row(blocked, count, &keyed.leaf_name, &keyed.note), cx)?;
+    if !to_run.is_empty() && !running && still_deciding(d.this, cx)? {
+        let Keyed {
+            group_task,
+            leaf,
+            recorded,
+            ..
+        } = keyed;
+        d.this.update(cx, |engine, cx| {
+            engine.start_group_run(d.project, group_task, &leaf, recorded, to_run, cx)
+        })?;
+    }
+    Ok(())
+}
+
+/// The names of the checks `satisfaction` finds unsatisfied, in name order.
+pub(crate) fn unsatisfied_names(satisfaction: &Satisfaction) -> BTreeSet<&String> {
+    [
         &satisfaction.missing,
         &satisfaction.failing,
         &satisfaction.no_verdict,
@@ -701,15 +967,20 @@ pub(crate) async fn decide_group(
     ]
     .into_iter()
     .flatten()
-    .collect();
-    let (running, started, blocked) = this.update(cx, |engine, _| {
-        (
-            engine.is_running(group_id) || engine.decider.group_runs.contains_key(group_id),
-            engine.decider.started.clone(),
-            engine.decider.blocked.get(group_id).cloned(),
-        )
-    })?;
-    let mut to_run: Vec<(String, String, String)> = Vec::new();
+    .collect()
+}
+
+/// The (name, digest, tree key) of each check of `unsatisfied` with a state in `current` that
+/// was not attempted there yet: no finished record of it on that key and digest among
+/// `records`, and not in `started` for `group_id`.
+pub(crate) fn to_run(
+    group_id: &str,
+    unsatisfied: BTreeSet<&String>,
+    current: &Current,
+    records: &[EvidenceRecord],
+    started: &BTreeSet<(String, String, String, String)>,
+) -> Vec<(String, String, String)> {
+    let mut to_run = Vec::new();
     for name in unsatisfied {
         let Some(state) = current.checks.get(name) else {
             continue;
@@ -729,24 +1000,7 @@ pub(crate) async fn decide_group(
             to_run.push((name.clone(), state.digest.clone(), state.tree_key.clone()));
         }
     }
-    let count = satisfaction.unsatisfied_count();
-    let row = match blocked {
-        Some(why) => hold(with_note(format!(
-            "not done: the tree of {leaf_name} could not be written out ({why})"
-        ))),
-        None => HoldRow {
-            reason: with_note(missing_reason(count)),
-            unsatisfied: Some(u32::try_from(count).unwrap_or(u32::MAX)),
-        },
-    };
-    write_hold(this, row, cx)?;
-    if !to_run.is_empty() && !running && still_deciding(this, cx)? {
-        let leaf = found.leaf.clone();
-        this.update(cx, |engine, cx| {
-            engine.start_group_run(project, group_task, &leaf, recorded, to_run, cx)
-        })?;
-    }
-    Ok(())
+    to_run
 }
 
 /// Forgets that `started` were started, when their run never began: the group runs them again
@@ -843,31 +1097,14 @@ impl ChecksEngine {
         self.decider.blocked.remove(&id);
         let names: Vec<String> = checks.into_iter().map(|(name, _, _)| name).collect();
         let scratch = TaskChecksSettings::get_global(cx).scratch_folder();
-        let index_dir = scratch.join(TREE_KEYS_FOLDER);
-        let git = TaskGit::of_task(&group);
-        let project = project.to_string();
-        let leaf = leaf.to_string();
-        // A lent tree is used only apart from every tree a person or a lane works in: the
-        // trees of the group and of its last child, the project's repository and each code
-        // repository the recorded trees come from.
-        let mut protected: Vec<PathBuf> = vec![group.project.location().repository.clone()];
-        protected.extend(recorded.trees.iter().map(|tree| tree.repository.clone()));
-        if let Some(tree) = self.task_tree(&group, cx) {
-            protected.push(tree.path);
-        }
-        if let Some(tree) = self
-            .task(&leaf, cx)
-            .and_then(|task| self.task_tree(&task, cx))
-        {
-            protected.push(tree.path);
-        }
+        let protected = self.protected_trees(&group, &recorded, leaf, cx);
         let (ended, ended_receiver) = oneshot::channel::<()>();
         self.decider
             .group_runs
             .insert(id.clone(), ended_receiver.shared());
         // Held until the run has ended, and released on every path out; a drain stops the run
         // and releases them at the latest when it resolves.
-        let stop = StopHandle::default();
+        let stop = CancelToken::default();
         let leases: Leases = Rc::default();
         self.decider.group_holds.insert(
             id.clone(),
@@ -876,169 +1113,326 @@ impl ChecksEngine {
                 leases: leases.clone(),
             },
         );
+        let run = GroupRun {
+            id,
+            project: project.to_string(),
+            leaf: leaf.to_string(),
+            entries,
+            git: TaskGit::of_task(&group),
+            index_dir: scratch.join(TREE_KEYS_FOLDER),
+            scratch,
+            protected,
+            stop,
+            leases,
+        };
         cx.spawn(async move |this, cx| {
-            let mut recorded = recorded;
-            let mut temps: Vec<TempTree> = Vec::new();
-            let mut failure = None;
-            let mut stopped = false;
-            let repos: Vec<String> = recorded.trees.iter().map(|tree| tree.repo.clone()).collect();
-            let lent = match second_trees(&this, &leaf, &repos, cx).await {
-                Ok(lent) => lent,
-                Err(error) => {
-                    log::info!("the closing checks of {id} did not start: {error:#}");
-                    this.update(cx, |engine, _| {
-                        engine.decider.group_runs.remove(&id);
-                        engine.decider.group_holds.remove(&id);
-                        forget_started(engine, &entries);
-                    })
-                    .ok();
-                    drop(ended);
-                    return;
-                }
-            };
-            // Every lease is registered at once (no await since they were taken), so a drain
-            // releases each. Only the one whose tree git is checking out is taken out of the
-            // drain's reach, and only while git runs in it: registered again once its checkout
-            // returned, dropped on every other path out.
-            let lent: Vec<Option<(PathBuf, EnvBase)>> = lent
-                .into_iter()
-                .map(|lease| {
-                    lease.map(|lease| {
-                        let found = (lease.path().to_path_buf(), EnvBase::for_lease(lease.as_ref()));
-                        leases.borrow_mut().push(lease);
-                        found
-                    })
-                })
-                .collect();
-            let protected: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
-            // The one place a group's recorded trees are made ready: checked out in a lent
-            // tree, else written out cold under the scratch folder.
-            for (tree, lent) in recorded.trees.iter_mut().zip(lent) {
-                if stop.is_stopped() {
-                    stopped = true;
-                    break;
-                }
-                if let Some((path, env)) = lent {
-                    // Taken out with no await since the stop was asked: a drain that already
-                    // cleared it stopped the run too.
-                    let taken = {
-                        let mut held = leases.borrow_mut();
-                        held.iter()
-                            .position(|lease| lease.path() == path)
-                            .map(|index| held.remove(index))
-                    };
-                    let Some(lease) = taken else {
-                        stopped = true;
-                        break;
-                    };
-                    match check_out_tree_in_lent_tree(&git, &path, &tree.tree, &protected, &stop)
-                        .await
-                    {
-                        Ok(()) if !stop.is_stopped() => {
-                            leases.borrow_mut().push(lease);
-                            tree.path = path;
-                            tree.env = env;
-                            continue;
-                        }
-                        Ok(()) | Err(LentTreeError::Stopped) => {
-                            stopped = true;
-                            break;
-                        }
-                        Err(LentTreeError::Failed(why)) => {
-                            log::warn!(
-                                "the closing checks of {id} run cold: the lent tree is not usable ({why})"
-                            );
-                            drop(lease);
-                        }
-                    }
-                    if stop.is_stopped() {
-                        stopped = true;
-                        break;
-                    }
-                }
-                tree.env = EnvBase::Own;
-                match TempTree::materialize(
-                    &git,
-                    &tree.repository,
-                    &scratch,
-                    &tree.tree,
-                    &index_dir,
-                )
-                .await
-                {
-                    Ok(temp) => {
-                        tree.path = temp.path().to_path_buf();
-                        temps.push(temp);
-                    }
-                    Err(why) => {
-                        failure = Some(why);
-                        break;
-                    }
-                }
-            }
-            if stopped || stop.is_stopped() {
-                log::info!("the closing checks of {id} did not start: the engine is drained");
-                stopped = true;
-            }
-            match failure {
-                _ if stopped => {
-                    this.update(cx, |engine, _| forget_started(engine, &entries))
-                        .ok();
-                }
-                Some(why) => {
-                    log::error!("running the closing checks of {id}: {why}");
-                    this.update(cx, |engine, _| {
-                        engine.decider.blocked.insert(id.clone(), why);
-                    })
-                    .ok();
-                }
-                None => {
-                    let request = RunChecksRequest {
-                        task_id: id.clone(),
-                        checks: Some(names),
-                        clean: false,
-                        started_by: StartedBy::GroupDecision,
-                        node: None,
-                        params: None,
-                    };
-                    let started = this.update(cx, |engine, cx| {
-                        engine.start_recorded(
-                            request,
-                            group,
-                            recorded,
-                            stop.clone(),
-                            leases.clone(),
-                            cx,
-                        )
-                    });
-                    match started {
-                        Ok(Ok(report)) => {
-                            report.await;
-                        }
-                        Ok(Err(refusal)) => {
-                            log::warn!("the closing checks of {id} did not start: {refusal}");
-                            this.update(cx, |engine, _| forget_started(engine, &entries))
-                                .ok();
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
-            leases.borrow_mut().clear();
-            for temp in temps {
-                temp.remove().await;
-            }
-            this.update(cx, |engine, _| {
-                engine.decider.group_runs.remove(&id);
-                engine.decider.group_holds.remove(&id);
-                if let Some(followed) = engine.decider.followed_poke(&project) {
-                    followed.unbounded_send(()).ok();
-                }
-            })
-            .ok();
+            run.run(&this, group, recorded, names, cx).await;
             drop(ended);
         })
         .detach();
+    }
+
+    /// The trees a lent tree is used only apart from, every tree a person or a lane works in:
+    /// the trees of `group` and of its last child `leaf`, the project's repository and each
+    /// code repository `recorded` comes from.
+    fn protected_trees(
+        &self,
+        group: &TaskChecks,
+        recorded: &RecordedTrees,
+        leaf: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let mut protected: Vec<PathBuf> = vec![group.project.location().repository.clone()];
+        protected.extend(recorded.trees.iter().map(|tree| tree.repository.clone()));
+        if let Some(tree) = self.task_tree(group, cx) {
+            protected.push(tree.path);
+        }
+        if let Some(tree) = self
+            .task(leaf, cx)
+            .and_then(|task| self.task_tree(&task, cx))
+        {
+            protected.push(tree.path);
+        }
+        protected
+    }
+}
+
+/// A group's closing run, from taking second trees to cleaning up after it.
+struct GroupRun {
+    id: String,
+    project: String,
+    leaf: String,
+    /// The (group, check, digest, key) entries the run marked started.
+    entries: Vec<(String, String, String, String)>,
+    git: TaskGit,
+    scratch: PathBuf,
+    index_dir: PathBuf,
+    protected: Vec<PathBuf>,
+    stop: CancelToken,
+    leases: Leases,
+}
+
+/// What making the recorded trees ready left: the trees written out cold, to remove after the
+/// run, why one could not be written out, and whether a stop cut it short.
+#[derive(Default)]
+struct Ready {
+    temps: Vec<TempTree>,
+    failure: Option<String>,
+    stopped: bool,
+}
+
+/// How checking a recorded tree out in its lent tree went.
+enum LentCheckout {
+    Ready,
+    Stopped,
+    /// The lent tree is not usable: the tree is written out cold.
+    Cold,
+}
+
+impl GroupRun {
+    /// The run's spawned body: takes the second trees, makes each recorded tree ready, starts
+    /// the recorded run, and cleans up once it ended.
+    async fn run(
+        &self,
+        this: &WeakEntity<ChecksEngine>,
+        group: TaskChecks,
+        mut recorded: RecordedTrees,
+        names: Vec<String>,
+        cx: &mut AsyncApp,
+    ) {
+        let id = &self.id;
+        let repos: Vec<String> = recorded
+            .trees
+            .iter()
+            .map(|tree| tree.repo.clone())
+            .collect();
+        let lent = match second_trees(this, &self.leaf, &repos, cx).await {
+            Ok(lent) => self.register(lent),
+            Err(error) => {
+                log::info!("the closing checks of {id} did not start: {error:#}");
+                this.update(cx, |engine, _| {
+                    engine.decider.group_runs.remove(id);
+                    engine.decider.group_holds.remove(id);
+                    forget_started(engine, &self.entries);
+                })
+                .ok();
+                return;
+            }
+        };
+        let ready = self.make_ready(&mut recorded, lent).await;
+        let mut stopped = ready.stopped;
+        if stopped || self.stop.is_cancelled() {
+            log::info!("the closing checks of {id} did not start: the engine is drained");
+            stopped = true;
+        }
+        self.start(this, group, recorded, names, stopped, ready.failure, cx)
+            .await;
+        self.clean_up(this, ready.temps, cx).await;
+    }
+
+    /// Registers every lease at once (no await since they were taken), so a drain releases
+    /// each, and returns each repository's lent tree with its environment. Only the one whose
+    /// tree git is checking out is taken out of the drain's reach, and only while git runs in
+    /// it: registered again once its checkout returned, dropped on every other path out.
+    fn register(
+        &self,
+        lent: Vec<Option<Box<dyn SecondTreeLease>>>,
+    ) -> Vec<Option<(PathBuf, EnvBase)>> {
+        lent.into_iter()
+            .map(|lease| {
+                lease.map(|lease| {
+                    let found = (
+                        lease.path().to_path_buf(),
+                        EnvBase::for_lease(lease.as_ref()),
+                    );
+                    self.leases.borrow_mut().push(lease);
+                    found
+                })
+            })
+            .collect()
+    }
+
+    /// The one place a group's recorded trees are made ready: checked out in a lent tree, else
+    /// written out cold under the scratch folder.
+    async fn make_ready(
+        &self,
+        recorded: &mut RecordedTrees,
+        lent: Vec<Option<(PathBuf, EnvBase)>>,
+    ) -> Ready {
+        let protected: Vec<&Path> = self.protected.iter().map(PathBuf::as_path).collect();
+        let mut ready = Ready::default();
+        for (tree, lent) in recorded.trees.iter_mut().zip(lent) {
+            if self.stop.is_cancelled() {
+                ready.stopped = true;
+                break;
+            }
+            if let Some((path, env)) = lent {
+                match self.check_out_lent(tree, path, env, &protected).await {
+                    LentCheckout::Ready => continue,
+                    LentCheckout::Stopped => {
+                        ready.stopped = true;
+                        break;
+                    }
+                    LentCheckout::Cold => {}
+                }
+            }
+            tree.env = EnvBase::Own;
+            match TempTree::materialize(
+                &self.git,
+                &tree.repository,
+                &self.scratch,
+                &tree.tree,
+                &self.index_dir,
+            )
+            .await
+            {
+                Ok(temp) => {
+                    tree.path = temp.path().to_path_buf();
+                    ready.temps.push(temp);
+                }
+                Err(why) => {
+                    ready.failure = Some(why);
+                    break;
+                }
+            }
+        }
+        ready
+    }
+
+    /// Checks `tree` out in the lent tree at `path`, whose lease is taken out of the drain's
+    /// reach while git runs in it.
+    async fn check_out_lent(
+        &self,
+        tree: &mut RecordedTree,
+        path: PathBuf,
+        env: EnvBase,
+        protected: &[&Path],
+    ) -> LentCheckout {
+        // Taken out with no await since the stop was asked: a drain that already cleared it
+        // stopped the run too.
+        let taken = {
+            let mut held = self.leases.borrow_mut();
+            held.iter()
+                .position(|lease| lease.path() == path)
+                .map(|index| held.remove(index))
+        };
+        let Some(lease) = taken else {
+            return LentCheckout::Stopped;
+        };
+        match check_out_tree_in_lent_tree(&self.git, &path, &tree.tree, protected, &self.stop).await
+        {
+            Ok(()) if !self.stop.is_cancelled() => {
+                self.leases.borrow_mut().push(lease);
+                tree.path = path;
+                tree.env = env;
+                LentCheckout::Ready
+            }
+            Ok(()) | Err(LentTreeError::Stopped) => LentCheckout::Stopped,
+            Err(LentTreeError::Failed(why)) => {
+                let id = &self.id;
+                log::warn!(
+                    "the closing checks of {id} run cold: the lent tree is not usable ({why})"
+                );
+                drop(lease);
+                if self.stop.is_cancelled() {
+                    LentCheckout::Stopped
+                } else {
+                    LentCheckout::Cold
+                }
+            }
+        }
+    }
+
+    /// Starts the recorded run on the ready trees and awaits it; a stop forgets the checks as
+    /// started, and a tree that could not be written out blocks the group with `failure`.
+    #[allow(clippy::too_many_arguments)]
+    async fn start(
+        &self,
+        this: &WeakEntity<ChecksEngine>,
+        group: TaskChecks,
+        recorded: RecordedTrees,
+        names: Vec<String>,
+        stopped: bool,
+        failure: Option<String>,
+        cx: &mut AsyncApp,
+    ) {
+        let id = &self.id;
+        match failure {
+            _ if stopped => {
+                this.update(cx, |engine, _| forget_started(engine, &self.entries))
+                    .ok();
+            }
+            Some(why) => {
+                log::error!("running the closing checks of {id}: {why}");
+                this.update(cx, |engine, _| {
+                    engine.decider.blocked.insert(id.clone(), why);
+                })
+                .ok();
+            }
+            None => self.run_recorded(this, group, recorded, names, cx).await,
+        }
+    }
+
+    /// Starts the recorded run of `names` on `recorded` and awaits its report.
+    async fn run_recorded(
+        &self,
+        this: &WeakEntity<ChecksEngine>,
+        group: TaskChecks,
+        recorded: RecordedTrees,
+        names: Vec<String>,
+        cx: &mut AsyncApp,
+    ) {
+        let id = &self.id;
+        let request = RunChecksRequest {
+            task_id: id.clone(),
+            checks: Some(names),
+            clean: false,
+            started_by: StartedBy::GroupDecision,
+            node: None,
+            params: None,
+        };
+        let started = this.update(cx, |engine, cx| {
+            engine.start_recorded(
+                request,
+                group,
+                recorded,
+                self.stop.clone(),
+                self.leases.clone(),
+                cx,
+            )
+        });
+        match started {
+            Ok(Ok(report)) => {
+                report.await;
+            }
+            Ok(Err(refusal)) => {
+                log::warn!("the closing checks of {id} did not start: {refusal}");
+                this.update(cx, |engine, _| forget_started(engine, &self.entries))
+                    .ok();
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Releases every lease, removes the trees written out cold, and pokes the project.
+    async fn clean_up(
+        &self,
+        this: &WeakEntity<ChecksEngine>,
+        temps: Vec<TempTree>,
+        cx: &mut AsyncApp,
+    ) {
+        self.leases.borrow_mut().clear();
+        for temp in temps {
+            temp.remove().await;
+        }
+        this.update(cx, |engine, _| {
+            engine.decider.group_runs.remove(&self.id);
+            engine.decider.group_holds.remove(&self.id);
+            if let Some(followed) = engine.decider.followed_poke(&self.project) {
+                followed.unbounded_send(()).ok();
+            }
+        })
+        .ok();
     }
 }
 
@@ -1065,7 +1459,7 @@ pub(crate) async fn clean_refs(
     if let Some(top) = &pinned.tree.top {
         collect(top, &mut names);
     }
-    let snapshot = writer.read(snapshot)?;
+    let snapshot = writer.read(read_snapshot)?;
     let directories: BTreeSet<PathBuf> = this.update(cx, |engine, cx| {
         // The repositories the tasks with records name, too, when the definitions name none.
         let tasks = snapshot

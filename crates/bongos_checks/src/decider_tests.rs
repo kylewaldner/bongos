@@ -3,8 +3,6 @@
 //! lands on a later one. Checks run through the engine, so the decider judges real records with
 //! real tree keys; time is a counter, never the wall clock.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,8 +31,9 @@ use crate::owed::{ChecksOwedHook, FolderSets, OwedMarker};
 use crate::pin::master_definitions;
 use crate::pools_tests::FakeClock;
 use crate::settings::TaskChecksSettings;
-use crate::task_source::{TaskChecks, TaskSource, effective_set_in};
+use crate::task_source::{TaskChecks, effective_set_in};
 use crate::task_tree::RunWorktrees;
+use crate::test_support::fakes::{FakeRuns, FakeTaskSource, NoRuns};
 use crate::test_support::{
     commit_everything, definition_toml, fixture_project_with_hooks, init_git_repo, land,
     main_commit, new_copy, person, write_definition, write_file,
@@ -45,33 +44,6 @@ use crate::{DONE_NAMESPACE, LIVE_NAMESPACE, OWED_NAMESPACE, read_hold_rows};
 const TASK: &str = "l1";
 const PROJECT: &str = "project-1";
 const TESTS: &str = "\n[[checks.check]]\nname = \"tests\"\ncommand = [\"true\"]\n";
-
-#[derive(Default)]
-struct Source {
-    tasks: RefCell<BTreeMap<String, TaskChecks>>,
-}
-
-impl TaskSource for Source {
-    fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
-        self.tasks.borrow().get(task_id).cloned()
-    }
-
-    fn done_tasks(&self, _: &gpui::App) -> HashSet<String> {
-        HashSet::new()
-    }
-}
-
-struct NoRuns;
-
-impl RunWorktrees for NoRuns {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-}
 
 /// What the task's file names as its worktree.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +59,7 @@ enum Tree {
 /// Fields drop in order: the engine and the project go before the folder holding them.
 struct World {
     engine: Entity<ChecksEngine>,
-    source: Rc<Source>,
+    source: Rc<FakeTaskSource>,
     repo: ProjectRepo,
     tree: PathBuf,
     _root: TempDir,
@@ -129,7 +101,7 @@ impl World {
             write_file(&world_tree, "src/lib.rs", "pub fn one() {}\n");
             commit_everything(&world_tree, "start");
         }
-        let source = Rc::new(Source::default());
+        let source = Rc::new(FakeTaskSource::default());
         let counter = Arc::new(AtomicU64::new(0));
         let engine = cx.update(|cx| {
             let store = SettingsStore::new(cx, &settings::default_settings());
@@ -629,26 +601,12 @@ async fn a_held_task_the_definitions_lack_gets_a_hold_row(cx: &mut TestAppContex
     );
 }
 
-/// A workflow engine with at most one active run, which a test sets and clears.
-#[derive(Default)]
-struct OneRun(RefCell<Option<(String, PathBuf)>>);
-
-impl RunWorktrees for OneRun {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        self.0.borrow().clone()
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-}
-
 const RUN: &str = "run-1";
 
 impl World {
     /// A world whose leaf names no worktree of its own: its tree is the run's.
-    fn with_run(cx: &mut TestAppContext, tree: Tree) -> (Self, Rc<OneRun>) {
-        let runs = Rc::new(OneRun::default());
+    fn with_run(cx: &mut TestAppContext, tree: Tree) -> (Self, Rc<FakeRuns>) {
+        let runs = Rc::new(FakeRuns::default());
         let world = Self::with_runs(cx, TESTS, tree, runs.clone());
         let task = world.task(None);
         world
@@ -691,10 +649,10 @@ async fn completion_hook_makes_the_task_done_when_its_checks_pass_on_the_run_wor
 ) {
     cx.executor().allow_parking();
     let (world, runs) = World::with_run(cx, Tree::Git);
-    *runs.0.borrow_mut() = Some((RUN.to_string(), world.tree.clone()));
+    *runs.active.borrow_mut() = Some((RUN.to_string(), world.tree.clone()));
     world.run_checks(cx).await;
     // From here only the hook names the run's worktree.
-    *runs.0.borrow_mut() = None;
+    *runs.active.borrow_mut() = None;
     world.finish();
     assert!(world.marker().is_some(), "the completion marks the task");
     assert!(world.done().is_none());
@@ -710,7 +668,7 @@ async fn completion_hook_makes_the_task_done_when_its_checks_pass_on_the_run_wor
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "the run's worktree is forgotten once decided"
     );
 }
@@ -721,9 +679,9 @@ async fn completion_hook_leaves_the_task_held_without_a_pass_on_the_run_worktree
 ) {
     cx.executor().allow_parking();
     let (world, runs) = World::with_run(cx, Tree::Git);
-    *runs.0.borrow_mut() = Some((RUN.to_string(), world.tree.clone()));
+    *runs.active.borrow_mut() = Some((RUN.to_string(), world.tree.clone()));
     world.run_checks(cx).await;
-    *runs.0.borrow_mut() = None;
+    *runs.active.borrow_mut() = None;
     // The run changed its tree after the checks passed.
     world.edit("pub fn two() {}\n");
     world.finish();
@@ -763,7 +721,7 @@ async fn completion_hook_does_nothing_while_task_checks_is_off(cx: &mut TestAppC
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "nothing was kept"
     );
 }
@@ -780,7 +738,7 @@ async fn completion_pin_goes_when_the_run_end_drops_the_hook(cx: &mut TestAppCon
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.contains_key(TASK)),
+            .read_with(cx, |engine, _| engine.decider.completing.contains_key(TASK)),
         "the run's worktree is pinned while the decision runs"
     );
 
@@ -790,7 +748,7 @@ async fn completion_pin_goes_when_the_run_end_drops_the_hook(cx: &mut TestAppCon
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "the pin went with the hook"
     );
 }

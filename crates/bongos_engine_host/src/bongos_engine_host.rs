@@ -93,6 +93,10 @@ mod engine_host_tests;
 #[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
+mod host_file_tests;
+#[cfg(test)]
 mod notify_tests;
 #[cfg(test)]
 mod read_modes_tests;
+#[cfg(test)]
+mod wire_compat_tests;

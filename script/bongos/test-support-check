@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Guard for the shared test support crates (standard library only).
+
+Counts duplicated test scaffolding against ceilings in test-support-ceilings.toml (a count above its
+ceiling fails, a count below it asks for the ceiling to be lowered) and denies two patterns: a
+`mod test_support` that is not gated to tests, and a shared test crate used outside [dev-dependencies].
+
+Usage: test-support-check [--root <repository root>] [--ceilings <file>]
+"""
+import os
+import re
+import sys
+import tomllib
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHARED = ("bongos_test_window", "bongos_test_support", "bongos_keymap_tests")
+TEST_FILE_NAMES = ("test_world.rs",)
+
+MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+test_support\b")
+ALLOWED_GATES = ("#[cfg(test)]", '#[cfg(any(test,feature="test-support"))]')
+
+TEXT_COUNTS = {
+    "app_state_test": "AppState::test",
+    "multi_workspace_test_new": "MultiWorkspace::test_new",
+    "load_themes_just_base": "LoadThemes::JustBase",
+}
+FAKE_TRAITS = {
+    "fake_authority_system": "AuthoritySystem",
+    "fake_task_source": "TaskSource",
+    "fake_flaky_queue": "FlakyQueue",
+    "fake_registry_repo": "RegistryRepo",
+    "fake_project_port": "ProjectPort",
+    "fake_engine_port": "EnginePort",
+    "fake_host_port": "HostPort",
+}
+RULES = ["keymap_test_files"] + list(TEXT_COUNTS) + list(FAKE_TRAITS)
+
+
+def in_scope(name):
+    return name == "bongos" or name.startswith("bongos_")
+
+
+def crate_dirs(root, excluded, scoped=True):
+    crates = os.path.join(root, "crates")
+    if not os.path.isdir(crates):
+        return []
+    names = sorted(os.listdir(crates))
+    return [
+        n
+        for n in names
+        if os.path.isdir(os.path.join(crates, n)) and n not in excluded and (not scoped or in_scope(n))
+    ]
+
+
+def rust_files(root, crate):
+    """Yield (path relative to the crate, absolute path) for every .rs file of a crate."""
+    base = os.path.join(root, "crates", crate)
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for filename in sorted(filenames):
+            if filename.endswith(".rs"):
+                absolute = os.path.join(dirpath, filename)
+                yield os.path.relpath(absolute, base).replace(os.sep, "/"), absolute
+
+
+def read_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read().splitlines()
+
+
+def is_test_file(rel):
+    parts = rel.split("/")
+    return parts[-1].endswith("_tests.rs") or parts[-1] in TEST_FILE_NAMES or "tests" in parts[:-1]
+
+
+def is_own_test_support(rel):
+    return any(part == "test_support" or part.startswith("test_support.") for part in rel.split("/"))
+
+
+def count_all(root, excluded):
+    counts = {rule: 0 for rule in RULES}
+    impl_res = {
+        rule: re.compile(r"\bimpl\s+(?:\w+::)*%s\s+for\b" % trait) for rule, trait in FAKE_TRAITS.items()
+    }
+    for crate in crate_dirs(root, excluded):
+        if crate in ("bongos_test_window", "bongos_test_support"):
+            continue
+        for rel, path in rust_files(root, crate):
+            shared_harness = crate == "bongos_keymap_tests"
+            if crate == "bongos" and rel.startswith("src/") and rel.endswith("_keymap_tests.rs"):
+                counts["keymap_test_files"] += 1
+            lines = read_lines(path)
+            if not (shared_harness and rel == "src/harness.rs"):
+                for rule, needle in TEXT_COUNTS.items():
+                    counts[rule] += sum(1 for line in lines if needle in line)
+            if shared_harness or is_own_test_support(rel):
+                continue
+            if is_test_file(rel):
+                start = 0
+            else:
+                gate = [i for i, line in enumerate(lines) if line.strip() == "#[cfg(test)]"]
+                if not gate:
+                    continue
+                start = gate[0] + 1
+            for line in lines[start:]:
+                for rule, regex in impl_res.items():
+                    if regex.search(line):
+                        counts[rule] += 1
+    return counts
+
+
+def attribute_texts(lines, index):
+    """The attributes directly above lines[index], each joined to one string without whitespace."""
+    found = []
+    i = index - 1
+    while i >= 0:
+        s = lines[i].strip()
+        if s.startswith("#["):
+            found.append(re.sub(r"\s+", "", s))
+        elif s.startswith("//"):
+            pass
+        elif s.endswith("]") and s:
+            parts = [s]
+            j = i - 1
+            while j >= 0 and not lines[j].strip().startswith("#["):
+                parts.insert(0, lines[j].strip())
+                j -= 1
+            if j < 0:
+                break
+            parts.insert(0, lines[j].strip())
+            found.append(re.sub(r"\s+", "", "".join(parts)))
+            i = j
+        else:
+            break
+        i -= 1
+    return found
+
+
+def check_ungated_modules(root, excluded):
+    problems = []
+    for crate in crate_dirs(root, excluded):
+        for rel, path in rust_files(root, crate):
+            lines = read_lines(path)
+            for i, line in enumerate(lines):
+                if MOD_RE.match(line):
+                    if not any(a in ALLOWED_GATES for a in attribute_texts(lines, i)):
+                        problems.append(
+                            "%s:%d: `mod test_support` is not gated by #[cfg(test)] or "
+                            '#[cfg(any(test, feature = "test-support"))]'
+                            % ("crates/%s/%s" % (crate, rel), i + 1)
+                        )
+    return problems
+
+
+def dependency_tables(doc):
+    """Yield (table name, mapping) for every non-dev dependency table of a manifest."""
+    for key in ("dependencies", "build-dependencies"):
+        if isinstance(doc.get(key), dict):
+            yield key, doc[key]
+    for target, body in (doc.get("target") or {}).items():
+        if not isinstance(body, dict):
+            continue
+        for key in ("dependencies", "build-dependencies"):
+            if isinstance(body.get(key), dict):
+                yield "target.%s.%s" % (target, key), body[key]
+
+
+def check_manifests(root, excluded):
+    problems = []
+    for crate in crate_dirs(root, excluded, scoped=False):
+        if crate in SHARED:
+            continue
+        manifest = os.path.join(root, "crates", crate, "Cargo.toml")
+        if not os.path.isfile(manifest):
+            continue
+        with open(manifest, "rb") as handle:
+            try:
+                doc = tomllib.load(handle)
+            except tomllib.TOMLDecodeError as error:
+                problems.append("crates/%s/Cargo.toml: cannot parse: %s" % (crate, error))
+                continue
+        for table, deps in dependency_tables(doc):
+            for shared in SHARED:
+                if shared in deps:
+                    problems.append(
+                        "crates/%s/Cargo.toml: %s is in [%s]; it may only be a dev-dependency"
+                        % (crate, shared, table)
+                    )
+    return problems
+
+
+def main(argv):
+    root = os.path.dirname(os.path.dirname(HERE))
+    ceilings_file = os.path.join(HERE, "test-support-ceilings.toml")
+    args = argv[1:]
+    while args:
+        if len(args) >= 2 and args[0] == "--root":
+            root = os.path.abspath(args[1])
+        elif len(args) >= 2 and args[0] == "--ceilings":
+            ceilings_file = os.path.abspath(args[1])
+        else:
+            print("usage: test-support-check [--root <dir>] [--ceilings <file>]", file=sys.stderr)
+            return 2
+        args = args[2:]
+    with open(ceilings_file, "rb") as handle:
+        config = tomllib.load(handle)
+    excluded = set(config.get("excluded_crates", []))
+    ceilings = config.get("ceilings", {})
+
+    failed = False
+    counts = count_all(root, excluded)
+    for rule in RULES:
+        count = counts[rule]
+        ceiling = ceilings.get(rule)
+        if ceiling is None:
+            print("bongos: no ceiling for %s in test-support-ceilings.toml (count %d)" % (rule, count))
+            failed = True
+        elif count > ceiling:
+            print("bongos: %s is %d, above its ceiling of %d" % (rule, count, ceiling))
+            failed = True
+        elif count < ceiling:
+            print("%s: %d (ceiling %d)" % (rule, count, ceiling))
+            print("lower the ceiling to %d for %s" % (count, rule))
+        else:
+            print("%s: %d (ceiling %d)" % (rule, count, ceiling))
+    for problem in check_ungated_modules(root, excluded) + check_manifests(root, excluded):
+        print("bongos: " + problem)
+        failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

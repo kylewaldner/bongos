@@ -1,0 +1,28 @@
+Depends on this machine
+definitions/workflows/tools/workflow.toml:9: mcp-servers: node work: MCP server 'github' is not installed for claude; install it with `claude mcp add`, or remove it from allowed_tools
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+  mcp-servers
+
+Machine checks not run
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+1 problems (definitions 0, machine 1, hosted offline 0)

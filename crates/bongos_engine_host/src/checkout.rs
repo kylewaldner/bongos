@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_project_repo::{
     AuthoritySystem, EngineEnvironment, Git, LOCATIONS_FILE, Location, PushFailure,
     RepositoryLocations,
@@ -32,12 +33,12 @@ use futures::future::BoxFuture;
 /// The exit code of an engine that cannot run its project as the checkout says it must: the
 /// authority system lacks something, the remote cannot be reached, or a local project has no
 /// location record. A later start may succeed once what is missing is provided.
-pub const NOT_READY_EXIT_CODE: i32 = 3;
+pub const NOT_READY_EXIT_CODE: i32 = ExitClass::HostStart as i32;
 
 /// The exit code of any other failure to start from a checkout (it cannot be read).
-pub const FAILED_EXIT_CODE: i32 = 1;
+pub const FAILED_EXIT_CODE: i32 = ExitClass::Refused as i32;
 
-pub use bongos_engine_cli::{CHECKOUT_CACHES_DIR, checkout_cache_dir};
+pub use bongos_core::paths::{CHECKOUT_CACHES_DIR, checkout_cache_dir};
 
 /// The record, inside a checkout's cache directory, of the one location its engine opens.
 pub const CHECKOUT_RECORD_FILE: &str = LOCATIONS_FILE;

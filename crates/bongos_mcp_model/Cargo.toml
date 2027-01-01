@@ -13,6 +13,7 @@ path = "src/bongos_mcp_model.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

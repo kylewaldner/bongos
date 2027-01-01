@@ -12,10 +12,16 @@ workspace = true
 path = "src/bongos_checks.rs"
 doctest = false
 
+[features]
+# Compiles the test doubles of `test_support` for other crates' tests.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_checks_model.workspace = true
 bongos_confine.workspace = true
+bongos_core.workspace = true
+bongos_pools_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
@@ -45,10 +51,13 @@ which.workspace = true
 
 [dev-dependencies]
 bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_checks_model = { workspace = true, features = ["test-support"] }
 async-task.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 tempfile.workspace = true

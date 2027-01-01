@@ -1,42 +1,34 @@
+#[cfg(test)]
+mod app_action_stand_in_tests;
 mod app_menus;
 #[cfg(test)]
 mod attach_allowlist_tests;
 #[cfg(test)]
 mod attach_input_tests;
 #[cfg(test)]
-mod avy_keymap_tests;
+mod avy_key_window_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
-mod buffer_list_keymap_tests;
-#[cfg(test)]
 mod buffer_spike_tests;
 #[cfg(test)]
-mod buffers_keymap_tests;
+mod buffers_key_window_tests;
 #[cfg(test)]
-mod buffers_model_keymap_tests;
-#[cfg(test)]
-mod builder_keymap_tests;
-#[cfg(test)]
-mod chat_keymap_tests;
-#[cfg(test)]
-mod diagram_keymap_tests;
+mod buffers_model_key_window_tests;
 #[cfg(test)]
 mod dock_removal_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_ghost_tests;
 #[cfg(test)]
-mod emacs_keymap_tests;
+mod emacs_key_window_tests;
 #[cfg(test)]
 mod emacs_prefix_view_tests;
-#[cfg(test)]
-mod graph_keymap_tests;
 mod import_settings;
 #[cfg(test)]
-mod inbox_keymap_tests;
+mod inbox_key_window_tests;
 #[cfg(test)]
-mod isearch_keymap_tests;
+mod isearch_key_window_tests;
 #[cfg(test)]
 mod keybinding_page_tests;
 #[cfg(test)]
@@ -45,30 +37,16 @@ pub mod keybindings;
 #[cfg(test)]
 mod keybindings_tests;
 #[cfg(test)]
-mod kill_ring_keymap_tests;
+mod keymap_test_helpers;
 #[cfg(test)]
-mod lanes_keymap_tests;
-#[cfg(test)]
-mod lanes_view_keymap_tests;
-#[cfg(test)]
-mod ledger_keymap_tests;
-#[cfg(test)]
-mod linear_keymap_tests;
-#[cfg(test)]
-mod mark_keymap_tests;
-#[cfg(test)]
-mod markdown_keymap_tests;
-#[cfg(test)]
-mod mcp_keymap_tests;
+mod markdown_key_window_tests;
 #[cfg(test)]
 mod meanings_tests;
 pub(crate) mod menus;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
-mod meta_key_gaps_keymap_tests;
-#[cfg(test)]
-mod meta_key_keymap_tests;
+mod meta_key_key_window_tests;
 #[cfg(test)]
 mod meta_key_notice_tests;
 #[cfg(test)]
@@ -77,84 +55,58 @@ mod meta_key_stand_in_tests;
 mod meta_key_swallow_tests;
 mod migrate;
 #[cfg(test)]
-mod minibuffer_keymap_tests;
-#[cfg(test)]
 mod minibuffer_placement_tests;
-#[cfg(test)]
-mod minibuffer_style_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 #[cfg(test)]
-mod navigation_keymap_tests;
-#[cfg(test)]
-mod notes_keymap_tests;
+mod notes_key_window_tests;
 #[cfg(test)]
 mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
 mod palette_gates_tests;
 #[cfg(test)]
-mod project_profile_keymap_tests;
-#[cfg(test)]
-mod project_view_keymap_tests;
-#[cfg(test)]
-mod prompts_keymap_tests;
-#[cfg(test)]
-mod query_replace_keymap_tests;
+mod prompts_key_window_tests;
 mod quick_action_bar;
 #[cfg(test)]
-mod quick_search_keymap_tests;
+mod quick_search_key_window_tests;
 #[cfg(test)]
-mod rectangle_keymap_tests;
-#[cfg(test)]
-mod review_keymap_tests;
-#[cfg(test)]
-mod runners_keymap_tests;
-#[cfg(test)]
-mod scratch_keymap_tests;
+mod scratch_key_window_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
 mod selection_actions_tests;
 #[cfg(test)]
-mod server_keymap_tests;
-#[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
-mod shell_env_keymap_tests;
+mod settings_palette_tests;
 #[cfg(test)]
-mod slack_keymap_tests;
+mod shell_env_key_window_tests;
+#[cfg(test)]
+mod slack_key_window_tests;
 #[cfg(test)]
 mod slack_read_tests;
-#[cfg(test)]
-mod supervision_keymap_tests;
-#[cfg(test)]
-mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod surface_inventory_tests;
 pub(crate) mod surfaces;
 #[cfg(test)]
 mod surfaces_tests;
 #[cfg(test)]
-mod symbol_keymap_tests;
+mod symbol_key_window_tests;
 #[cfg(test)]
 mod terminal_removal_tests;
 #[cfg(test)]
 mod terminals_tests;
 #[cfg(test)]
-mod undo_tree_keymap_tests;
+mod undo_tree_key_window_tests;
 #[cfg(test)]
 mod universal_argument_tests;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
-#[cfg(test)]
-mod window_keymap_tests;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_only_instance;
 #[cfg(test)]
-mod work_keymap_tests;
-#[cfg(test)]
-mod workflow_keymap_tests;
+mod work_key_window_tests;
 #[cfg(test)]
 mod workflow_tests;
 
@@ -293,6 +245,10 @@ pub fn install_isearch_kill_source(cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     keybindings::init(cx);
+    bongos_settings_editor::set_project_settings_opener(
+        std::rc::Rc::new(open_worktree_settings_file),
+        cx,
+    );
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -812,7 +768,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_notion::register(workspace);
         bongos_workflow_ui::register(workspace);
         bongos_checks_ui::register(workspace);
-        bongos_review::register(workspace);
+        bongos_review_ui::register(workspace);
         bongos_diagram::register(workspace);
         bongos_lanes_ui::register(workspace);
         bongos_hosted_ui::register(workspace);
@@ -1272,7 +1228,8 @@ fn register_actions(
                 |_, _, _| None,
             );
         })
-        .register_action(open_project_settings_file)
+        .register_action(open_project_settings_file::<OpenProjectSettingsFile>)
+        .register_action(open_project_settings_file::<zed_actions::OpenProjectSettings>)
         .register_action(open_project_tasks_file)
         .register_action(open_project_debug_tasks_file)
         .register_action({
@@ -2599,45 +2556,37 @@ fn effective_meta_modifier(cx: &App) -> settings::MetaModifier {
     )
 }
 
-/// The bindings of every part of a base keymap's profile, in load order, with their sources. A
-/// derived leader part parses its Emacs keymap once here.
-pub(crate) fn profile_key_bindings(
-    base_keymap: BaseKeymap,
-    vim_enabled: bool,
-    macos: bool,
-    meta: settings::MetaModifier,
-    cx: &App,
-) -> Vec<KeyBinding> {
-    let parts = settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos, meta);
-    // Under Command as Meta, the rows the Emacs and overrides parts translate take their first
-    // keystroke away from the default part and from the overrides' own other rows.
-    let mut taken = std::collections::HashSet::new();
-    if meta == settings::MetaModifier::Command {
-        for part in &parts {
-            taken.extend(
-                part.translated_first_keystrokes()
-                    .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
-            );
-        }
-    }
-    let mut bindings = Vec::new();
-    for part in parts {
-        bindings.extend(
-            part.load_with_taken(&taken, cx)
-                .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
-        );
-    }
-    bindings
-}
+pub(crate) use settings::profile_key_bindings;
 
-fn open_project_settings_file(
+/// Opens the project settings file of the first folder of the project. It answers both
+/// `OpenProjectSettingsFile` and `OpenProjectSettings`, as the settings editor has no project layer.
+fn open_project_settings_file<A: gpui::Action>(
     workspace: &mut Workspace,
-    _: &OpenProjectSettingsFile,
+    _: &A,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     open_local_file(
         workspace,
+        None,
+        local_settings_file_relative_path(),
+        initial_project_settings_content(),
+        window,
+        cx,
+    )
+}
+
+/// Opens the project settings file of the folder `worktree_id`, for `OpenSettingsAt` with a
+/// project target.
+fn open_worktree_settings_file(
+    workspace: &mut Workspace,
+    worktree_id: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_local_file(
+        workspace,
+        Some(project::WorktreeId::from_usize(worktree_id)),
         local_settings_file_relative_path(),
         initial_project_settings_content(),
         window,
@@ -2653,6 +2602,7 @@ fn open_project_tasks_file(
 ) {
     open_local_file(
         workspace,
+        None,
         local_tasks_file_relative_path(),
         initial_tasks_content(),
         window,
@@ -2668,6 +2618,7 @@ fn open_project_debug_tasks_file(
 ) {
     open_local_file(
         workspace,
+        None,
         local_debug_file_relative_path(),
         initial_local_debug_tasks_content(),
         window,
@@ -2675,18 +2626,26 @@ fn open_project_debug_tasks_file(
     )
 }
 
+/// Opens `settings_relative_path` of the folder `worktree_id`, or of the first folder when it is
+/// `None` or no longer open, creating it with `initial_contents` when it is missing.
 fn open_local_file(
     workspace: &mut Workspace,
+    worktree_id: Option<project::WorktreeId>,
     settings_relative_path: &'static RelPath,
     initial_contents: Cow<'static, str>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let project = workspace.project().clone();
-    let worktree = project
-        .read(cx)
-        .visible_worktrees(cx)
-        .find_map(|tree| tree.read(cx).root_entry()?.is_dir().then_some(tree));
+    let is_dir = |tree: &Entity<project::Worktree>| {
+        tree.read(cx)
+            .root_entry()
+            .is_some_and(|entry| entry.is_dir())
+    };
+    let worktree = worktree_id
+        .and_then(|id| project.read(cx).worktree_for_id(id, cx))
+        .filter(is_dir)
+        .or_else(|| project.read(cx).visible_worktrees(cx).find(is_dir));
     if let Some(worktree) = worktree {
         let tree_id = worktree.read(cx).id();
         cx.spawn_in(window, async move |workspace, cx| {

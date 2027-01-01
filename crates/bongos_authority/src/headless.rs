@@ -61,7 +61,8 @@ use crate::commands::{
     self, Direction, Executed, HandoffReport, Handoffs, Prepared, RealHandoffs, refusal_text,
 };
 use crate::handoff::{HANDOFF_LOCK, HandoffConfig, HandoffRefused, target_store, writer};
-use crate::locks::{LockClock, RemoteLocks, SystemClock};
+use crate::locks::RemoteLocks;
+use bongos_core::time::{Clock, SystemClock};
 
 /// The namespace of the engine host's handoff commands.
 pub const HANDOFF_NAMESPACE: &str = "authority-handoff";
@@ -101,14 +102,14 @@ struct Slot {
 
 /// The statements the host keeps, one slot per project and connection.
 pub struct StatementSlots {
-    clock: Arc<dyn LockClock>,
+    clock: Arc<dyn Clock>,
     next_request: AtomicU64,
     slots: Mutex<HashMap<(String, Connection), Slot>>,
 }
 
 impl StatementSlots {
     /// Slots timed by `clock`.
-    pub fn new(clock: Arc<dyn LockClock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         StatementSlots {
             clock,
             next_request: AtomicU64::new(1),
@@ -118,7 +119,7 @@ impl StatementSlots {
 
     /// The seconds since the epoch by the slots' clock.
     pub fn now(&self) -> u64 {
-        self.clock.now()
+        u64::try_from(self.clock.now().unix_seconds()).unwrap_or(0)
     }
 
     /// The statement `connection` holds for `project`, unless it expired (then it is dropped).

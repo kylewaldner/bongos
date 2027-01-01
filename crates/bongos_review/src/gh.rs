@@ -6,18 +6,19 @@
 //! longer than `review.gh_timeout_seconds` is killed and fails as [`GhError::Offline`].
 //!
 //! Bongos never reads, sets or logs a token: the CLI uses its own login and the environment bongos
-//! was started with. The one exception is `GH_HOST`, which is removed, and every `gh api` call
-//! names the host with `--hostname`, so a request can only go to github.com.
+//! was started with. The one exception is `GH_HOST`: the shared runner's review policy removes it
+//! and puts `--hostname github.com` after the leading `api` of every `gh api` call, so a request
+//! can only go to github.com.
 //!
 //! [`GhStatusModel`] holds the [`GhStatus`] the banners show. It is set by `gh auth status` the
 //! first time a call is [`track`]ed and by the outcome of every tracked call after that.
 //! [`gh_client`] returns the client the app uses; [`set_gh_client`] replaces it (tests install a
 //! fake).
 
-use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_git::gh::{Credentials, GhCommand, GhPolicy, GhRunError};
 use bongos_review_model::github::{
     auth_status_request, fetch_pr_request, fetch_stack_requests, fetch_threads_request,
     new_thread_request, pr_comment_request, reply_request, set_resolved_request,
@@ -28,14 +29,13 @@ use bongos_review_model::github_parse::{
     parse_stack, parse_threads,
 };
 use bongos_review_model::{
-    Comment, GH_HOST, GhError, GhRequest, GhStatus, GitHub, NewThread, PrKey, PullRequest, RefName,
+    Comment, GhError, GhRequest, GhStatus, GitHub, NewThread, PrKey, PullRequest, RefName,
     StackEntry, Thread, Verdict, classify, classify_spawn_error,
 };
-use futures::future::{BoxFuture, Either, select};
-use futures::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Global, Task};
 use settings::Settings as _;
-use util::command::{Stdio, new_command};
 
 use crate::ReviewSettings;
 
@@ -76,12 +76,26 @@ impl GhCli {
 
     /// Runs one request and returns its standard output.
     fn run(&self, request: GhRequest) -> BoxFuture<'static, Result<String, GhError>> {
-        run_gh(
-            self.command.clone(),
-            with_hostname(request),
-            self.timeout,
-            self.timer.clone(),
-        )
+        let GhRequest { args, stdin } = request;
+        let mut command = GhCommand::new(&self.command, &GhPolicy::REVIEW, Credentials::CliLogin);
+        command.args(&args);
+        if let Some(body) = stdin {
+            command.stdin(body);
+        }
+        let (timer, timeout) = (self.timer.clone(), self.timeout);
+        async move {
+            command
+                .run(timer(timeout))
+                .await
+                .map_err(|error| match error {
+                    GhRunError::TimedOut => GhError::Offline,
+                    GhRunError::Spawn(error) => classify_spawn_error(error.kind()),
+                    GhRunError::Read(error) => {
+                        GhError::Other(format!("could not read the GitHub CLI: {}", error.kind()))
+                    }
+                    GhRunError::Failed(failure) => classify(failure.exit, &failure.stderr),
+                })
+        }
         .boxed()
     }
 
@@ -97,86 +111,6 @@ impl GhCli {
     fn run_done(&self, request: GhRequest) -> BoxFuture<'static, Result<(), GhError>> {
         self.run(request).map(|result| result.map(|_| ())).boxed()
     }
-}
-
-/// Adds `--hostname github.com` to a `gh api` request, so neither `GH_HOST` nor the CLI's
-/// default host can send it elsewhere.
-fn with_hostname(mut request: GhRequest) -> GhRequest {
-    if request.args.first().map(String::as_str) == Some("api") {
-        request
-            .args
-            .splice(1..1, ["--hostname".to_string(), GH_HOST.to_string()]);
-    }
-    request
-}
-
-async fn run_gh(
-    command: String,
-    request: GhRequest,
-    timeout: Duration,
-    timer: GhTimer,
-) -> Result<String, GhError> {
-    let GhRequest { args, stdin: body } = request;
-    let mut child = new_command(&command)
-        .args(&args)
-        .env_remove("GH_HOST")
-        .stdin(if body.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| classify_spawn_error(error.kind()))?;
-
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let finished = {
-        let work = async {
-            let write = async move {
-                if let (Some(mut pipe), Some(body)) = (stdin, body) {
-                    // A CLI that exits without reading its input closes the pipe; its exit status
-                    // says what went wrong, so a failed write is not an error of its own.
-                    pipe.write_all(body.as_bytes()).await.ok();
-                    pipe.close().await.ok();
-                }
-            };
-            let ((), out, err) = futures::join!(write, read_all(stdout), read_all(stderr));
-            (out, err, child.status().await)
-        };
-        match select(pin!(work), timer(timeout)).await {
-            Either::Left((finished, _)) => Some(finished),
-            Either::Right(((), _)) => None,
-        }
-    };
-    let Some((stdout, stderr, status)) = finished else {
-        child.kill().ok();
-        child.status().await.ok();
-        return Err(GhError::Offline);
-    };
-
-    let io_error = |error: std::io::Error| {
-        GhError::Other(format!("could not read the GitHub CLI: {}", error.kind()))
-    };
-    let status = status.map_err(io_error)?;
-    let stdout = stdout.map_err(io_error)?;
-    let stderr = stderr.map_err(io_error)?;
-    if status.success() {
-        Ok(stdout)
-    } else {
-        Err(classify(status.code(), &stderr))
-    }
-}
-
-async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<String> {
-    let mut bytes = Vec::new();
-    if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut bytes).await?;
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl GitHub for GhCli {
@@ -329,8 +263,8 @@ impl GhStatusModel {
     }
 
     /// Says the CLI is in `status`, as a call that just finished would, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_status_for_test(&mut self, status: GhStatus, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_status_for_test(&mut self, status: GhStatus, cx: &mut Context<Self>) {
         self.checked = true;
         let call = self.start_call();
         self.finish_call(call, Some(status), cx);

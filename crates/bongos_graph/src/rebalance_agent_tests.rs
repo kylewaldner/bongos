@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bongos_graph_model::lands_at_end;
-use bongos_lanes::{LANES_FOLDER, validate_folder};
+use bongos_lanes::{LANES_FOLDER, lanes_diagnostics};
 use bongos_lanes_model::StampFile;
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, CommitId, LandMode, LandRequest, LandingCheck,
@@ -291,7 +291,15 @@ fn world_with(extra: &[(&str, &str)], proposal: &str, limits: Limits) -> World {
     ];
     files.extend_from_slice(extra);
     let repo = project_with(&root, &files);
-    repo.add_definition_folder(LANES_FOLDER, validate_folder);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            LANES_FOLDER,
+            bongos_project_repo::FolderValidator::new(
+                std::any::type_name_of_val(&lanes_diagnostics),
+                |path, text, _| lanes_diagnostics(path, text, &[]),
+            ),
+        );
+    });
     let runs = Arc::new(Mutex::new(Runs::new(&repo, limits)));
     runs.lock()
         .unwrap()
@@ -356,7 +364,7 @@ fn landed(result: LandingResult) -> String {
 
 fn no_verdict(result: LandingResult) -> String {
     match result {
-        LandingResult::NoVerdict { reason } => reason,
+        LandingResult::NoVerdict { reason } => reason.to_string(),
         other => panic!("expected no verdict, got {other:?}"),
     }
 }

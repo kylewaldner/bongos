@@ -1,85 +1,26 @@
 //! Tests of the Notion HTTP client over the fake HTTP client, on the test executor's clock. The
 //! token is never printed: assertions carry messages that do not contain it.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_notion_model::{ApiError, BlockId, BlockKind, NewBlock, NotionApi};
+use bongos_test_support::http::{FakeServer, Reply, Seen};
+use futures::FutureExt as _;
 use futures::future::{self, BoxFuture};
-use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::TestAppContext;
-use http_client::http::HeaderMap;
-use http_client::{AsyncBody, FakeHttpClient, HttpClient, RedirectPolicy, Response};
+use http_client::{AsyncBody, HttpClient, RedirectPolicy};
 use serde_json::{Value, json};
 
 use crate::client::{
-    ENDPOINT, HttpNotion, Limiter, MAX_HOLD, MAX_RESPONSE_BYTES, NOTION_VERSION, REQUEST_SPACING,
-    TIMEOUT, resolve_endpoint,
+    ENDPOINT, HttpNotion, Limiter, MAX_HOLD, NOTION_VERSION, REQUEST_SPACING, RESPONSE_LIMIT,
+    TIMEOUT,
 };
 use crate::token::Token;
 
 const SECRET: &str = "secret_TESTTOKEN0123456789abcdef";
 const BLOCK: &str = "0123456789abcdef0123456789abcdef";
-
-struct Seen {
-    method: String,
-    uri: String,
-    headers: HeaderMap,
-    redirect: Option<RedirectPolicy>,
-    at: Instant,
-}
-
-/// What the fake does with a request.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Answer,
-    /// The transport fails, as a dropped connection would.
-    Fail,
-    /// No answer ever comes.
-    Hang,
-}
-
-struct Reply {
-    outcome: Outcome,
-    status: u16,
-    headers: Vec<(&'static str, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(value: Value) -> Self {
-        Self {
-            outcome: Outcome::Answer,
-            status: 200,
-            headers: Vec::new(),
-            body: value.to_string().into_bytes(),
-        }
-    }
-
-    fn fail() -> Self {
-        Self {
-            outcome: Outcome::Fail,
-            ..Self::json(json!({}))
-        }
-    }
-
-    fn hang() -> Self {
-        Self {
-            outcome: Outcome::Hang,
-            ..Self::json(json!({}))
-        }
-    }
-
-    fn status(mut self, status: u16) -> Self {
-        self.status = status;
-        self
-    }
-
-    fn header(mut self, name: &'static str, value: &str) -> Self {
-        self.headers.push((name, value.to_string()));
-        self
-    }
-}
 
 fn me_reply() -> Reply {
     Reply::json(json!({ "object": "user", "type": "bot", "bot": { "workspace_name": "acme" } }))
@@ -100,42 +41,12 @@ fn block_json() -> Value {
 fn server(
     cx: &TestAppContext,
     handler: impl Fn(usize) -> Reply + Send + Sync + 'static,
-) -> (Arc<dyn HttpClient>, Arc<Mutex<Vec<Seen>>>) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let handler = Arc::new(handler);
-    let log = seen.clone();
+) -> (Arc<dyn HttpClient>, Seen) {
     let executor = cx.executor();
-    let http = FakeHttpClient::create(move |request| {
-        let (log, handler, executor) = (log.clone(), handler.clone(), executor.clone());
-        async move {
-            let (parts, mut body) = request.into_parts();
-            let mut bytes = Vec::new();
-            body.read_to_end(&mut bytes).await?;
-            let index = {
-                let mut seen = log.lock().unwrap();
-                seen.push(Seen {
-                    method: parts.method.to_string(),
-                    uri: parts.uri.to_string(),
-                    headers: parts.headers,
-                    redirect: parts.extensions.get::<RedirectPolicy>().cloned(),
-                    at: executor.now(),
-                });
-                seen.len() - 1
-            };
-            let reply = handler(index);
-            match reply.outcome {
-                Outcome::Answer => {}
-                Outcome::Fail => anyhow::bail!("connection reset"),
-                Outcome::Hang => future::pending::<()>().await,
-            }
-            let mut response = Response::builder().status(reply.status);
-            for (name, value) in reply.headers {
-                response = response.header(name, value);
-            }
-            Ok(response.body(AsyncBody::from(reply.body))?)
-        }
-    });
-    (http as Arc<dyn HttpClient>, seen)
+    FakeServer::stamped(
+        move |request| handler(request.index),
+        move || executor.now(),
+    )
 }
 
 fn client(http: Arc<dyn HttpClient>, cx: &TestAppContext) -> HttpNotion {
@@ -152,8 +63,8 @@ fn block_id() -> BlockId {
     BLOCK.parse().unwrap()
 }
 
-fn count(seen: &Arc<Mutex<Vec<Seen>>>) -> usize {
-    seen.lock().unwrap().len()
+fn count(seen: &Seen) -> usize {
+    seen.len()
 }
 
 /// Runs `future` to its end, moving the clock one request spacing at a time.
@@ -178,7 +89,7 @@ async fn the_authorization_header_is_sensitive_and_nothing_prints_the_token(
 
     assert!(notion.me().await == Ok("acme".to_string()));
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 1);
     assert!(seen[0].method == "GET");
     assert!(seen[0].uri == format!("{ENDPOINT}/users/me"));
@@ -202,29 +113,6 @@ async fn the_authorization_header_is_sensitive_and_nothing_prints_the_token(
     assert!(text.contains("<redacted>"));
 }
 
-#[test]
-fn the_url_override_is_for_debug_builds_and_loopback_only() {
-    let local = "http://127.0.0.1:8123/v1";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    // A release build ignores it.
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-    for other in [
-        "https://127.0.0.1:8123/",
-        "http://127.0.0.1/",
-        "http://localhost:8123/",
-        "http://127.0.0.2:8123/",
-        "http://example.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123/?next=https://example.com",
-        "http://127.0.0.1:8123/#x",
-        "not a url",
-        "",
-    ] {
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
-}
-
 #[gpui::test]
 async fn requests_made_together_start_one_spacing_apart(cx: &mut TestAppContext) {
     let (http, seen) = server(cx, |_| me_reply());
@@ -242,10 +130,9 @@ async fn requests_made_together_start_one_spacing_apart(cx: &mut TestAppContext)
     }
 
     let offsets: Vec<Duration> = seen
-        .lock()
-        .unwrap()
+        .all()
         .iter()
-        .map(|seen| seen.at - start)
+        .map(|seen| seen.at.unwrap() - start)
         .collect();
     assert!(REQUEST_SPACING == Duration::from_millis(334));
     assert!(
@@ -280,9 +167,9 @@ async fn a_rate_limit_waits_out_retry_after_then_succeeds(cx: &mut TestAppContex
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert!(task.await == Ok("acme".to_string()));
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 2);
-    assert!(seen[1].at - start == Duration::from_secs(2));
+    assert!(seen[1].at.unwrap() - start == Duration::from_secs(2));
 }
 
 #[gpui::test]
@@ -307,7 +194,7 @@ async fn an_append_is_never_retried_on_a_server_error(cx: &mut TestAppContext) {
         notion.append(&block_id(), None, vec![NewBlock::new(BlockKind::Paragraph)]),
     );
     assert!(matches!(result, Err(ApiError::Server(_))));
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 1, "an append is sent once");
     assert!(seen[0].method == "PATCH");
     assert!(seen[0].uri.ends_with("/children"));
@@ -381,7 +268,7 @@ async fn a_redirect_is_refused_and_not_followed(cx: &mut TestAppContext) {
     });
     let error = drive(cx, client(http, cx).me()).unwrap_err();
     assert!(matches!(&error, ApiError::Server(text) if text.contains("redirect")));
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 1);
     assert!(
         seen[0].redirect == Some(RedirectPolicy::NoFollow),
@@ -396,20 +283,18 @@ async fn a_body_over_eight_megabytes_is_refused(cx: &mut TestAppContext) {
         body.resize(len, b' ');
         body
     };
-    assert!(MAX_RESPONSE_BYTES == 8 * 1024 * 1024);
+    assert!(RESPONSE_LIMIT == 8 * 1024 * 1024);
 
     // Exactly the limit is read.
-    let (http, _) = server(cx, move |_| Reply {
-        body: padding(MAX_RESPONSE_BYTES),
-        ..Reply::json(json!({}))
+    let (http, _) = server(cx, move |_| {
+        Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT)))
     });
     assert!(drive(cx, client(http, cx).me()) == Ok("acme".to_string()));
 
     // One byte more is refused as Notion's fault, not the request's, and a read is not retried
     // for it.
-    let (http, seen) = server(cx, move |_| Reply {
-        body: padding(MAX_RESPONSE_BYTES + 1),
-        ..Reply::json(json!({}))
+    let (http, seen) = server(cx, move |_| {
+        Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT + 1)))
     });
     let error = drive(cx, client(http, cx).me()).unwrap_err();
     assert!(
@@ -466,10 +351,9 @@ async fn a_rate_limit_holds_requests_already_waiting_for_a_slot(cx: &mut TestApp
     );
 
     let offsets: Vec<Duration> = seen
-        .lock()
-        .unwrap()
+        .all()
         .iter()
-        .map(|seen| seen.at - start)
+        .map(|seen| seen.at.unwrap() - start)
         .collect();
     assert!(
         offsets.len() == 5,
@@ -524,9 +408,9 @@ async fn a_retry_after_over_a_minute_fails_at_once_but_holds_other_requests(
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert!(task.await == Ok("acme".to_string()));
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 2);
-    assert!(seen[1].at - start == Duration::from_secs(120));
+    assert!(seen[1].at.unwrap() - start == Duration::from_secs(120));
 }
 
 #[gpui::test]
@@ -554,7 +438,7 @@ async fn deletes_and_page_creates_are_never_retried(cx: &mut TestAppContext) {
             ),
         );
         assert!(result.is_err(), "create, fails {fails}");
-        let seen = seen.lock().unwrap();
+        let seen = seen.all();
         assert!(seen.len() == 1, "a page create is sent once, fails {fails}");
         assert!(seen[0].method == "POST");
     }
@@ -622,9 +506,9 @@ async fn odd_retry_after_values_fall_back_safely(cx: &mut TestAppContext) {
         let start = cx.executor().now();
         let result = drive_fine(cx, client(http, cx).me(), Duration::from_secs(3));
         assert!(result == Ok("acme".to_string()), "{value}");
-        let seen = seen.lock().unwrap();
+        let seen = seen.all();
         assert!(seen.len() == 2, "{value}");
-        assert!(seen[1].at - start == expected, "{value}");
+        assert!(seen[1].at.unwrap() - start == expected, "{value}");
     }
 
     // The largest number fails at once, and holds others only up to the cap, without overflow.
@@ -649,7 +533,24 @@ async fn odd_retry_after_values_fall_back_safely(cx: &mut TestAppContext) {
     cx.executor().advance_clock(MAX_HOLD);
     cx.run_until_parked();
     assert!(task.await == Ok("acme".to_string()));
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 2);
-    assert!(seen[1].at - start == MAX_HOLD);
+    assert!(seen[1].at.unwrap() - start == MAX_HOLD);
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_notion_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/v1");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Keep),
+        "http://127.0.0.1:1/v1"
+    );
 }

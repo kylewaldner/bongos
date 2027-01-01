@@ -19,13 +19,16 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 bongos_confine.workspace = true
+bongos_core.workspace = true
 bongos_engine_host.workspace = true
+bongos_git.workspace = true
 bongos_hosted_model.workspace = true
 bongos_inbox_model.workspace = true
 bongos_lanes.workspace = true
 bongos_lanes_model.workspace = true
 bongos_notify.workspace = true
 bongos_pools.workspace = true
+bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_supervision_model.workspace = true
@@ -50,10 +53,13 @@ serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 sha2.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
 toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }

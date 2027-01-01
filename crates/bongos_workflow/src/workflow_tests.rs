@@ -573,8 +573,12 @@ impl StartChecks for CaseChecks<'_> {
         self.inner.mcp_exclude()
     }
 
-    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
-        self.inner.needs_judge()
+    fn merge_method(
+        &self,
+        tree: &bongos_work_model::store::WorkTree,
+        task_id: &str,
+    ) -> Option<String> {
+        self.inner.merge_method(tree, task_id)
     }
 }
 

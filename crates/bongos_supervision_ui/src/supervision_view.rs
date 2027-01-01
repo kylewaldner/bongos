@@ -35,8 +35,8 @@ use bongos_supervision::sections::{
     AlertOutcome, AskAction, HealerContext, OpenTarget, SectionsInput, SupervisionSections,
     WatcherState,
 };
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::SupervisionSource;
+use bongos_supervision::watch::supervision_participant::system_clock;
 use bongos_supervision_model::compat::DECLARATION_FILE;
 
 /// The actions of the Supervision view. The keys are bound to them separately (in the key context

@@ -52,7 +52,8 @@ use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{Cache, CacheClock, CacheRefresh, ExecutorTimer, SystemCacheClock};
+use crate::cache::{Cache, CacheRefresh, ExecutorTimer, unix_seconds};
+use bongos_core::time::{Clock, SystemClock};
 
 /// The key, in the `authority` namespace, of the retained `Stopped` marker.
 pub const STOPPED_KEY: &str = "connection/stopped";
@@ -109,7 +110,7 @@ pub struct ConnectionConfig {
     pub sources: Vec<Arc<dyn ActivitySource>>,
     /// The project hooks whose activity sources are held too, read when a hold starts.
     pub hooks: Arc<ProjectHooks>,
-    pub clock: Arc<dyn CacheClock>,
+    pub clock: Arc<dyn Clock>,
     pub waiter: Arc<dyn BudgetWaiter>,
     /// How many remote writes may start in any sliding minute; 0 counts as 1.
     pub max_writes_per_minute: u32,
@@ -131,7 +132,7 @@ impl ConnectionConfig {
             writer,
             sources: Vec::new(),
             hooks,
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             waiter: Arc::new(ExecutorTimer(executor)),
             max_writes_per_minute: DEFAULT_MAX_WRITES_PER_MINUTE,
         }
@@ -161,6 +162,9 @@ struct Inner {
     /// Held by the one write that is reserving a slot of the budget (waiting for it if need
     /// be), so writes over the budget take their slots one at a time.
     reserving: futures::lock::Mutex<()>,
+    /// The same for progress writes, which queue among themselves here and not behind priority
+    /// writes, so a waiting progress write never holds up a priority one.
+    progress_reserving: futures::lock::Mutex<()>,
     /// How many remote writes may start in any sliding minute now; at least 1.
     budget: AtomicU32,
     /// The sources the current hold went to, so the release reaches the same ones.
@@ -177,9 +181,12 @@ struct State {
     held: bool,
     /// The start times of this engine's remote writes in the current window, oldest first.
     writes: VecDeque<UnixSeconds>,
-    /// Whether a write waits for the budget.
-    budget_waiting: bool,
-    /// Wakes the write waiting for the budget when the connection leaves `Reachable`.
+    /// How many writes wait for the budget (or for a priority write that does).
+    budget_waiting: u32,
+    /// How many priority writes are between asking for a slot and taking it. Progress writes take
+    /// no slot meanwhile.
+    priority_waiting: u32,
+    /// Wakes the writes waiting for the budget when the connection leaves `Reachable`.
     left_reachable: Vec<oneshot::Sender<()>>,
     /// The main commit that changed `[authority]` without a handoff ref, while one stops the
     /// connection (see [`crate::flip`]). Kept in memory only.
@@ -277,7 +284,7 @@ impl ConnectionControl {
                 }
             }
         })?;
-        let now = config.clock.now();
+        let now = unix_seconds(config.clock.as_ref());
         let budget = AtomicU32::new(config.max_writes_per_minute.max(1));
         let control = ConnectionControl {
             inner: Arc::new(Inner {
@@ -289,7 +296,8 @@ impl ConnectionControl {
                     last_good: None,
                     held: false,
                     writes: VecDeque::new(),
-                    budget_waiting: false,
+                    budget_waiting: 0,
+                    priority_waiting: 0,
                     left_reachable: Vec::new(),
                     forged: None,
                     flip_unchecked: false,
@@ -299,6 +307,7 @@ impl ConnectionControl {
                 refreshing: futures::lock::Mutex::new(()),
                 reserving: futures::lock::Mutex::new(()),
                 held_sources: parking_lot::Mutex::new(Vec::new()),
+                progress_reserving: futures::lock::Mutex::new(()),
             }),
         };
         control.inner.settle(&mut control.inner.state.lock());
@@ -326,7 +335,7 @@ impl ConnectionControl {
             Connection::Unreachable {
                 last_good: None, ..
             } => Some("remote unreachable, no fetch succeeded yet".to_string()),
-            Connection::Reachable if state.budget_waiting => Some(BUDGET_WAITING.to_string()),
+            Connection::Reachable if state.budget_waiting > 0 => Some(BUDGET_WAITING.to_string()),
             Connection::Reachable => None,
         }
     }
@@ -397,7 +406,7 @@ impl ConnectionControl {
         } else {
             cache.refresh().await
         };
-        let now = self.inner.config.clock.now();
+        let now = unix_seconds(self.inner.config.clock.as_ref());
         match refreshed {
             Ok(refreshed) => {
                 let definitions = definitions_handoff();
@@ -488,9 +497,34 @@ impl ConnectionControl {
         Fut: Future<Output = Result<T, StateError>>,
     {
         self.reserve().await?;
+        self.run(op).await
+    }
+
+    /// Runs the remote write `op` like [`Self::write`], but as a progress write: bookkeeping
+    /// that may wait, such as a ledger row, and must not hold up the writes that move work.
+    /// It shares the one minute's budget with `write`, yet takes a slot only while no priority
+    /// write waits for one and one slot of the budget stays free after it, so a priority write
+    /// finds a slot at once however many progress writes are queued. With a budget of 1 no
+    /// headroom is possible, so a progress write may take the only slot when it is free and no
+    /// priority write waits. Fails at once while the connection is not `Reachable`, as `write` does.
+    pub async fn write_progress<T, F, Fut>(&self, op: F) -> Result<T, StateError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, StateError>>,
+    {
+        self.reserve_progress().await?;
+        self.run(op).await
+    }
+
+    async fn run<T, F, Fut>(&self, op: F) -> Result<T, StateError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, StateError>>,
+    {
         let result = op().await;
         if let Err(StateError::RemoteUnreachable(_)) = &result {
-            self.inner.mark_unreachable(self.inner.config.clock.now());
+            self.inner
+                .mark_unreachable(unix_seconds(self.inner.config.clock.as_ref()));
         }
         result
     }
@@ -503,7 +537,7 @@ impl ConnectionControl {
             return true;
         }
         let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
-        let now = inner.config.clock.now();
+        let now = unix_seconds(inner.config.clock.as_ref());
         let state = inner.state.lock();
         state
             .writes
@@ -521,13 +555,14 @@ impl ConnectionControl {
     async fn reserve(&self) -> Result<(), StateError> {
         let inner = &self.inner;
         inner.usable(&inner.state.lock())?;
+        let _priority = PriorityWaiting::new(inner);
         let _reserving = inner.reserving.lock().await;
         loop {
             let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
             let (wait, left) = {
                 let mut state = inner.state.lock();
                 inner.usable(&state)?;
-                let now = inner.config.clock.now();
+                let now = unix_seconds(inner.config.clock.as_ref());
                 while state
                     .writes
                     .front()
@@ -537,7 +572,7 @@ impl ConnectionControl {
                 }
                 match state.writes.front().copied() {
                     Some(oldest) if state.writes.len() >= budget => {
-                        state.budget_waiting = true;
+                        state.budget_waiting += 1;
                         // Registered under the state lock, after the check, so a transition
                         // away from `Reachable` cannot slip between the two unseen.
                         let (sender, receiver) = oneshot::channel();
@@ -558,6 +593,92 @@ impl ConnectionControl {
             // Either way the loop checks the connection again before taking a slot.
             futures::future::select(inner.config.waiter.wait(wait), left).await;
         }
+    }
+
+    /// Takes a slot of the write budget for a progress write (see [`Self::write_progress`]).
+    ///
+    /// A progress write that cannot take a slot now waits for the oldest write of the window to
+    /// expire, or, while a priority write waits, for that write to take its slot (it holds
+    /// `reserving` until then); it never holds `reserving` while waiting for the budget, so a
+    /// priority write that arrives meanwhile is served first. Both waits end early when the
+    /// connection leaves `Reachable`.
+    async fn reserve_progress(&self) -> Result<(), StateError> {
+        let inner = &self.inner;
+        inner.usable(&inner.state.lock())?;
+        let _reserving = inner.progress_reserving.lock().await;
+        loop {
+            let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
+            // One slot stays free for a priority write, unless the budget has only one.
+            let headroom = if budget > 1 { 1 } else { 0 };
+            enum Wait {
+                Window(Duration),
+                Priority,
+            }
+            let (wait, left, counted) = {
+                let mut state = inner.state.lock();
+                inner.usable(&state)?;
+                let now = unix_seconds(inner.config.clock.as_ref());
+                while state
+                    .writes
+                    .front()
+                    .is_some_and(|start| start + BUDGET_WINDOW_SECONDS <= now)
+                {
+                    state.writes.pop_front();
+                }
+                let wait = if state.priority_waiting > 0 {
+                    Wait::Priority
+                } else if state.writes.len() + headroom >= budget {
+                    match state.writes.front().copied() {
+                        Some(oldest) => {
+                            Wait::Window(Duration::from_secs(oldest + BUDGET_WINDOW_SECONDS - now))
+                        }
+                        None => {
+                            state.writes.push_back(now);
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    state.writes.push_back(now);
+                    return Ok(());
+                };
+                let counted = matches!(wait, Wait::Window(_));
+                if counted {
+                    state.budget_waiting += 1;
+                }
+                let (sender, receiver) = oneshot::channel();
+                state.left_reachable.retain(|sender| !sender.is_canceled());
+                state.left_reachable.push(sender);
+                (wait, receiver, counted)
+            };
+            let _waiting = counted.then(|| BudgetWaiting(inner));
+            match wait {
+                Wait::Window(duration) => {
+                    futures::future::select(inner.config.waiter.wait(duration), left).await;
+                }
+                Wait::Priority => {
+                    // The priority write holds `reserving` until it has its slot.
+                    futures::future::select(Box::pin(inner.reserving.lock()), left).await;
+                }
+            }
+        }
+    }
+}
+
+/// Counts a priority write as waiting from its request until it has a slot, or fails or is
+/// dropped.
+struct PriorityWaiting<'a>(&'a Inner);
+
+impl<'a> PriorityWaiting<'a> {
+    fn new(inner: &'a Inner) -> Self {
+        inner.state.lock().priority_waiting += 1;
+        Self(inner)
+    }
+}
+
+impl Drop for PriorityWaiting<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock();
+        state.priority_waiting = state.priority_waiting.saturating_sub(1);
     }
 }
 
@@ -588,12 +709,13 @@ impl Drop for Inner {
     }
 }
 
-/// Clears the budget status when a wait for the budget ends, or is dropped.
+/// Ends this wait's share of the budget status when the wait ends, or is dropped.
 struct BudgetWaiting<'a>(&'a Inner);
 
 impl Drop for BudgetWaiting<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().budget_waiting = false;
+        let mut state = self.0.state.lock();
+        state.budget_waiting = state.budget_waiting.saturating_sub(1);
     }
 }
 

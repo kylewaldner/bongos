@@ -5,48 +5,17 @@ use std::rc::Rc;
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{Activity, BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_test_window::{FakeItem, Options, app_with_window};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, Render, SharedString, Task, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, SharedString, Task, TestAppContext, Window,
 };
-use project::{FakeFs, Project};
 use theme::LoadThemes;
-use workspace::{
-    AppState, Workspace,
-    item::{Item, ItemHandle},
-};
+use workspace::{AppState, Workspace, item::ItemHandle};
 
 use crate::{
     BUFFER_LIST_KIND, BUFFER_LIST_MODE, BUFFER_LIST_NAME, buffer_list_view_of, bury,
     list_buffer_id, open,
 };
-
-/// A plain buffer the list is opened over.
-struct PlainView {
-    focus_handle: FocusHandle,
-}
-
-impl EventEmitter<()> for PlainView {}
-
-impl Focusable for PlainView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for PlainView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for PlainView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        "plain".into()
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct PlainKind {
@@ -76,10 +45,9 @@ impl BufferKind for PlainKind {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
-        let view = cx.new(|cx| PlainView {
-            focus_handle: cx.focus_handle(),
-        });
-        Some(Box::new(view))
+        // A plain buffer the list is opened over.
+        let item = FakeItem::new("plain", cx);
+        Some(Box::new(cx.new(|_| item)))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {
@@ -103,21 +71,32 @@ impl BufferKind for PlainKind {
     }
 }
 
+fn init_buffers(cx: &mut App) {
+    bongos_buffers_core::init(cx);
+    crate::init(cx);
+}
+
+/// The registry and the list, with no window; tests that open their own windows start here.
 pub(crate) fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         AppState::test(cx);
         theme_settings::init(LoadThemes::JustBase, cx);
-        bongos_buffers_core::init(cx);
-        crate::init(cx);
+        init_buffers(cx);
     });
 }
 
-async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
-    let fs = FakeFs::new(cx.executor());
-    let project = Project::test(fs, None, cx).await;
-    let window = cx.add_window(|window, cx| Workspace::test_new(project, window, cx));
-    let workspace = window.root(cx).expect("the window holds a workspace");
-    (window.into(), workspace)
+/// The registry, the list and a window, built by the shared bootstrap and not painted.
+async fn setup(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .multi_workspace(false)
+            .paint(false)
+            .before(init_buffers),
+    )
+    .await;
+    let window = world.cx.windows()[0];
+    (window, world.workspace)
 }
 
 fn show_plain(
@@ -166,8 +145,7 @@ fn active_buffer(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Opti
 
 #[gpui::test]
 async fn open_twice_makes_one_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     open_list(&workspace, window, None, cx);
     let first = cx.update(|cx| list_buffer_id(cx)).expect("the list exists");
     open_list(&workspace, window, None, cx);
@@ -182,8 +160,7 @@ async fn open_twice_makes_one_buffer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn open_after_a_kill_makes_a_new_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     open_list(&workspace, window, None, cx);
     let first = cx.update(|cx| list_buffer_id(cx)).expect("the list exists");
     cx.update(|cx| assert!(live::remove(first, cx)));
@@ -196,8 +173,7 @@ async fn open_after_a_kill_makes_a_new_buffer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_list_is_in_its_own_listing_and_in_the_buffer_candidates(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     let plain = show_plain(&workspace, window, cx);
     open_list(&workspace, window, None, cx);
     let id = cx.update(|cx| list_buffer_id(cx)).expect("the list exists");
@@ -231,8 +207,7 @@ async fn the_list_is_in_its_own_listing_and_in_the_buffer_candidates(cx: &mut Te
 
 #[gpui::test]
 async fn the_filter_is_set_and_cleared(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     open_list(&workspace, window, Some("plain"), cx);
     let filter = |cx: &mut TestAppContext| {
         cx.update(|cx| {
@@ -254,8 +229,7 @@ async fn the_filter_is_set_and_cleared(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn bury_shows_the_previous_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     let plain = show_plain(&workspace, window, cx);
     open_list(&workspace, window, None, cx);
     let list = cx.update(|cx| list_buffer_id(cx)).expect("the list exists");
@@ -270,8 +244,7 @@ async fn bury_shows_the_previous_buffer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn bury_without_a_live_previous_buffer_only_hides(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = setup(cx).await;
     let plain = show_plain(&workspace, window, cx);
     open_list(&workspace, window, None, cx);
     let list = cx.update(|cx| list_buffer_id(cx)).expect("the list exists");

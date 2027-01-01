@@ -12,8 +12,9 @@ use bongos_hosted_model::alerts::{
     render_body,
 };
 use bongos_hosted_model::{Alerts, HostedSettings, SelfHealing};
+use bongos_pools_model::ItemState;
 
-use crate::alert_needs::{FixItem, FixState, NeedInputs, collect};
+use crate::alert_needs::{FixItem, NeedInputs, collect};
 use crate::alert_sync::{
     ALERT_CALLS_PER_PASS, ALERT_CHECK_EVERY, ALERT_LIST_LIMIT, ALERT_PROBE_CALLS_PER_PASS,
     CallBudget, Collected, SyncInput, SyncOutcome, sync,
@@ -1451,7 +1452,7 @@ fn a_probe_failing_after_one_repository_passed_writes_nothing() {
 }
 
 /// A fix item whose stop is a run at the job time limit.
-fn time_limit_item(name: &str, state: FixState, run_name: &str) -> FixItem {
+fn time_limit_item(name: &str, state: ItemState, run_name: &str) -> FixItem {
     FixItem {
         name: name.to_string(),
         state,
@@ -1463,6 +1464,7 @@ fn time_limit_item(name: &str, state: FixState, run_name: &str) -> FixItem {
         stops: 2,
         run: Some("4242".to_string()),
         run_name: Some(run_name.to_string()),
+        claimed_at: None,
     }
 }
 
@@ -1483,6 +1485,7 @@ fn collect_time_limits(items: Result<Vec<FixItem>, String>) -> Collected {
         runs_complete: true,
         watch_complete: true,
         time_limits: true,
+        kind_holds: &[],
     });
     Collected {
         needs: collected.needs,
@@ -1496,7 +1499,7 @@ fn a_time_limit_issue_closes_when_its_item_is_closed() {
     let settings = settings();
     let open = collect_time_limits(Ok(vec![time_limit_item(
         "fixes#7",
-        FixState::Open,
+        ItemState::Open,
         "nightly",
     )]));
     let record = pass(&forge, &open, None, &settings, T0).record;
@@ -1506,7 +1509,7 @@ fn a_time_limit_issue_closes_when_its_item_is_closed() {
 
     let closed = collect_time_limits(Ok(vec![time_limit_item(
         "fixes#7",
-        FixState::Closed,
+        ItemState::Closed,
         "nightly",
     )]));
     assert!(closed.needs.is_empty());
@@ -1523,7 +1526,7 @@ fn an_unreadable_fix_record_closes_no_time_limit_issue() {
     let settings = settings();
     let open = collect_time_limits(Ok(vec![time_limit_item(
         "fixes#7",
-        FixState::Open,
+        ItemState::Open,
         "nightly",
     )]));
     let record = pass(&forge, &open, None, &settings, T0).record;
@@ -1545,7 +1548,7 @@ fn a_time_limit_issue_names_the_reason_and_the_run_and_is_scrubbed() {
     let planted = format!("nightly-{SECRET}");
     let collected = collect_time_limits(Ok(vec![time_limit_item(
         "fixes#7",
-        FixState::Claimed,
+        ItemState::Claimed,
         &planted,
     )]));
     pass(&forge, &collected, None, &settings, T0);

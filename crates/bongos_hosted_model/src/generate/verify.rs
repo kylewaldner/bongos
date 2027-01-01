@@ -7,6 +7,7 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
         "on:\n  workflow_dispatch:\n    inputs:\n      nonce:\n        description: The nonce of the verify run\n        required: true\n        type: string\n",
     );
     out.push_str(permissions(plan));
+    out.push_str(&concurrency(VERIFY_CONCURRENCY));
     out.push_str(DEFAULTS);
     let mut env = secret_env(plan.lane_env_names());
     env.push((ENGINE_ID_ENV.into(), VERIFY_ENGINE.into()));
@@ -30,13 +31,21 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
     if plan.tokens.actions_uses_job_token() {
         verify = verify.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
     }
+    // With alerts on, the alert token, on this step only: a failed verify opens its alert issue.
+    for secret in plan
+        .secrets
+        .iter()
+        .filter(|secret| secret.role == SecretRole::AlertToken)
+    {
+        verify = verify.env(&secret.name, format!("${{{{ secrets.{} }}}}", secret.name));
+    }
     steps.push(verify);
     Job {
         name: "verify",
         condition: None,
         runs_on: control_label(plan),
         environment: None,
-        timeout_minutes: Some(15),
+        timeout_minutes: Some(plan.timing.verify_minutes),
         env,
         steps,
         ..Job::default()

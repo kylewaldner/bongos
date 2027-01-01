@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bongos_lanes::{LANES_FOLDER, accept_graph_now, read_stamp, stamp_at, validate_folder};
+use bongos_lanes::{LANES_FOLDER, accept_graph_now, lanes_diagnostics, read_stamp, stamp_at};
 use bongos_lanes_model::{
     LaneId, LanesState, LiveFacts, PickOptions, PickOutcome, StampFile, WaitReason, from_work_tree,
     parse, pick,
 };
 use bongos_project_repo::{
     AmendOutcome, AmendingCheck, CheckInput, CommitId, LandMode, LandRequest, LandingEvent,
-    LandingResult, MAIN_BRANCH, ProjectRepo, Stamp, TreeRef,
+    LandingResult, LandingWait, MAIN_BRANCH, ProjectRepo, Stamp, TreeRef,
 };
 use bongos_project_repo_model::{
     ChangeMeta, ChangeSummary, PersonAtKeyboard, RelPath, TaskStateRecord,
@@ -101,7 +101,15 @@ fn project_toml(tables: &str) -> String {
 /// rebalance check, whose rows go to the project itself.
 pub fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
     let repo = project_with(root, extra);
-    repo.add_definition_folder(LANES_FOLDER, validate_folder);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            LANES_FOLDER,
+            bongos_project_repo::FolderValidator::new(
+                std::any::type_name_of_val(&lanes_diagnostics),
+                |path, text, _| lanes_diagnostics(path, text, &[]),
+            ),
+        );
+    });
     let rows = repo.clone();
     let inner = RebalanceCheck::new(Arc::new(move |id: &str| {
         (id == PROJECT_ID).then(|| rows.clone())
@@ -284,7 +292,13 @@ fn a_change_that_needs_rebalancing_waits_without_the_workflow_engine() {
     let LandingResult::NoVerdict { reason } = result else {
         panic!("expected no verdict, got {result:?}");
     };
-    assert_eq!(reason, format!("{REBALANCE_CHECK}: {NO_ENGINE}"));
+    assert_eq!(
+        reason,
+        LandingWait::Check {
+            check: REBALANCE_CHECK.to_string(),
+            reason: NO_ENGINE.to_string(),
+        }
+    );
     assert_eq!(main_commit(&repo), master);
 }
 

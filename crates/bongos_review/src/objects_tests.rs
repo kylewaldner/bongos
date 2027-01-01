@@ -4,161 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bongos_review_model::{FileStatus, PrKey, parse_pr_ref};
-use tempfile::TempDir;
+use bongos_git::testing::{hostile_child, in_hostile_child, passed};
+use bongos_review_model::FileStatus;
+use bongos_test_support::git::{Isolation, TempRepo};
 
 use crate::objects::{
     Blob, DiffBase, FetchRequest, ObjectStore, ObjectsError, ReviewRef, Store, review_ref,
 };
 
-pub(crate) const PR: u64 = 2;
-
-pub(crate) struct Fixture {
-    root: TempDir,
-    config: PathBuf,
-}
-
-impl Fixture {
-    pub(crate) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("gitconfig");
-        std::fs::write(&config, "").unwrap();
-        let fixture = Self { root, config };
-        std::fs::create_dir_all(fixture.remote().parent().unwrap()).unwrap();
-        fixture.git(
-            fixture.root.path(),
-            &[
-                "init",
-                "--bare",
-                "-b",
-                "main",
-                fixture.remote().to_str().unwrap(),
-            ],
-        );
-        for (key, value) in [
-            ("uploadpack.allowFilter", "true"),
-            ("uploadpack.allowAnySHA1InWant", "true"),
-        ] {
-            fixture.git(&fixture.remote(), &["config", key, value]);
-        }
-        fixture.git(
-            fixture.root.path(),
-            &["init", "-b", "main", fixture.seed().to_str().unwrap()],
-        );
-        fixture
-    }
-
-    pub(crate) fn envs(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("GIT_CONFIG_GLOBAL", self.config.display().to_string()),
-            ("GIT_CONFIG_NOSYSTEM", "1".into()),
-            ("GIT_AUTHOR_NAME", "Test".into()),
-            ("GIT_AUTHOR_EMAIL", "test@example.com".into()),
-            ("GIT_COMMITTER_NAME", "Test".into()),
-            ("GIT_COMMITTER_EMAIL", "test@example.com".into()),
-            ("GIT_TERMINAL_PROMPT", "0".into()),
-        ]
-    }
-
-    /// The "GitHub": `<base>/acme/widgets.git`.
-    pub(crate) fn base(&self) -> PathBuf {
-        self.root.path().join("github")
-    }
-
-    pub(crate) fn remote(&self) -> PathBuf {
-        self.base().join("acme").join("widgets.git")
-    }
-
-    /// A clone the commits are made in, pushed to the remote.
-    pub(crate) fn seed(&self) -> PathBuf {
-        self.root.path().join("seed")
-    }
-
-    pub(crate) fn mirrors(&self) -> PathBuf {
-        self.root.path().join("mirrors")
-    }
-
-    pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> String {
-        run_git(&self.config, dir, args)
-    }
-
-    pub(crate) fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
-        for (path, content) in files {
-            let full = self.seed().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, content).unwrap();
-        }
-        self.git(&self.seed(), &["add", "--all"]);
-        self.git(&self.seed(), &["commit", "-m", message]);
-        self.git(&self.seed(), &["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn push(&self, commit: &str, reference: &str) {
-        let spec = format!("+{commit}:{reference}");
-        self.git(
-            &self.seed(),
-            &["push", self.remote().to_str().unwrap(), &spec],
-        );
-    }
-
-    /// `main` with `base.txt`, `parent` adding `parent.txt`, and pull request 2 on `parent`
-    /// adding `child.txt`. Returns the head of the pull request.
-    pub(crate) fn stack(&self) -> String {
-        let main = self.commit(&[("base.txt", b"base\n")], "base");
-        self.push(&main, "refs/heads/main");
-        self.git(&self.seed(), &["checkout", "-b", "parent"]);
-        let parent = self.commit(&[("parent.txt", b"parent\n")], "parent");
-        self.push(&parent, "refs/heads/parent");
-        self.git(&self.seed(), &["checkout", "-b", "child"]);
-        let child = self.commit(&[("child.txt", b"child\n")], "child");
-        self.push(&child, &format!("refs/pull/{PR}/head"));
-        child
-    }
-
-    pub(crate) fn store(&self) -> ObjectStore {
-        let mut store = ObjectStore::new("git", self.mirrors())
-            .with_clone_base(format!("file://{}", self.base().display()));
-        for (key, value) in self.envs() {
-            store = store.with_env(key, value);
-        }
-        store
-    }
-
-    pub(crate) fn mirror_path(&self) -> PathBuf {
-        self.mirrors().join("acme").join("widgets.git")
-    }
-}
-
-/// Runs real git with the machine's configuration out of the way.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test sets up its repositories with blocking git"
-)]
-fn run_git(config: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-pub(crate) fn pr() -> PrKey {
-    parse_pr_ref(&format!("acme/widgets#{PR}")).unwrap()
-}
+use crate::objects_fixture::*;
 
 fn request<'a>(base: &'a str, trunk: Option<&'a str>, head: &'a str) -> FetchRequest<'a> {
     FetchRequest {
@@ -271,14 +125,14 @@ fn a_moved_head_is_fetched_again_once() {
     let remote = fixture.remote();
     let advance = {
         let attempts = attempts.clone();
-        let config = fixture.config.clone();
+        let isolation = Isolation::new();
         let new = new.clone();
         move |attempt: usize| {
             attempts.fetch_add(1, Ordering::SeqCst);
             if attempt == 1 {
                 // The pull request's head moves between the first fetch and the second.
                 let head = format!("refs/pull/{PR}/head");
-                run_git(&config, &remote, &["update-ref", &head, &new]);
+                isolation.git_in(&remote, &["update-ref", &head, &new]);
             }
         }
     };
@@ -322,9 +176,9 @@ fn a_head_that_never_matches_is_an_error_after_one_repeat() {
 fn a_fetch_into_the_users_clone_touches_nothing_of_theirs() {
     let fixture = Fixture::new();
     let head = fixture.stack();
-    let clone = fixture.root.path().join("user");
+    let clone = fixture.root().join("user");
     fixture.git(
-        fixture.root.path(),
+        fixture.root(),
         &[
             "clone",
             fixture.remote().to_str().unwrap(),
@@ -382,10 +236,10 @@ fn a_fetch_into_the_users_clone_touches_nothing_of_theirs() {
 #[test]
 fn a_bad_ref_is_refused_before_git_runs() {
     let fixture = Fixture::new();
-    let nowhere = fixture.root.path().join("no-such-git");
+    let nowhere = fixture.root().join("no-such-git");
     let mut store = ObjectStore::new(&nowhere, fixture.mirrors());
     store = store.with_clone_base(fixture.base().display().to_string());
-    let clone = fixture.root.path().join("user");
+    let clone = fixture.root().join("user");
     let head = "a".repeat(40);
     smol::block_on(async {
         // Resolving to the user's clone runs nothing.
@@ -773,4 +627,37 @@ fn a_set_mirror_dir_setting_is_used() {
 #[test]
 fn the_default_mirror_dir_is_under_the_data_dir() {
     assert!(crate::objects::default_mirror_dir(Path::new("/data")).ends_with("review/mirrors"));
+}
+
+const HOSTILE_STORE_TEST: &str = "objects_tests::inherited_git_variables_do_not_redirect_the_store";
+
+#[test]
+fn inherited_git_variables_do_not_redirect_the_store() {
+    if in_hostile_child() {
+        // The child: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and a numbered configuration entry
+        // name the decoy repository, and the store still reads the repository it was given.
+        let fixture = Fixture::new();
+        let head = fixture.stack();
+        let store = fixture.store();
+        smol::block_on(async {
+            let (mirror, fetched) = mirror_with_fetch(&fixture, &store, &head).await;
+            assert_eq!(fetched.head, head);
+            let own = store.pr_files(&mirror, &pr(), DiffBase::Own).await.unwrap();
+            assert_eq!(paths(&own), ["child.txt"]);
+        });
+        assert!(fixture.mirror_path().join("HEAD").is_file());
+        let decoy = std::env::var_os("GIT_WORK_TREE")
+            .map(PathBuf::from)
+            .unwrap();
+        assert!(!decoy.join("child.txt").exists());
+        return;
+    }
+    let (work, decoy) = (TempRepo::new(), TempRepo::new());
+    let output = hostile_child(HOSTILE_STORE_TEST, decoy.path(), work.path());
+    assert!(
+        passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

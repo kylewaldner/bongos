@@ -1595,3 +1595,250 @@ fn a_log_cut_after_an_unattended_run_end_open_replays_as_a_gate_that_asks() {
             .is_err()
     );
 }
+
+#[test]
+fn typed_key_errors_render_the_fan_key_as_before() {
+    use crate::lifecycle::Refusal;
+    let fan = item("review", 2);
+    assert_eq!(fan.to_string(), "review[split=2]#1");
+    let tried = RuntimeError::NoTryRunning("r".to_string(), fan.clone());
+    assert_eq!(
+        tried.to_string(),
+        "run r has no try of review[split=2]#1 in flight"
+    );
+    let asked = RuntimeError::NoQuestion("r".to_string(), fan.clone());
+    assert_eq!(
+        asked.to_string(),
+        "run r has no question held at review[split=2]#1"
+    );
+    let blocked = RuntimeError::NotBlocked("r".to_string(), fan);
+    assert_eq!(
+        blocked.to_string(),
+        "run r has no blocked step review[split=2]#1"
+    );
+    assert_eq!(
+        Refusal::from(asked).message,
+        "Run r has no question waiting at review[split=2]#1."
+    );
+    assert_eq!(
+        Refusal::from(blocked).message,
+        "Run r has no step blocked at review[split=2]#1."
+    );
+    assert_eq!(
+        Refusal::from(tried).message,
+        "run r has no try of review[split=2]#1 in flight"
+    );
+}
+
+#[test]
+fn wait_errors_name_the_key_or_the_run() {
+    let at = Some(item("review", 2));
+    for error in [
+        RuntimeError::NotWaiting("r".to_string(), at.clone()),
+        RuntimeError::NoWaitHeld("r".to_string(), at),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "run r has no environment wait at review[split=2]#1"
+        );
+    }
+    for error in [
+        RuntimeError::NotWaiting("r".to_string(), None),
+        RuntimeError::NoWaitHeld("r".to_string(), None),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "run r has no environment wait of the run"
+        );
+    }
+}
+
+#[test]
+fn no_prereq_wait_names_the_run_and_the_key() {
+    assert_eq!(
+        RuntimeError::NoPrereqWait("r".to_string(), item("review", 2)).to_string(),
+        "run r has no environment wait at review[split=2]#1"
+    );
+}
+
+const GIVES_BACK: &str = r#"
+schema = 1
+name = "givesback"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "later" }]
+
+[ends.done]
+kind = "success"
+
+[ends.later]
+kind = "give_back"
+reason = "no hosted job is free"
+"#;
+
+// A run outside a hosted job has no placement to cancel it, so reaching a give back end ends it.
+#[test]
+fn a_local_run_reaching_a_give_back_end_ends_failed_with_the_given_back_note() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.script("work", json!({ "summary": "done" }));
+    let mut runtime = runtime(runner);
+    runtime.add(spec(temp.path(), 1, GIVES_BACK)).unwrap();
+    runtime.tick();
+    runtime.tick();
+    runtime.tick();
+    let ended = runtime
+        .events(&run_id(1))
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, Event::Ended { .. }))
+        .count();
+    assert_eq!(ended, 1, "the run ends once and stays ended");
+    let state = runtime.state(&run_id(1)).unwrap();
+    let (end, failure) = state.ended.expect("the run ended");
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(
+        failure.unwrap().detail,
+        "given back (given-back): later: no hosted job is free"
+    );
+    assert_eq!(
+        runtime.given_back(&run_id(1)),
+        None,
+        "nothing is left to read"
+    );
+}
+
+// A hosted job with no fan placement seam still reads the give-back and cancels the run: the
+// record stays and nothing ends the run until that cancel.
+#[test]
+fn a_hosted_run_without_a_placement_keeps_its_give_back_until_the_cancel() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.script("work", json!({ "summary": "done" }));
+    let mut runtime = runtime(runner);
+    runtime.set_give_back_consumer(true);
+    runtime.add(spec(temp.path(), 1, GIVES_BACK)).unwrap();
+    runtime.tick();
+    runtime.tick();
+    runtime.tick();
+    let ends = |runtime: &Runtime<FakeRunner>| {
+        runtime
+            .events(&run_id(1))
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, Event::Ended { .. }))
+            .count()
+    };
+    assert_eq!(ends(&runtime), 0, "no end is written before the cancel");
+    assert!(!runtime.state(&run_id(1)).unwrap().is_over());
+    let given = runtime
+        .given_back(&run_id(1))
+        .cloned()
+        .expect("the record stays");
+    assert_eq!(given.class, "given-back");
+    assert_eq!(given.reason, "later: no hosted job is free");
+    runtime.cancel(&run_id(1)).unwrap();
+    assert_eq!(ends(&runtime), 1, "the cancel ends the run once");
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.expect("ended");
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(
+        failure.unwrap().detail,
+        "given back (given-back): later: no hosted job is free"
+    );
+    assert_eq!(runtime.given_back(&run_id(1)), None);
+}
+
+fn finished_with_refusals(node: &str, try_number: u32, refusals: &[&str]) -> Event {
+    Event::NodeFinished {
+        key: key(node),
+        try_number,
+        result: Some(json!({})),
+        failure: None,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: refusals.iter().map(ToString::to_string).collect(),
+        tokens: None,
+        stop: StopOptions::default(),
+    }
+}
+
+/// A try that recovered from refused calls, then blocked for another reason, names the refused
+/// calls in its stop line; a denial failure already in the stop's label is not repeated.
+#[test]
+fn stop_line_names_recovered_refusals() {
+    use crate::runtime::{recovered_refusals, refused_suffix};
+    let events = vec![
+        finished_with_refusals(
+            "work",
+            1,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "work",
+            2,
+            &[
+                "write outside the worktree: /etc/x",
+                "permission denied, recovered: Bash: git push --force",
+            ],
+        ),
+    ];
+    let recovered = recovered_refusals(&events, Some((&key("work"), 2)));
+    assert_eq!(recovered, vec!["Bash: git push --force".to_string()]);
+    assert_eq!(
+        refused_suffix("deletions: work deleted 3 files", None, &recovered),
+        " (refused: Bash: git push --force)"
+    );
+    let denied = bongos_workflow_model::Failure::new(
+        FailureReason::PermissionDenied,
+        Some(key("work")),
+        "Bash: curl evil",
+    );
+    assert_eq!(
+        refused_suffix(
+            "permission-no-route: work: \"permission denied: Bash: curl evil\"",
+            Some(&denied),
+            &[],
+        ),
+        "",
+        "the label already holds the denial"
+    );
+    assert_eq!(refused_suffix("fix-rounds: work", None, &[]), "");
+}
+
+/// A halted run's log line lists every call its agents were refused and recovered from.
+#[test]
+fn halt_line_names_recovered_refusals() {
+    use crate::runtime::halt_line;
+    let events = vec![
+        finished_with_refusals(
+            "work",
+            1,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "work",
+            2,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "review",
+            1,
+            &["permission denied, recovered: Edit: /etc/hosts"],
+        ),
+    ];
+    assert_eq!(
+        halt_line("r1", &events),
+        "workflows: run r1 halted (refused: Bash: rm -rf old; Edit: /etc/hosts)"
+    );
+    assert_eq!(
+        halt_line("r1", &[finished_with_refusals("work", 1, &[])]),
+        "workflows: run r1 halted"
+    );
+}

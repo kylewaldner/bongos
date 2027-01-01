@@ -131,7 +131,10 @@ pub struct JudgePass {
 }
 
 /// Sends a [`JudgePass`] to the writer; resolves with the text to show.
-pub type JudgePassSender = Rc<dyn Fn(JudgePass, &mut App) -> gpui::Task<anyhow::Result<String>>>;
+pub type JudgePassSender = Rc<JudgePassFn>;
+
+/// The function behind a [`JudgePassSender`].
+pub type JudgePassFn = dyn Fn(JudgePass, &mut App) -> gpui::Task<anyhow::Result<String>>;
 
 /// The installed [`JudgePassSender`], if unattended runs installed one, held by
 /// [`EngineExtensions::judge_pass`].

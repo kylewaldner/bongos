@@ -62,6 +62,7 @@ bongos_buffers.workspace = true
 bongos_inbox_engine.workspace = true
 bongos_inbox_model.workspace = true
 bongos_navigation.workspace = true
+bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_window = { workspace = true, features = ["test-support"] }
 bongos_wait_graph_model.workspace = true
 bongos_work_engine = { workspace = true, features = ["test-support"] }
@@ -72,6 +73,7 @@ fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true

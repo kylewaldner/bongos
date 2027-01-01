@@ -139,16 +139,20 @@ pub(crate) struct Engine {
     pub(crate) landing_events:
         Mutex<Vec<futures::channel::mpsc::UnboundedSender<(String, crate::LandingEvent)>>>,
     pub(crate) repo_events: Mutex<Vec<futures::channel::mpsc::UnboundedSender<crate::RepoEvent>>>,
-    /// The checks registered in the app, as the last `land` with an app saw them.
-    pub(crate) registered: Mutex<crate::landing_checks::CheckRegistry>,
+    /// The checks registered and the rules installed in the app, as the last `land` with an app
+    /// saw them.
+    pub(crate) registered: Mutex<crate::landing_checks::Registered>,
     /// The checks added to this project only.
     pub(crate) local: Mutex<crate::landing_checks::CheckRegistry>,
+    /// The definition rules added to this project only (folders and check kinds).
+    pub(crate) local_rules: Mutex<crate::DefinitionRuleSet>,
     pub(crate) options: Mutex<crate::LandOptions>,
     /// Where person approvals are signed and verified, (verification is always enforced).
     pub(crate) integrity: Mutex<crate::integrity::IntegritySources>,
     /// The last landing event of each change in this process, which the landing view shows as
     /// the change's state (in queue, checking, waiting, failed).
-    pub(crate) last_events: Mutex<std::collections::HashMap<String, crate::LandingEvent>>,
+    pub(crate) last_events:
+        Mutex<std::collections::HashMap<String, (crate::LandingEvent, Option<crate::LandingEnd>)>>,
     /// The changes a `land` or `check` of this process is working on.
     pub(crate) landing: Mutex<std::collections::HashMap<String, crate::landing::LandMode>>,
     /// The quick edits of this process made and not yet through their landing: from before
@@ -171,10 +175,33 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    /// Announces an event that is not an end: a landing that goes on, or ended landed, in
+    /// conflict or refused. Ends go through [`Engine::end`].
     pub(crate) fn emit(&self, change_id: &str, event: crate::LandingEvent) {
+        debug_assert!(
+            !matches!(event, crate::LandingEvent::Ended { .. }),
+            "an Ended event goes through Engine::end"
+        );
+        self.send(change_id, event, None);
+    }
+
+    /// Announces that the landing of `change_id` ended with `end`: the one way an `Ended` event
+    /// is emitted. The event and its end are kept together under one lock.
+    pub(crate) fn end(&self, change_id: &str, end: crate::LandingEnd) {
+        debug_assert!(
+            !matches!(end, crate::LandingEnd::Refused(_)),
+            "a refusal is a Refused event, not an end"
+        );
+        let event = crate::LandingEvent::Ended {
+            reason: end.to_string(),
+        };
+        self.send(change_id, event, Some(end));
+    }
+
+    fn send(&self, change_id: &str, event: crate::LandingEvent, end: Option<crate::LandingEnd>) {
         self.last_events
             .lock()
-            .insert(change_id.to_string(), event.clone());
+            .insert(change_id.to_string(), (event.clone(), end));
         self.landing_events.lock().retain(|subscriber| {
             subscriber
                 .unbounded_send((change_id.to_string(), event.clone()))

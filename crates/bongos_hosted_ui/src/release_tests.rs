@@ -83,6 +83,8 @@ fn held(task: &str, held_by: Option<&str>) -> HeldTask {
             held_by: held_by.map(str::to_string),
             ending: None,
             limit_ends: 0,
+            usage_ends: 0,
+            give_backs: 0,
         }),
         run: None,
         reason: None,

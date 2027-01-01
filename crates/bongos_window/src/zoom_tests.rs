@@ -1,67 +1,46 @@
 use bongos_minibuffer::minibuffer_for_window;
+use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
 use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
-    point,
+    BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, point,
 };
-use project::{Fs as _, Project, ProjectPath};
+use project::ProjectPath;
 use workspace::{
-    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, Workspace, WorkspaceHandle as _,
-    item::ItemHandle, pane_group::Member,
+    Pane, SaveIntent, SplitDirection, Workspace, item::ItemHandle, pane_group::Member,
 };
 
 use crate::actions::ToggleDeleteOtherWindows;
-use crate::test_support::{add_editor, add_side_window, layout_snapshot, split_center};
+use crate::test_support::{
+    add_editor, add_side_window, file_refs, layout_snapshot, numbered_files, split_center,
+};
 
 /// A workspace in a multi-workspace window on a project of three 40-line files, `one.txt`,
 /// `two.txt` and `three.txt`, none open yet.
 async fn setup(
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, [ProjectPath; 3], VisualTestContext) {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        crate::init(cx);
-        // Item switches are recorded only on request, and the layout snapshot checks them.
-        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.editor.navigation_history = Some(settings::NavigationHistoryContent {
-                    record_large_moves: Some(true),
-                    record_item_switches: Some(true),
+    let files = numbered_files(&["one", "two", "three"], 40);
+    let files = file_refs(&files);
+    let world = app_with_window(
+        cx,
+        Options::default().files(&files).before(|cx| {
+            bongos_emacs::init(cx);
+            bongos_minibuffer::init(cx);
+            crate::init(cx);
+            // Item switches are recorded only on request, and the layout snapshot checks them.
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.navigation_history = Some(settings::NavigationHistoryContent {
+                        record_large_moves: Some(true),
+                        record_item_switches: Some(true),
+                    });
                 });
             });
-        });
-        params
-    });
-    let fake = params.fs.as_fake();
-    fake.create_dir("/root".as_ref()).await.unwrap();
-    for name in ["one", "two", "three"] {
-        let text = (1..=40)
-            .map(|ix| format!("{name} {ix}\n"))
-            .collect::<String>();
-        fake.insert_file(format!("/root/{name}.txt"), text.into_bytes())
-            .await;
-    }
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    let all = cx.read(|cx| workspace.file_project_paths(cx));
-    let path = |name: &str| {
-        all.iter()
-            .find(|path| path.path.file_name() == Some(name))
-            .unwrap()
-            .clone()
-    };
-    let paths = [path("one.txt"), path("two.txt"), path("three.txt")];
-    (workspace, paths, cx)
+        }),
+    )
+    .await;
+    let paths = world.paths.try_into().expect("3 project paths");
+    (world.workspace, paths, world.cx)
 }
 
 /// `count` center panes, each showing a new editor, with focus in the first one.

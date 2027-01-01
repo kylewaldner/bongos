@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use bongos_definitions_check::{MachineFacts, check, load_checkout};
-use bongos_definitions_check_model::{Group, Report, render_text};
+use bongos_definitions_check_model::{
+    Group, Report, problem_line, render_text, shown_file, shown_line,
+};
 use bongos_project_repo::CheckSettings;
 use bongos_project_repo_model::checks::SizeLimits;
 
@@ -46,21 +48,15 @@ pub fn report_view(report: &Report, checkout: &Path) -> (String, Vec<(u32, PathB
     let mut rows = Vec::new();
     let mut cursor = 0;
     for group in [Group::Definitions, Group::Machine, Group::HostedOffline] {
-        for problem in report.problems.iter().filter(|p| p.group == group) {
-            let expected = match problem.line {
-                Some(line) => format!(
-                    "{}:{}: {}: {}",
-                    problem.file, line, problem.rule, problem.message
-                ),
-                None => format!("{}: {}: {}", problem.file, problem.rule, problem.message),
-            };
+        for problem in report.in_group(group) {
+            let expected = problem_line(problem);
             let Some(offset) = lines[cursor..].iter().position(|line| *line == expected) else {
                 continue;
             };
             let row = cursor + offset;
             cursor = row + 1;
-            let line = problem.line.map_or(1, |line| line as usize);
-            rows.push((row as u32, checkout.join(&problem.file), line));
+            let line = shown_line(problem).map_or(1, |line| line as usize);
+            rows.push((row as u32, checkout.join(shown_file(problem)), line));
         }
     }
     (text, rows)

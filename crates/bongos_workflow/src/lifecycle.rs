@@ -290,6 +290,16 @@ pub enum RefusalKind {
     NoSession,
     /// A restore holds new work in the project back.
     Held,
+    /// The run has no environment wait to act on.
+    NotWaiting,
+    /// A run with the id is loaded already.
+    AlreadyLoaded,
+    /// Workflows are draining: no node starts.
+    Draining,
+    /// The run is over its cost cap.
+    OverCap,
+    /// The run has no try of the key in flight.
+    NoTry,
     Io,
 }
 
@@ -325,8 +335,11 @@ impl Refusal {
     fn io(error: impl fmt::Display) -> Self {
         Self::new(RefusalKind::Io, error.to_string(), "")
     }
+}
 
-    fn runtime(error: RuntimeError) -> Self {
+impl From<RuntimeError> for Refusal {
+    fn from(error: RuntimeError) -> Self {
+        let text = error.to_string();
         match error {
             RuntimeError::UnknownRun(id) => unknown_run(&id),
             RuntimeError::Over(_) => Self::new(
@@ -340,7 +353,35 @@ impl Refusal {
                 "Act on the gate the run is waiting at.",
             ),
             RuntimeError::StartGate(message) => Self::new(RefusalKind::StartGate, message, ""),
-            other => Self::io(other),
+            RuntimeError::NothingAsked(_) => {
+                Self::new(RefusalKind::WrongState, NOTHING_TO_ANSWER, "")
+            }
+            RuntimeError::NoPrereqWait(run, key) => Self::new(
+                RefusalKind::WrongState,
+                format!("Run {run} has no prerequisite wait at {key}."),
+                "It may have been cleared already.",
+            ),
+            RuntimeError::NotWaiting(..) => Self::new(
+                RefusalKind::WrongState,
+                format!("{text}."),
+                "It may have been cleared already.",
+            ),
+            RuntimeError::NoWaitHeld(..) => Self::new(RefusalKind::NotWaiting, text, ""),
+            RuntimeError::NoQuestion(run, key) => Self::new(
+                RefusalKind::WrongState,
+                format!("Run {run} has no question waiting at {key}."),
+                "",
+            ),
+            RuntimeError::NotBlocked(run, key) => Self::new(
+                RefusalKind::WrongState,
+                format!("Run {run} has no step blocked at {key}."),
+                "",
+            ),
+            RuntimeError::Duplicate(_) => Self::new(RefusalKind::AlreadyLoaded, text, ""),
+            RuntimeError::Draining => Self::new(RefusalKind::Draining, text, ""),
+            RuntimeError::OverCap { .. } => Self::new(RefusalKind::OverCap, text, ""),
+            RuntimeError::NoTryRunning(..) => Self::new(RefusalKind::NoTry, text, ""),
+            RuntimeError::Io(_) => Self::new(RefusalKind::Io, text, ""),
         }
     }
 }
@@ -501,10 +542,6 @@ pub trait StartChecks {
     /// The settings validation reads (ceilings, fan-out width, network, shipped programs).
     fn validation(&self) -> bongos_workflow_model::validate::ValidationContext {
         bongos_workflow_model::validate::ValidationContext::default()
-    }
-    /// Who judges the nodes' `needs` while a definition is loaded for a start.
-    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
-        crate::definitions::NeedsJudge::Exactly(None)
     }
     /// `workflows.mcp_exclude`.
     fn mcp_exclude(&self) -> Vec<String> {
@@ -1184,6 +1221,7 @@ fn setup_of(
         repos: record.repos.clone(),
         project_repository,
         gate: None,
+        token_grants: Default::default(),
     }
 }
 
@@ -1398,6 +1436,8 @@ pub struct Lifecycle<R: Runner> {
     settings: WorkflowsSettings,
     /// The values read at a start and a reload, shared with the engine.
     wiring: Arc<crate::extensions::EngineWiring>,
+    /// The rule for a node's `needs` in the installed rules, read by a restart or a reload.
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
     runs: Vec<RunEntry>,
     /// What the last event for a run said: its status and its open gates, so a second gate in a
     /// run that already waits is an update too.
@@ -1554,6 +1594,7 @@ impl<R: Runner> Lifecycle<R> {
             worktrees,
             settings,
             wiring: Arc::default(),
+            needs: None,
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
@@ -1569,7 +1610,7 @@ impl<R: Runner> Lifecycle<R> {
         }
     }
 
-    /// Reads the spread limit and the `needs` validator from `wiring`.
+    /// Reads the spread limit from `wiring`.
     pub fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
         self.runtime.set_wiring(wiring.clone());
         self.wiring = wiring;
@@ -1605,14 +1646,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         self.entry(run)?;
         let at = consent::rfc3339((self.clock)());
-        self.runtime
-            .answer_consent(run, allowed, by, at)
-            .map_err(|error| match error {
-                RuntimeError::NothingAsked(_) => {
-                    Refusal::new(RefusalKind::WrongState, NOTHING_TO_ANSWER, "")
-                }
-                other => Refusal::runtime(other),
-            })?;
+        self.runtime.answer_consent(run, allowed, by, at)?;
         self.note(run);
         Ok(())
     }
@@ -1677,17 +1711,7 @@ impl<R: Runner> Lifecycle<R> {
         why: &bongos_workflow_model::CannotArrive,
     ) -> Result<bool, Refusal> {
         self.entry(run)?;
-        let appended = self
-            .runtime
-            .record_prereq_cannot_arrive(run, key, why)
-            .map_err(|error| match error {
-                RuntimeError::NotWaiting(..) => Refusal::new(
-                    RefusalKind::WrongState,
-                    format!("Run {run} has no prerequisite wait at {key}."),
-                    "It may have been cleared already.",
-                ),
-                other => Refusal::runtime(other),
-            })?;
+        let appended = self.runtime.record_prereq_cannot_arrive(run, key, why)?;
         if appended {
             self.note(run);
         }
@@ -1705,16 +1729,7 @@ impl<R: Runner> Lifecycle<R> {
         text: &str,
     ) -> Result<(), Refusal> {
         self.entry(run)?;
-        self.runtime
-            .clear_prereq_wait_by(run, key, by, text)
-            .map_err(|error| match error {
-                RuntimeError::NotWaiting(..) => Refusal::new(
-                    RefusalKind::WrongState,
-                    format!("Run {run} has no prerequisite wait at {key}."),
-                    "It may have been cleared already.",
-                ),
-                other => Refusal::runtime(other),
-            })?;
+        self.runtime.clear_prereq_wait_by(run, key, by, text)?;
         self.note(run);
         Ok(())
     }
@@ -1731,16 +1746,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         self.entry(run)?;
         let at = consent::rfc3339((self.clock)());
-        self.runtime
-            .clear_wait_at(run, key, by, count, Some(at))
-            .map_err(|error| match error {
-                RuntimeError::NotWaiting(..) => Refusal::new(
-                    RefusalKind::WrongState,
-                    format!("{error}."),
-                    "It may have been cleared already.",
-                ),
-                other => Refusal::runtime(other),
-            })?;
+        self.runtime.clear_wait_at(run, key, by, count, Some(at))?;
         // The wait of a start the preflight refused: the start goes on at its trees, with no
         // second preflight.
         if key.is_none() {
@@ -1763,7 +1769,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_recheck(run, key, count, ok, reading)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -1779,7 +1785,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_cleanup(run, key, try_n, outcome)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -1789,7 +1795,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .ask_wait(run, key, waits_for)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -1804,7 +1810,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_usage_probe(run, ok, cost_usd)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -1819,16 +1825,7 @@ impl<R: Runner> Lifecycle<R> {
         by: &str,
     ) -> Result<(), Refusal> {
         self.entry(run)?;
-        self.runtime
-            .answer(run, key, answer, by)
-            .map_err(|error| match error {
-                RuntimeError::NoQuestion(..) => Refusal::new(
-                    RefusalKind::WrongState,
-                    format!("Run {run} has no question waiting at {key}."),
-                    "",
-                ),
-                other => Refusal::runtime(other),
-            })?;
+        self.runtime.answer(run, key, answer, by)?;
         self.note(run);
         Ok(())
     }
@@ -1843,16 +1840,7 @@ impl<R: Runner> Lifecycle<R> {
         answer: Option<&str>,
     ) -> Result<(), Refusal> {
         self.entry(run)?;
-        self.runtime
-            .unblock(run, key, by, answer)
-            .map_err(|error| match error {
-                RuntimeError::NotBlocked(..) => Refusal::new(
-                    RefusalKind::WrongState,
-                    format!("Run {run} has no step blocked at {key}."),
-                    "",
-                ),
-                other => Refusal::runtime(other),
-            })?;
+        self.runtime.unblock(run, key, by, answer)?;
         self.note(run);
         Ok(())
     }
@@ -1900,6 +1888,12 @@ impl<R: Runner> Lifecycle<R> {
 
     pub fn runtime_mut(&mut self) -> &mut Runtime<R> {
         &mut self.runtime
+    }
+
+    /// Takes the rule for a node's `needs` that a later restart or reload validates with (`None`:
+    /// no contributor declares the key).
+    pub fn set_needs(&mut self, needs: Option<bongos_workflow_model::NodeKeyRule>) {
+        self.needs = needs;
     }
 
     /// Takes the settings a later start or restart reads (free space, worktree directory).
@@ -2398,7 +2392,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .settle_noted(run, settlement, note)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -2407,7 +2401,7 @@ impl<R: Runner> Lifecycle<R> {
     /// edits land ([`Runtime::begin_ending`]): it shows Waiting on you until it is settled.
     pub fn begin_ending(&mut self, run: &str) -> Result<(), Refusal> {
         self.entry(run)?;
-        self.runtime.begin_ending(run).map_err(Refusal::runtime)?;
+        self.runtime.begin_ending(run).map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -2422,7 +2416,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_end_marker(run, event)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -2437,7 +2431,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_judged(run, verdict, why)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -2447,7 +2441,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_start_fingerprint(run, digest)
-            .map_err(Refusal::runtime)
+            .map_err(Refusal::from)
     }
 
     /// Asks for a verification process of `run` ([`Runtime::request_process`]).
@@ -2464,7 +2458,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .request_process(run, request)
-            .map_err(Refusal::runtime)
+            .map_err(Refusal::from)
     }
 
     /// Records the change the run-end graph edits of `run` were made into
@@ -2473,7 +2467,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_ending(run, change_id)
-            .map_err(Refusal::runtime)
+            .map_err(Refusal::from)
     }
 
     /// Records the engine's final merge of `run` ([`Runtime::record_merge`]).
@@ -2481,7 +2475,7 @@ impl<R: Runner> Lifecycle<R> {
         self.entry(run)?;
         self.runtime
             .record_merge(run, join, sha)
-            .map_err(Refusal::runtime)
+            .map_err(Refusal::from)
     }
 
     /// Settles a run with no task as [`project_settlement`] decided: its merge is recorded first,
@@ -2573,7 +2567,6 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
-            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -2754,7 +2747,6 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
-            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -3470,7 +3462,6 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
-            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -4378,7 +4369,7 @@ impl<R: Runner> Lifecycle<R> {
         ) {
             return Err(wrong_state(status, "pause"));
         }
-        self.runtime.pause(run).map_err(Refusal::runtime)?;
+        self.runtime.pause(run).map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4390,7 +4381,7 @@ impl<R: Runner> Lifecycle<R> {
         if !status.is_active() || matches!(status, RunStatus::Halted | RunStatus::Failed) {
             return Err(wrong_state(status, "halt"));
         }
-        self.runtime.halt(run).map_err(Refusal::runtime)?;
+        self.runtime.halt(run).map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4411,7 +4402,7 @@ impl<R: Runner> Lifecycle<R> {
         }
         self.runtime
             .stop_try(run, key, reason, stop)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4492,7 +4483,7 @@ impl<R: Runner> Lifecycle<R> {
             Some(by) => self.runtime.pass_judge_halt(run, by),
             None => self.runtime.resume(run),
         }
-        .map_err(Refusal::runtime)?;
+        .map_err(Refusal::from)?;
         // A start waiting on the environment goes on at its trees.
         if state.env_waits.contains_key(&None) {
             self.resume_gate(run);
@@ -4517,7 +4508,7 @@ impl<R: Runner> Lifecycle<R> {
         if !status.is_active() {
             return Err(wrong_state(status, "cancel"));
         }
-        self.runtime.cancel(run).map_err(Refusal::runtime)?;
+        self.runtime.cancel(run).map_err(Refusal::from)?;
         // Its start preflight, if it still runs, no longer makes trees or lets it start.
         self.gated.remove(run);
         self.note(run);
@@ -4564,7 +4555,7 @@ impl<R: Runner> Lifecycle<R> {
                     }
                 },
             };
-            self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
+            self.runtime.rerun(run, key).map_err(Refusal::from)?;
             self.note(run);
             return Ok(());
         }
@@ -4607,7 +4598,7 @@ impl<R: Runner> Lifecycle<R> {
         if fresh_definition {
             self.reload_definition(run, &definition, &state, dirs, commit)?;
         }
-        self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
+        self.runtime.rerun(run, key).map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4659,9 +4650,11 @@ impl<R: Runner> Lifecycle<R> {
             }
         }
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context(&self.wiring);
-        let (resolved, definition) =
-            load_definition(dirs, &name, validation, self.wiring.needs_judge(), None)?;
+        let validation = self
+            .settings
+            .validation_context(&self.wiring)
+            .with_needs(self.needs.clone());
+        let (resolved, definition) = load_definition(dirs, &name, validation, None)?;
         let attempt = self.runs[index].attempt() + 1;
         let checkout = self.runs[index].task.clone();
         // A snapshot is read, never made, and a work directory is the run's own: the new attempt
@@ -4696,7 +4689,7 @@ impl<R: Runner> Lifecycle<R> {
         let old_loop_bound = self.runtime.run_limits(run).loop_bound;
         let old_attempt_dir = self.runs[index].attempt_dir();
         if status.is_active() {
-            self.runtime.cancel(run).map_err(Refusal::runtime)?;
+            self.runtime.cancel(run).map_err(Refusal::from)?;
         }
         // A restarted run is no longer waiting for its start check.
         self.gated.remove(run);
@@ -4770,7 +4763,7 @@ impl<R: Runner> Lifecycle<R> {
         };
         self.runtime
             .close_gate(run, key.clone(), BY_PERSON, edit, None)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4791,7 +4784,7 @@ impl<R: Runner> Lifecycle<R> {
         }
         self.runtime
             .close_gate(run, key.clone(), BY_PERSON, None, Some(comment))
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -4802,7 +4795,7 @@ impl<R: Runner> Lifecycle<R> {
         self.open_gate(run, key)?;
         self.runtime
             .cancel_gate(run, key.clone())
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.note(run);
         Ok(())
     }
@@ -5041,7 +5034,7 @@ impl<R: Runner> Lifecycle<R> {
                 attempt_dir,
                 loop_bound,
             })
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.runtime
             .set_started_by(&entry.id, entry.record.started_by);
         self.runtime.set_unattended(
@@ -5064,9 +5057,11 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let index = self.index(run)?;
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context(&self.wiring);
-        let (resolved, _) =
-            load_definition(dirs, &name, validation, self.wiring.needs_judge(), None)?;
+        let validation = self
+            .settings
+            .validation_context(&self.wiring)
+            .with_needs(self.needs.clone());
+        let (resolved, _) = load_definition(dirs, &name, validation, None)?;
         let rev = self.runs[index].rev + 1;
         let copy = definition_copy_dir(&self.runs[index].attempt_dir(), rev);
         // `rev` is one past the log's current revision, so a directory here is the leftover of a
@@ -5110,7 +5105,7 @@ impl<R: Runner> Lifecycle<R> {
         };
         self.runtime
             .reload_definition(run, fresh, rev)
-            .map_err(Refusal::runtime)?;
+            .map_err(Refusal::from)?;
         self.runs[index].rev = rev;
         // The attempt now reads the definition of the commit it was just copied from; a layer
         // that is not a repository's leaves the attempt's own commit as it was.
@@ -5389,14 +5384,8 @@ pub(crate) fn names_rebalancer(
     checks: &dyn StartChecks,
 ) -> bool {
     request.workflow.as_deref().is_some_and(|name| {
-        load_definition(
-            dirs,
-            name,
-            checks.validation(),
-            checks.needs_judge(),
-            Some(checks),
-        )
-        .is_ok_and(|(_, definition)| is_rebalancer(&definition))
+        load_definition(dirs, name, checks.validation(), Some(checks))
+            .is_ok_and(|(_, definition)| is_rebalancer(&definition))
     })
 }
 
@@ -5466,7 +5455,6 @@ fn load_definition(
     dirs: &LayerDirs,
     name: &str,
     base: ValidationContext,
-    needs: crate::definitions::NeedsJudge,
     checks: Option<&dyn StartChecks>,
 ) -> Result<(bongos_workflow_model::Resolved, Definition), Refusal> {
     let resolved = definitions::find_definition(dirs, Some(name)).map_err(|error| match error {
@@ -5477,7 +5465,7 @@ fn load_definition(
         ),
         other => Refusal::io(other),
     })?;
-    let report = definitions::check_definition_in(&resolved, base, needs, |definition, context| {
+    let report = definitions::check_definition_in(&resolved, base, |definition, context| {
         let Some(checks) = checks else {
             return;
         };

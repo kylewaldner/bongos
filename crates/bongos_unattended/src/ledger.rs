@@ -112,6 +112,9 @@ pub struct RemoteRows {
     queue: Arc<Mutex<RemoteQueue>>,
 }
 
+/// The most rows one remote append carries; the rest go out in the next append.
+const MAX_ROWS_PER_APPEND: usize = 50;
+
 #[derive(Default)]
 struct RemoteQueue {
     pending: VecDeque<String>,
@@ -149,21 +152,25 @@ impl RemoteRows {
         self.executor
             .spawn(async move {
                 loop {
-                    let entry = {
+                    let entries: Vec<String> = {
                         let mut queue = shared
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        match queue.pending.front().cloned() {
-                            Some(entry) => entry,
-                            None => {
-                                queue.flushing = false;
-                                return;
-                            }
+                        if queue.pending.is_empty() {
+                            queue.flushing = false;
+                            return;
                         }
+                        queue
+                            .pending
+                            .iter()
+                            .take(MAX_ROWS_PER_APPEND)
+                            .cloned()
+                            .collect()
                     };
+                    let sent = entries.len();
                     let append = LedgerAppend {
                         engine: engine.clone(),
-                        entry,
+                        entries,
                     };
                     let result = state.append(append).await;
                     let mut queue = shared
@@ -171,7 +178,7 @@ impl RemoteRows {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     match result {
                         Ok(()) => {
-                            queue.pending.pop_front();
+                            queue.pending.drain(..sent);
                         }
                         Err(error) => {
                             log::warn!("ledger: appending to the remote ledger: {error}");

@@ -30,13 +30,14 @@ use bongos_project_repo_model::authority::{
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
 
-use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
+use crate::cache::{Cache, CacheConfig, ExecutorTimer, RefreshTimer, unix_seconds};
 use crate::connection::{BudgetWaiter, Connection, ConnectionConfig, ConnectionControl};
 use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
-use crate::locks::{LockClock, RemoteLocks, SystemClock};
+use crate::locks::RemoteLocks;
 use crate::pull_request::{GhPullRequests, PullRequestLanding, PullRequests};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
+use bongos_core::time::{Clock, SystemClock};
 
 /// The name of the system in `[authority] system`.
 pub const GITHUB: &str = "github";
@@ -88,8 +89,8 @@ impl RetryWaiter for ExecutorRetryWaiter {
 #[derive(Clone)]
 pub struct GithubOptions {
     pub executor: BackgroundExecutor,
-    pub clock: Arc<dyn CacheClock>,
-    pub lock_clock: Arc<dyn LockClock>,
+    pub clock: Arc<dyn Clock>,
+    pub lock_clock: Arc<dyn Clock>,
     pub retry_waiter: Arc<dyn RetryWaiter>,
     pub budget_waiter: Arc<dyn BudgetWaiter>,
     /// The exporters the cache imports through; `None` reads the app's registry at each refresh.
@@ -107,7 +108,7 @@ impl GithubOptions {
     /// The wall clocks and the executor's timers.
     pub fn new(executor: BackgroundExecutor) -> Self {
         GithubOptions {
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             lock_clock: Arc::new(SystemClock),
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             budget_waiter: Arc::new(ExecutorTimer(executor.clone())),
@@ -136,7 +137,7 @@ pub struct GithubAuthority {
     pull_requests: Arc<dyn PullRequests>,
     adoption: Arc<AdoptOnRefresh>,
     flips: FlipDetector,
-    clock: Arc<dyn CacheClock>,
+    clock: Arc<dyn Clock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
     refresh_interval: Duration,
@@ -517,7 +518,12 @@ impl AuthoritySystem for GithubAuthority {
     }
 
     fn provenance(&self, namespace: &str) -> Provenance {
-        self.cache.provenance(namespace, self.clock.now())
+        self.cache
+            .provenance(namespace, unix_seconds(self.clock.as_ref()))
+    }
+
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
+        self.cache.last_refresh_error()
     }
 
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
@@ -637,7 +643,7 @@ impl SharedState for ConnectedState {
         let store = self.store.clone();
         let connection = self.connection.clone();
         self.executor
-            .spawn(async move { connection.write(|| store.append(append)).await })
+            .spawn(async move { connection.write_progress(|| store.append(append)).await })
     }
 
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {

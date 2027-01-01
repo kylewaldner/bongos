@@ -21,19 +21,19 @@
 use std::rc::Rc;
 
 use bongos_checks_model::decl::Severity;
-use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::{LandingResult, SENT_AS_PULL_REQUEST};
+use bongos_checks_model::flaky::{self, Entry, FlakeId, Platform};
+use bongos_project_repo::{LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::lock::Mutex;
 use gpui::{App, Task};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+use crate::error::ChecksError;
+
 /// The workflow name the writer's working copies are authored by.
 pub const WRITER: &str = "checks-flaky";
 /// The refusal of every change while master has no registry file.
 pub const NO_REGISTRY: &str = "no flaky.toml in the definitions";
-/// How the landing begins the refusal of a change whose master moved under it.
-pub const MASTER_MOVED_PREFIX: &str = "master moved to ";
 
 /// One change to the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,10 +120,11 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
     match result {
         LandingResult::Landed { commit } => LandOutcome::Landed { commit },
         LandingResult::Refused { reasons } => {
-            let reason = reasons.join("; ");
+            let texts: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+            let reason = texts.join("; ");
             if reasons
                 .iter()
-                .any(|reason| reason.starts_with(MASTER_MOVED_PREFIX))
+                .any(|reason| matches!(reason, LandingRefusal::MasterMoved { .. }))
             {
                 LandOutcome::MasterMoved { reason }
             } else {
@@ -133,10 +134,14 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
         LandingResult::Conflict { files } => LandOutcome::MasterMoved {
             reason: format!("conflict in {}", files.join(", ")),
         },
-        LandingResult::NoVerdict { reason } if reason.starts_with(SENT_AS_PULL_REQUEST) => {
-            LandOutcome::Sent { reason }
-        }
-        LandingResult::NoVerdict { reason } => LandOutcome::Refused { reason },
+        LandingResult::NoVerdict {
+            reason: reason @ LandingWait::SentAsPullRequest { .. },
+        } => LandOutcome::Sent {
+            reason: reason.to_string(),
+        },
+        LandingResult::NoVerdict { reason } => LandOutcome::Refused {
+            reason: reason.to_string(),
+        },
         LandingResult::Abandoned => LandOutcome::Refused {
             reason: "the change was abandoned".to_string(),
         },
@@ -152,23 +157,28 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
 /// Master, the writer's working copies and their landings, for a project named by its id.
 pub trait RegistryRepo: 'static {
     /// The text of `definitions/checks/flaky.toml` at master; `None` when there is none.
-    fn master_registry(&self, project: &str, cx: &mut App) -> Task<Result<Option<String>, String>>;
+    fn master_registry(
+        &self,
+        project: &str,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>, ChecksError>>;
     /// The change ids of the open (not landing) working copies `author` made.
     fn open_copies(
         &self,
         project: &str,
         author: &Author,
         cx: &mut App,
-    ) -> Result<Vec<String>, String>;
+    ) -> Result<Vec<String>, ChecksError>;
     /// Makes a working copy from master as `author`; its change id.
     fn create_copy(
         &self,
         project: &str,
         author: &Author,
         cx: &mut App,
-    ) -> Task<Result<String, String>>;
+    ) -> Task<Result<String, ChecksError>>;
     /// Writes `text` as the registry file of the working copy of `change_id`.
-    fn write_registry(&self, project: &str, change_id: &str, text: &str) -> Result<(), String>;
+    fn write_registry(&self, project: &str, change_id: &str, text: &str)
+    -> Result<(), ChecksError>;
     /// Lands the working copy of `change_id` (`LandMode::Land`).
     fn land(
         &self,
@@ -176,9 +186,14 @@ pub trait RegistryRepo: 'static {
         change_id: &str,
         meta: ChangeMeta,
         cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>>;
+    ) -> Task<Result<LandOutcome, ChecksError>>;
     /// Abandons the change `change_id` and removes its working copy.
-    fn discard(&self, project: &str, change_id: &str, cx: &mut App) -> Task<Result<(), String>>;
+    fn discard(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut App,
+    ) -> Task<Result<(), ChecksError>>;
     /// Whether the change `change_id`, sent as a pull request, still waits for it (neither
     /// landed nor abandoned). Answered from what the project keeps, so it holds across restarts.
     fn waits_for_request(
@@ -186,19 +201,19 @@ pub trait RegistryRepo: 'static {
         project: &str,
         change_id: &str,
         cx: &mut App,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, ChecksError>;
 }
 
 /// Writes the proof rows of a registry change; called before each landing of it.
 pub trait RegistryProof: 'static {
-    fn put_proof(&self, change: &RegistryChange, cx: &mut App) -> Result<(), String>;
+    fn put_proof(&self, change: &RegistryChange, cx: &mut App) -> Result<(), ChecksError>;
 }
 
 /// The proof seam until the engine supplies one: it writes nothing.
 pub struct NoProof;
 
 impl RegistryProof for NoProof {
-    fn put_proof(&self, _change: &RegistryChange, _cx: &mut App) -> Result<(), String> {
+    fn put_proof(&self, _change: &RegistryChange, _cx: &mut App) -> Result<(), ChecksError> {
         Ok(())
     }
 }
@@ -241,7 +256,7 @@ impl RegistryWriter {
         project: &str,
         change: RegistryChange,
         cx: &mut App,
-    ) -> Task<Result<Applied, String>> {
+    ) -> Task<Result<Applied, ChecksError>> {
         let repo = self.repo.clone();
         let proof = self.proof.clone();
         let serial = self.serial.clone();
@@ -259,8 +274,8 @@ impl RegistryWriter {
                 let master = cx
                     .update(|cx| repo.master_registry(&project, cx))
                     .await?
-                    .ok_or_else(|| NO_REGISTRY.to_string())?;
-                let Some(text) = edit_registry(&master, &change)? else {
+                    .ok_or(ChecksError::NoRegistry)?;
+                let Some(text) = edit_registry(&master, &change).map_err(failed)? else {
                     return Ok(Applied::Unchanged);
                 };
                 let change_id = cx
@@ -285,22 +300,31 @@ impl RegistryWriter {
                         return Ok(Applied::Sent { change_id, reason });
                     }
                     Ok(LandOutcome::MasterMoved { reason }) => reason,
-                    Ok(LandOutcome::Refused { reason }) | Err(reason) => {
+                    Ok(LandOutcome::Refused { reason }) => {
                         discard(&*repo, &project, &change_id, cx).await;
-                        return Err(reason);
+                        return Err(ChecksError::LandRefused(reason));
+                    }
+                    Err(error) => {
+                        discard(&*repo, &project, &change_id, cx).await;
+                        return Err(error);
                     }
                 };
                 discard(&*repo, &project, &change_id, cx).await;
                 if retried >= retries {
-                    return Err(format!(
-                        "master moved at every landing ({} tries): {reason}",
-                        retried + 1
-                    ));
+                    return Err(ChecksError::MasterMoved {
+                        tries: retried as usize + 1,
+                        reason,
+                    });
                 }
                 retried += 1;
             }
         })
     }
+}
+
+/// A registry text refusal as an error.
+fn failed(message: String) -> ChecksError {
+    ChecksError::Failed(anyhow::anyhow!(message))
 }
 
 /// Discards the working copy of `change_id`; a failure is logged, and the copy is found again at
@@ -320,9 +344,9 @@ fn first_error(text: &str) -> Option<String> {
 }
 
 /// Matches the `[[test]]` table of `check` and `key`.
-fn is_entry(table: &Table, check: &str, key: &str) -> bool {
-    table.get("check").and_then(Item::as_str) == Some(check)
-        && table.get("key").and_then(Item::as_str) == Some(key)
+fn is_entry(table: &Table, id: &FlakeId) -> bool {
+    table.get("check").and_then(Item::as_str) == Some(id.check.as_str())
+        && table.get("key").and_then(Item::as_str) == Some(id.key.as_str())
 }
 
 fn entry_table(entry: &Entry, spaced: bool) -> Table {
@@ -366,7 +390,8 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
     }
     let (registry, _) = flaky::parse(master);
     let (check, key) = (change.check(), change.key());
-    let current = registry.lookup(check, key);
+    let id = FlakeId::new(check, key);
+    let current = registry.lookup(&id, Platform::default());
     let mut doc: DocumentMut = master
         .parse()
         .map_err(|error| format!("flaky.toml is invalid: {error}"))?;
@@ -389,7 +414,7 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
             }
             let table = tests_mut(&mut doc)?
                 .iter_mut()
-                .find(|table| is_entry(table, check, key))
+                .find(|table| is_entry(table, &id))
                 .ok_or_else(|| format!("no [[test]] table for check `{check}` and key `{key}`"))?;
             table.insert("item", value(item.as_str()));
         }
@@ -400,7 +425,7 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
             let tests = tests_mut(&mut doc)?;
             let index = tests
                 .iter()
-                .position(|table| is_entry(table, check, key))
+                .position(|table| is_entry(table, &id))
                 .ok_or_else(|| format!("no [[test]] table for check `{check}` and key `{key}`"))?;
             tests.remove(index);
         }

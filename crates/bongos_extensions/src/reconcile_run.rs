@@ -5,12 +5,12 @@
 //! extensions directory without `git/` is left exactly as it is.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_core::lock::LockGuard;
 use bongos_extensions_model::{
     CheckoutSnapshot, ExtensionSnapshot, Fix, InstallRecord, LanguageList, Layout, ReadOutcome,
     RecordSnapshot, RecordState, Snapshot, SourceUrl, SymlinkSnapshot, SymlinkTarget,
@@ -46,7 +46,7 @@ struct Scan {
     /// Ids whose lock is held elsewhere.
     held: BTreeSet<String>,
     /// The locks taken, held until the reconcile ends.
-    _locks: Vec<File>,
+    _locks: Vec<LockGuard>,
 }
 
 impl Scan {
@@ -176,7 +176,7 @@ struct Locker<'a> {
     layout: &'a Layout,
     busy: &'a [String],
     tried: HashMap<String, bool>,
-    locks: Vec<File>,
+    locks: Vec<LockGuard>,
 }
 
 impl Locker<'_> {

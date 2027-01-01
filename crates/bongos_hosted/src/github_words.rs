@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::Forge;
 use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, OpenIssue, SyncOutcome};
 use bongos_hosted_model::budget::{Derived, Source, Value, derive};
 use bongos_hosted_model::dispatch::fair_rule;
 use bongos_hosted_model::generate::{GenerateOptions, fan_file, generate, header_hash};
+use bongos_hosted_model::github_request::GithubVerb;
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
@@ -58,25 +60,16 @@ pub const BRANCH_PROCESS: &str = "runs as bongos-headless github branch --projec
 pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
-/// The verbs of the word.
-pub const VERBS: [&str; 16] = [
-    "requirements",
-    "status",
-    "dispatch",
-    "job",
-    "finish",
-    "prepare",
-    "verify-job",
-    "branch",
-    "cache-key",
-    "warm",
-    "cache-budget",
-    "cache-prune",
-    "cache-place",
-    "cache-fit",
-    "release",
-    "clear-pause",
-];
+/// The verbs of the word: the names of [`GithubVerb::LISTED`], in its order.
+pub const VERBS: [&str; GithubVerb::LISTED.len()] = {
+    let mut verbs = [""; GithubVerb::LISTED.len()];
+    let mut at = 0;
+    while at < verbs.len() {
+        verbs[at] = GithubVerb::LISTED[at].as_str();
+        at += 1;
+    }
+    verbs
+};
 
 /// A verb that did not answer: the text for standard error and the exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +84,7 @@ pub struct Refusal {
 impl Refusal {
     fn refused(message: impl Into<String>) -> Self {
         Self {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: message.into(),
             report: false,
         }
@@ -99,7 +92,7 @@ impl Refusal {
 
     fn usage(message: impl Into<String>) -> Self {
         Self {
-            code: 2,
+            code: ExitClass::Usage.code(),
             message: message.into(),
             report: false,
         }
@@ -133,6 +126,10 @@ pub struct Loaded {
     /// The held tasks and the pause, from the one fresh read of `status`; `None` when none was
     /// read.
     pub held: Option<HeldView>,
+    /// The token section of the requirements ([`bongos_hosted_model::requirements::token_requirements`],
+    /// rendered), filled only while `workflows.scoped_tokens` is on; `None` leaves the output as
+    /// it was.
+    pub token_section: Option<String>,
 }
 
 /// The name prefix of a released-hold decision record (`hosted/released-...`).
@@ -420,8 +417,8 @@ pub fn answer(
     if in_transaction {
         return Err(Refusal::refused(AUTHORITY_REFUSAL));
     }
-    match verb {
-        "requirements" | "status" => {
+    match GithubVerb::parse(verb) {
+        Some(GithubVerb::Requirements | GithubVerb::Status) => {
             let json = parse_json_flag(verb, args)?;
             let loaded = load().map_err(Refusal::refused)?;
             if verb == "requirements" {
@@ -430,47 +427,63 @@ pub fn answer(
                 Ok(status_text(&loaded, json))
             }
         }
-        "prepare" | "give-back" | "preflight" | "progress" | "evidence-write" | "cancel-check"
-        | "firing" | "planned-pick" | "release" | "clear-pause" => {
-            Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
-        }
-        "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
-        "dispatch" => Err(Refusal::refused(format!(
+        Some(
+            GithubVerb::Prepare
+            | GithubVerb::GiveBack
+            | GithubVerb::Preflight
+            | GithubVerb::Progress
+            | GithubVerb::EvidenceWrite
+            | GithubVerb::CancelCheck
+            | GithubVerb::Firing
+            | GithubVerb::PlannedPick
+            | GithubVerb::Release
+            | GithubVerb::ClearPause,
+        ) => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
+        Some(GithubVerb::Job) => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
+        Some(GithubVerb::Dispatch) => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
         ))),
-        "verify-job" => Err(Refusal::refused(format!(
+        Some(GithubVerb::VerifyJob) => Err(Refusal::refused(format!(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
-        "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
-        "branch" => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
-        "cache-key" => Err(Refusal::refused(format!(
+        Some(GithubVerb::Finish) => {
+            Err(Refusal::refused(format!("github finish {FINISH_PROCESS}")))
+        }
+        Some(GithubVerb::Branch) => {
+            Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}")))
+        }
+        Some(GithubVerb::CacheKey) => Err(Refusal::refused(format!(
             "github cache-key {}",
             crate::cache_words::CACHE_KEY_PROCESS
         ))),
-        "warm" => Err(Refusal::refused(format!(
+        Some(GithubVerb::Warm) => Err(Refusal::refused(format!(
             "github warm {}",
             crate::warm_job::WARM_PROCESS
         ))),
-        "cache-budget" => Err(Refusal::refused(format!(
+        Some(GithubVerb::CacheBudget) => Err(Refusal::refused(format!(
             "github cache-budget {}",
             crate::cache_words::CACHE_BUDGET_PROCESS
         ))),
-        "cache-prune" => Err(Refusal::refused(format!(
+        Some(GithubVerb::CachePrune) => Err(Refusal::refused(format!(
             "github cache-prune {}",
             crate::cache_words::CACHE_PRUNE_PROCESS
         ))),
-        "cache-place" => Err(Refusal::refused(format!(
+        Some(GithubVerb::CachePlace) => Err(Refusal::refused(format!(
             "github cache-place {}",
             crate::cache_words::CACHE_PLACE_PROCESS
         ))),
-        "cache-fit" => Err(Refusal::refused(format!(
+        Some(GithubVerb::CacheFit) => Err(Refusal::refused(format!(
             "github cache-fit {}",
             crate::cache_words::CACHE_FIT_PROCESS
         ))),
-        other => Err(Refusal::usage(format!(
-            "github {other} is not a verb; try {}",
-            VERBS.join(", ")
-        ))),
+        // The verbs the host serves on its own (`evidence`, `healing`, `run-live`) and any other
+        // name are not verbs of the word.
+        Some(GithubVerb::Evidence | GithubVerb::Healing | GithubVerb::RunLive) | None => {
+            Err(Refusal::usage(format!(
+                "github {verb} is not a verb; try {}",
+                VERBS.join(", ")
+            )))
+        }
     }
 }
 
@@ -517,9 +530,17 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
     let text = scrub.text(&if json {
         render_json_by_hand(&list)
     } else if list.is_empty() {
-        "no hosted lane kind is declared; nothing is required\n".to_string()
+        let mut empty = "no hosted lane kind is declared; nothing is required\n".to_string();
+        if let Some(section) = &loaded.token_section {
+            empty.push_str(section);
+        }
+        empty
     } else {
-        bongos_hosted_model::requirements::render_grouped(&list)
+        let mut grouped = bongos_hosted_model::requirements::render_grouped(&list);
+        if let Some(section) = &loaded.token_section {
+            grouped.push_str(section);
+        }
+        grouped
     });
     // The last verify is not read here (no record of it is passed in), so it never decides.
     let decided: Vec<Requirement> = list
@@ -531,7 +552,7 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
         == bongos_hosted_model::requirements::ExitClass::Fail
     {
         return Err(Refusal {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: text,
             report: true,
         });
@@ -569,12 +590,18 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
                 "unit_minutes": hosted.timing.unit_minutes,
                 "max_limit_ends": hosted.timing.max_limit_ends,
+                "max_give_backs": hosted.timing.max_give_backs,
+                "max_failed_starts": hosted.timing.max_failed_starts,
             },
             "self_healing": {
                 "enabled": hosted.self_healing.enabled,
                 "heal_wait_minutes": hosted.self_healing.heal_wait_minutes,
             },
         });
+        if !hosted.timing.unit_minutes_by_kind.is_empty() {
+            doc["timing"]["unit_minutes_by_kind"] =
+                serde_json::json!(hosted.timing.unit_minutes_by_kind);
+        }
         if hosted.caps.fan_out > 0 {
             doc["caps"]["fan_out"] = hosted.caps.fan_out.into();
         }
@@ -618,6 +645,21 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         let waits = fix_waits(loaded);
         if !waits.is_empty() {
             doc["fix_waits"] = serde_json::json!(waits);
+        }
+        let holds = kind_holds(loaded);
+        if !holds.is_empty() {
+            doc["kind_holds"] = holds
+                .iter()
+                .map(|hold| {
+                    serde_json::json!({
+                        "kind": hold.kind,
+                        "reason": hold.reason,
+                        "failed": hold.failed,
+                        "text": hold.text(),
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
         }
         if !loaded.budget.sides.is_empty() {
             doc["side_waits"] = loaded
@@ -726,6 +768,9 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     for wait in fix_waits(loaded) {
         out.push_str(&format!("fix {wait}\n"));
     }
+    for hold in kind_holds(loaded) {
+        out.push_str(&format!("held: {}\n", hold.text()));
+    }
     out.push_str(&alerts_text(loaded));
     if let Some(held) = &loaded.held {
         for line in held.lines(hosted.timing.max_pause_minutes, loaded.now) {
@@ -743,6 +788,15 @@ fn fix_waits(loaded: &Loaded) -> &[String] {
         .pass
         .as_ref()
         .map_or(&[], |pass| pass.fix_waits.as_slice())
+}
+
+/// The kinds the last pass held by their own runs' failures.
+fn kind_holds(loaded: &Loaded) -> &[bongos_hosted_model::dispatch::KindHold] {
+    loaded
+        .budget
+        .pass
+        .as_ref()
+        .map_or(&[], |pass| pass.kind_holds.as_slice())
 }
 
 /// The derived caps of the plan's kinds, when the job budget is on.
@@ -925,18 +979,20 @@ fn alerts_of(loaded: &Loaded) -> Option<(String, Option<&AlertsRecord>)> {
     Some((repository, record))
 }
 
+fn core_age(now: u64, then: u64, style: bongos_core::time::AgeStyle) -> String {
+    let timestamp = |seconds: u64| {
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(seconds).unwrap_or(i64::MAX))
+    };
+    bongos_core::time::format_age(timestamp(then), timestamp(now), style)
+}
+
 fn minutes_ago(now: u64, at: u64) -> String {
-    format!("{} min ago", now.saturating_sub(at) / 60)
+    core_age(now, at, bongos_core::time::AgeStyle::Minutes)
 }
 
 /// How long an issue has been open: whole hours, or minutes under an hour.
 fn open_for(now: u64, opened_at: u64) -> String {
-    let seconds = now.saturating_sub(opened_at);
-    if seconds >= 3600 {
-        format!("{} h", seconds / 3600)
-    } else {
-        format!("{} min", seconds / 60)
-    }
+    core_age(now, opened_at, bongos_core::time::AgeStyle::HoursOrMinutes)
 }
 
 fn alert_line(issue: &OpenIssue, now: u64) -> String {

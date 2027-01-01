@@ -16,6 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+bongos_core.workspace = true
 collections.workspace = true
 futures.workspace = true
 gpui.workspace = true

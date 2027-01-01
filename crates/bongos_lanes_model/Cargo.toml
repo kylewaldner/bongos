@@ -13,6 +13,8 @@ path = "src/bongos_lanes_model.rs"
 doctest = false
 
 [dependencies]
+bongos_definition_reader.workspace = true
+bongos_pools_model.workspace = true
 bongos_work_model.workspace = true
 bongos_workflow_model.workspace = true
 serde.workspace = true

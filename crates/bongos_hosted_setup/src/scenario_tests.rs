@@ -22,8 +22,8 @@ use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, TrustedApprovers, sign_protected_change_with,
 };
 use bongos_engine_cli::lanes_cli::{
-    Env, Outcome, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session,
-    StartFailure, WriterInfo, execute,
+    CheckoutInfo, Machine as EnvMachine, Outcome, PersonProof, ProjectRef, ProofFailure,
+    ReadOutput, RequestError, Session, StartFailure, Writer, WriterInfo, execute,
 };
 use bongos_forge::{CallOptions, RepoRef};
 use bongos_hosted::dispatch::Records;
@@ -215,7 +215,7 @@ impl Machine<'_> {
                 nonce: &self.nonce("plan"),
                 method: ProofMethod::Keyring,
                 input: &world.input,
-                forge: &*world.hub,
+                forge: world.hub.forge(),
                 env: &*world.env,
             });
             return match plan {
@@ -235,7 +235,7 @@ impl Machine<'_> {
             nonce: &self.nonce("plan"),
             method: ProofMethod::Keyring,
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             clock: &clock(),
             limits: ApiLimits::default(),
             list_workflows: &|repo| hub.list(repo),
@@ -265,7 +265,7 @@ impl Machine<'_> {
                 on: args[4] == "on",
                 line,
                 input: &world.input,
-                forge: &**hub,
+                forge: hub.forge(),
                 writes_for: &*writes,
                 records: &Records::new(),
                 env: &*world.env,
@@ -282,7 +282,7 @@ impl Machine<'_> {
             project_id: PROJECT_ID,
             line,
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &*writes,
             clock: &clock(),
             limits: ApiLimits::default(),
@@ -340,10 +340,17 @@ impl Machine<'_> {
                 now: 0,
                 alerts: None,
                 held: None,
+                token_section: None,
             })
         };
         Ok(
-            match answer("requirements", &args[2..], false, loaded, &*self.world.hub) {
+            match answer(
+                "requirements",
+                &args[2..],
+                false,
+                loaded,
+                self.world.hub.forge(),
+            ) {
                 Ok(text) => ReadOutput {
                     code: 0,
                     stdout: text,
@@ -359,7 +366,7 @@ impl Machine<'_> {
     }
 }
 
-impl Env for Machine<'_> {
+impl EnvMachine for Machine<'_> {
     fn lanes_enabled(&self) -> bool {
         true
     }
@@ -386,6 +393,60 @@ impl Env for Machine<'_> {
         PathBuf::from("/elsewhere")
     }
 
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        Some("y\n".to_string())
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        self.vars.get(name).cloned()
+    }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+        None
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        None
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        None
+    }
+
+    fn show(&self, _text: &str) -> bool {
+        false
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+    fn github_job_budget(&self) -> bool {
+        true
+    }
+}
+
+impl Writer for Machine<'_> {
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         None
     }
@@ -419,26 +480,6 @@ impl Env for Machine<'_> {
     ) -> Result<ReadOutput, String> {
         assert_eq!(args[0], "hosted-setup");
         self.apply(args, input)
-    }
-
-    fn work_enabled(&self) -> bool {
-        true
-    }
-
-    fn project_repository_enabled(&self) -> bool {
-        true
-    }
-
-    fn now(&self) -> String {
-        "2027-01-15T09:00:00+00:00".to_string()
-    }
-
-    fn record_miss(&self, _line: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn ask(&self, _question: &str) -> Option<String> {
-        Some("y\n".to_string())
     }
 
     fn person_proof(
@@ -482,10 +523,6 @@ impl Env for Machine<'_> {
             mode: proof.mode,
         })
         .map_err(ProofFailure::Refused)
-    }
-
-    fn var(&self, name: &str) -> Option<String> {
-        self.vars.get(name).cloned()
     }
 }
 
@@ -797,7 +834,7 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
             nonce: "direct-1",
             method: ProofMethod::Paired,
             input: &scenario.world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             clock: &clock(),
             limits: ApiLimits::default(),
             list_workflows: &|repo| hub.list(repo),

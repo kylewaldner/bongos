@@ -14,8 +14,8 @@ use crate::test_support::{add_buffer_editor, add_text_editor, move_cursor, paint
 use crate::visible::{Candidate, Mode, collect};
 
 /// A workspace whose editors get the emacs commands (C-x C-x among them).
-async fn emacs_setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-    let (workspace, cx) = setup(cx).await;
+async fn emacs_setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+    let (workspace, mut cx) = setup(cx).await;
     cx.update(|_, cx| bongos_emacs::init(cx));
     (workspace, cx)
 }
@@ -130,7 +130,8 @@ fn scroll(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> gpui::Point<f6
 
 #[gpui::test]
 async fn a_jump_in_the_same_pane_moves_the_caret_and_c_x_c_x_returns(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let editor = only_editor(&workspace, "one two three four", cx);
     focus(&editor, cx);
     paint(cx);
@@ -157,7 +158,8 @@ async fn a_jump_in_the_same_pane_moves_the_caret_and_c_x_c_x_returns(cx: &mut Te
 
 #[gpui::test]
 async fn with_mark_mode_on_a_jump_extends_the_region_and_keeps_the_mark(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let editor = only_editor(&workspace, "one two three four", cx);
     focus(&editor, cx);
     cx.update(|window, cx| {
@@ -185,7 +187,8 @@ async fn with_mark_mode_on_a_jump_extends_the_region_and_keeps_the_mark(cx: &mut
 
 #[gpui::test]
 async fn three_cursors_collapse_to_one_at_the_target(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let editor = only_editor(&workspace, "one two three four", cx);
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
@@ -210,7 +213,8 @@ async fn three_cursors_collapse_to_one_at_the_target(cx: &mut TestAppContext) {
 async fn a_jump_to_another_pane_focuses_it_and_the_origin_keeps_its_primary(
     cx: &mut TestAppContext,
 ) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let (center, left, right) = two_panes(&workspace, "alpha beta gamma", "delta epsilon", cx);
     cx.update(|window, cx| {
         left.update(cx, |editor, cx| {
@@ -252,7 +256,8 @@ async fn a_jump_to_another_pane_focuses_it_and_the_origin_keeps_its_primary(
 async fn with_one_buffer_in_both_panes_c_x_c_x_in_the_target_returns_to_the_origin(
     cx: &mut TestAppContext,
 ) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let (left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let buffer = MultiBuffer::build_simple("one two three four", cx);
@@ -277,7 +282,8 @@ async fn with_one_buffer_in_both_panes_c_x_c_x_in_the_target_returns_to_the_orig
 
 #[gpui::test]
 async fn a_line_target_lands_at_column_zero_even_after_an_edit(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let editor = only_editor(&workspace, "first line\n    second line\nthird", cx);
     cx.update(|window, cx| move_cursor(&editor, 3, window, cx));
     paint(cx);
@@ -321,7 +327,8 @@ async fn a_line_target_lands_at_column_zero_even_after_an_edit(cx: &mut TestAppC
 
 #[gpui::test]
 async fn a_jump_scrolls_no_pane_and_edits_no_text(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let tall = (0..200)
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
@@ -357,7 +364,8 @@ async fn a_jump_scrolls_no_pane_and_edits_no_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_target_whose_pane_closed_changes_nothing(cx: &mut TestAppContext) {
-    let (workspace, cx) = emacs_setup(cx).await;
+    let (workspace, mut cx) = emacs_setup(cx).await;
+    let cx = &mut cx;
     let (center, left, right) = two_panes(&workspace, "alpha beta", "gamma delta", cx);
     cx.update(|window, cx| {
         left.update(cx, |editor, cx| {

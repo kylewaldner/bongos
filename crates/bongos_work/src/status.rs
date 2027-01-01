@@ -229,61 +229,13 @@ impl StatusItemView for SourceNoteStatus {
 mod source_note_tests {
     use std::sync::Arc;
 
-    use bongos_project_repo::{
-        EngineEnvironment, HandoffSide, LandingRoute, LoadedProject, LocalAuthority, Missing,
-        ProjectRepo, RefreshReport, SharedLocks, SharedWrites,
-    };
-    use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance};
-    use gpui::{AppContext as _, Task, TestAppContext};
+    use bongos_project_repo::test_support::FakeAuthority;
+    use bongos_project_repo::{LoadedProject, LocalAuthority, ProjectRepo};
+    use bongos_project_repo_model::authority::{EngineId, Provenance};
+    use gpui::{AppContext as _, TestAppContext};
 
     use super::SourceNoteStatus;
     use crate::OpenProjectRepos;
-
-    /// A system that says where its values come from, with the rest as the local one's.
-    struct Noted {
-        inner: LocalAuthority,
-        provenance: Provenance,
-        down: Option<Option<u64>>,
-    }
-
-    impl bongos_project_repo::AuthoritySystem for Noted {
-        fn engine_id(&self) -> &EngineId {
-            self.inner.engine_id()
-        }
-        fn record(&self) -> &AuthorityRecord {
-            self.inner.record()
-        }
-        fn sentence(&self) -> String {
-            self.inner.sentence()
-        }
-        fn shared(&self) -> SharedWrites {
-            self.inner.shared()
-        }
-        fn landing(&self) -> LandingRoute {
-            self.inner.landing()
-        }
-        fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
-            None
-        }
-        fn provenance(&self, _namespace: &str) -> Provenance {
-            self.provenance
-        }
-        fn remote_unreachable(&self) -> Option<Option<u64>> {
-            self.down
-        }
-        fn approvals_here(&self) -> bool {
-            false
-        }
-        fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<Missing>> {
-            self.inner.readiness(env)
-        }
-        fn refresh(&self) -> Task<anyhow::Result<RefreshReport>> {
-            self.inner.refresh()
-        }
-        fn handoff(&self) -> Arc<dyn HandoffSide> {
-            self.inner.handoff()
-        }
-    }
 
     fn open_project(
         authority: Option<(Provenance, Option<Option<u64>>)>,
@@ -293,11 +245,15 @@ mod source_note_tests {
         let repo: ProjectRepo = crate::seam_tests::project_repo(root.path());
         let engine = EngineId::new("laptop").unwrap();
         match authority {
-            Some((provenance, down)) => repo.use_authority(Arc::new(Noted {
-                inner: LocalAuthority::new(engine, Default::default()),
-                provenance,
-                down,
-            })),
+            Some((provenance, down)) => {
+                let mut fake = FakeAuthority::new(LocalAuthority::new(engine, Default::default()))
+                    .provenance(provenance)
+                    .approvals_here(false);
+                if let Some(last_fetch) = down {
+                    fake = fake.down(last_fetch);
+                }
+                repo.use_authority(Arc::new(fake))
+            }
             None => repo.use_authority(Arc::new(LocalAuthority::new(engine, Default::default()))),
         }
         cx.update(|cx| OpenProjectRepos::list_for_test(LoadedProject::new(repo), cx));

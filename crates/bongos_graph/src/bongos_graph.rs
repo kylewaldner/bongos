@@ -44,23 +44,21 @@ pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
 pub mod status;
+pub mod switch;
 pub mod validate_hook;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
-    outcome_problems, project_hooks_or_install,
+    ApprovalHooks, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, install_contributor,
+    project_hooks_or_install, refusal_diagnostics,
 };
 use bongos_work_engine::TaskStartHooks;
-use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
-use bongos_workflow_model::ValidationHook;
 use gpui::App;
 
 pub use documents::Documents;
@@ -70,45 +68,37 @@ pub use records::Records;
 pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
-
-/// Whether graph edits are registered now; the validation check, the approval hook and the
-/// summary lines read it.
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// Whether graph edits are on now.
-pub fn is_on() -> bool {
-    ON.load(Ordering::SeqCst)
-}
+pub use switch::is_on;
 
 /// The setting that turns graph edits on.
 const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
 
-/// Adds the rebalancer check of workflow validation, the check of a `projects` scope (while
-/// `graph_edits.enabled` is on in `settings`), the names of the landing checks this crate registers and the `rebalance` amending check
-/// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    contribute_with(set, settings, OpenProjectRepos::default());
-}
+/// The rules of graph edits as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "graph",
+    contribute,
+};
 
-/// [`contribute`], the `projects` check resolving names against `projects`.
-pub fn contribute_with(
-    set: &mut DefinitionRuleSet,
-    settings: &CheckSettings,
-    projects: OpenProjectRepos,
-) {
-    set.add_hook(ValidationHook::new(validate_hook::check_rebalancer));
-    if settings.bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
-        set.add_hook(validate_hook::projects_hook(projects));
+/// Adds the rebalancer check of workflow validation, the check of a `projects` scope (while
+/// `graph_edits.enabled` is on in the context's settings and the context holds the open
+/// projects), the names of the landing checks this crate registers and the `rebalance` amending check
+/// with its stamp path to `set`, whatever the settings say: they are registered in every app.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    set.add_fn_hook(validate_hook::check_rebalancer);
+    if context.settings().bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
+        if let Some(open) = context.open_projects() {
+            set.add_hook(validate_hook::projects_hook(open.clone()));
+        }
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
-    set.add_tree_check(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
+    set.add_tree_rule(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
         let Some(project) = files.definitions().and_then(|tree| tree.project) else {
             return Vec::new();
         };
-        outcome_problems(
+        refusal_diagnostics(
             review_checks::GRAPH_SETTINGS_CHECK,
-            &review_checks::settings_outcome(&project),
+            review_checks::settings_problems(&project),
         )
     });
     set.add_check_name(repos_check::REPOSITORIES_CHECK);
@@ -138,6 +128,7 @@ pub fn init(cx: &mut App) {
     project_hooks_or_install(cx)
         .state_exporters
         .push(Arc::new(repos_export::ReposExporter));
+    set_open_projects(cx);
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
@@ -241,9 +232,7 @@ fn register_rebalancer(cx: &mut App) {
         bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
         cx,
     );
-    let mut rules = DefinitionRuleSet::new();
-    rules.add_hook(ValidationHook::new(validate_hook::check_rebalancer));
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
 }
 
 /// The names of this machine's `work.repositories`, following the settings.
@@ -261,9 +250,16 @@ fn machine_repositories(cx: &mut App) -> MachineRepositories {
     machine
 }
 
+/// Gives the rules the open projects of this machine, read from the app's list each time a hook
+/// asks.
+fn set_open_projects(cx: &mut App) {
+    let projects = bongos_work_engine::project_repos::OpenProjectRepos::global(cx);
+    bongos_project_repo::set_open_projects(validate_hook::open_projects_of(projects), cx);
+}
+
 fn follow_enabled(cx: &mut App) {
     let enabled = GraphEditsSettings::get_global(cx).enabled;
-    if enabled == ON.load(Ordering::SeqCst) && (!enabled || GraphEditSinks::is_set(cx)) {
+    if enabled == is_on() && (!enabled || GraphEditSinks::is_set(cx)) {
         return;
     }
     if enabled {
@@ -283,17 +279,12 @@ pub fn enable(sink: GraphEdits, cx: &mut App) {
         Rc::new(status::GraphNeedsYou(pending)),
         cx,
     );
-    DefinitionFolders::register_hook(
-        validate_hook::projects_hook(OpenProjectRepos::global(cx)),
-        cx,
-    );
-    ON.store(true, Ordering::SeqCst);
+    switch::set_on(true);
 }
 
 /// Unregisters the sink and the needs-you source; the validation check reports nothing.
 pub fn disable(cx: &mut App) {
-    ON.store(false, Ordering::SeqCst);
-    DefinitionFolders::unregister_hook(&ValidationHook::new(validate_hook::check_projects), cx);
+    switch::set_on(false);
     GraphEditSinks::clear(cx);
     NeedsYouRegistry::remove_source(status::NEEDS_YOU_SOURCE, cx);
 }

@@ -3,6 +3,7 @@
 //! in `cx.background_spawn`. Text is searched in line-aligned windows so a search can stop between
 //! them when its [`Cancel`] is set. Deleted diff hunks are not searched.
 
+use bongos_core::cancel::CancelToken;
 use bongos_isearch_model::{Compiled, Direction, SearchSpec, compile, window};
 use futures::executor::block_on;
 use language::{Bias, BufferSnapshot, Point};
@@ -11,7 +12,6 @@ use project::search::SearchQuery;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use util::paths::PathMatcher;
 
@@ -22,7 +22,7 @@ const COUNT_PIECE: usize = 64 * 1024;
 
 /// A cancel flag shared between the requester and a running search. Clones share the flag.
 #[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(CancelToken);
 
 impl Cancel {
     pub fn new() -> Self {
@@ -30,11 +30,11 @@ impl Cancel {
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancel();
     }
 
     pub fn is_canceled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.is_cancelled()
     }
 }
 

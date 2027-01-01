@@ -1,0 +1,16 @@
+schema = 1
+name = "scoped"
+start = "work"
+
+[graph_edits]
+scope = "projects"
+projects = ["Ghost", "Invoicing"]
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+output = { edits = { type = "graph_edits" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

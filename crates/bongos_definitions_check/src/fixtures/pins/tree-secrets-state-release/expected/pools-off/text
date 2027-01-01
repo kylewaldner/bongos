@@ -1,0 +1,34 @@
+Definitions
+definitions/project.toml: declarations-valid: code_repository.x is not in the project's repositories
+definitions/project.toml: declarations-valid: code_repository.x: merge_method must be squash, merge or rebase
+definitions/project.toml:6: release-pin: release version "v1" must be three dot-separated numbers like "0.4.7", without a leading v or leading zeros
+definitions/tasks/a/task.toml:6: secrets: matches the secret pattern AKIA[0-9A-Z]{16}
+
+Depends on this machine
+definitions: references: a: todo go names workflow nowhere, which does not exist (the profile and user workflow layers were not read)
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  profile-layer
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+5 problems (definitions 4, machine 1, hosted offline 0)

@@ -55,9 +55,9 @@ use bongos_confine::{
     protected::{ProtectedKind, ProtectedLocations},
 };
 use bongos_project_repo::{
-    ApprovalBasis, ClientKind, Git, HostBoundary, Identity, Location, MAIN_BRANCH,
-    NEEDS_A_SIGNED_APPROVAL, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, RepoReply,
-    StateApplyHooks, StateHandle, StateStore, peer_identity,
+    ApprovalBasis, ClientKind, Git, HostBoundary, Identity, Location, MAIN_BRANCH, PeerIdentity,
+    PersonClaim, ProjectRepo, RepoCommand, RepoError, RepoReply, StateApplyHooks, StateHandle,
+    StateStore, peer_identity,
 };
 use bongos_project_repo_model::{Author, layout::STATE_DB_FILE};
 use chrono::{DateTime, Utc};
@@ -1054,7 +1054,7 @@ fn planted_row(fixture: &Fixture, link: &mut HostLink) {
 fn unsigned_socket_approve(fixture: &Fixture, link: &mut HostLink) {
     assert_eq!(
         link.approve(fixture, None),
-        Err(NEEDS_A_SIGNED_APPROVAL.to_string())
+        Err(RepoError::NeedsSignedApproval.to_string())
     );
     // The claim is kept unsigned and counts for nothing.
     let rows = fixture.project.approvals(&fixture.change_id).unwrap();
@@ -1125,7 +1125,7 @@ fn untrusted_key(fixture: &Fixture, link: &mut HostLink) {
 
     assert_eq!(
         link.approve(fixture, Some(untrusted_line)),
-        Err(NEEDS_A_SIGNED_APPROVAL.to_string())
+        Err(RepoError::NeedsSignedApproval.to_string())
     );
     // Only the claim is kept: it does not carry the line, and counts for nothing.
     let rows = fixture.project.approvals(&fixture.change_id).unwrap();

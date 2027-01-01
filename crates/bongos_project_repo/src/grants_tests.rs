@@ -540,10 +540,13 @@ fn a_grant_recorded_before_the_handoff_is_not_honored_under_github() {
     .unwrap();
     assert_eq!(stored_grants(&host), 1);
 
-    crate::approval_tests::ApprovalsElsewhere::open(&host);
+    crate::approval_tests::approvals_elsewhere(&host);
     let reason = waits_for_a_person(&host, &change_id, engine_request("lane", &lane));
     assert!(reason.starts_with("waiting for approval"), "{reason}");
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
     assert!(host.approvals(&change_id).unwrap().is_empty());
     assert_eq!(stored_grants(&host), 1, "the grant itself is kept");
 }

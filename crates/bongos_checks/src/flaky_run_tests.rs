@@ -16,7 +16,9 @@ use bongos_checks_model::effective::{Declared, Row, Source};
 use bongos_checks_model::evidence::{
     CheckState, Current, EvidenceRecord, Params, RowStatus, Scope, StartedBy, TreeKind, row_status,
 };
-use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::verdict::{Exit, NoVerdictReason, Verdict};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use futures::executor::block_on;
@@ -31,8 +33,8 @@ use crate::flaky_run::{
 use crate::pin::Pin;
 use crate::pools::CheckClock;
 use crate::pools_tests::FakeClock;
-use crate::process::StopHandle;
 use crate::test_support::{commit_everything, fixture_project, record};
+use bongos_core::cancel::CancelToken;
 
 const TASK: &str = "l1";
 const TREE: &str = "tree-1";
@@ -211,7 +213,7 @@ fn classify(
     enabled: bool,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
-    stop: &StopHandle,
+    stop: &CancelToken,
     mut answer: impl FnMut(&Params) -> Option<Answer>,
 ) -> (Classified, Vec<(Params, StartedBy)>) {
     classify_on(
@@ -242,7 +244,7 @@ fn classify_parameterized(
         &FakeClock::manual(),
         decl,
         failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params, _| std::future::ready(answer(params)),
     )
 }
@@ -263,7 +265,7 @@ fn classify_slices(
         &FakeClock::manual(),
         decl,
         failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params, _| std::future::ready(answer(params)),
     )
 }
@@ -279,8 +281,8 @@ fn classify_on<Fut>(
     clock: &FakeClock,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
-    stop: &StopHandle,
-    answer: impl FnMut(&Params, &StopHandle) -> Fut,
+    stop: &CancelToken,
+    answer: impl FnMut(&Params, &CancelToken) -> Fut,
 ) -> (Classified, Vec<(Params, StartedBy)>)
 where
     Fut: Future<Output = Option<Answer>>,
@@ -300,8 +302,8 @@ fn classify_by<Fut>(
     rerun_by: Option<Instant>,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
-    stop: &StopHandle,
-    mut answer: impl FnMut(&Params, &StopHandle) -> Fut,
+    stop: &CancelToken,
+    mut answer: impl FnMut(&Params, &CancelToken) -> Fut,
 ) -> (Classified, Vec<(Params, StartedBy)>)
 where
     Fut: Future<Output = Option<Answer>>,
@@ -445,7 +447,7 @@ fn two_registered_tests_rerun_and_pass_and_the_check_passes_with_the_note() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY, REFUND]);
-    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         pass()
     });
     let outcome = written(classified);
@@ -505,7 +507,7 @@ fn a_registered_test_failing_alone_fails_the_check() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if key_of(params) == RETRY {
                 fail(RETRY)
@@ -536,7 +538,7 @@ fn an_unregistered_test_failing_alone_at_the_tip_is_a_regression() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &["billing::invoice"]);
-    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         fail("billing::invoice")
     });
     let outcome = written(classified);
@@ -565,7 +567,7 @@ fn a_working_copy_registry_edit_changes_nothing() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) { base_pass() } else { pass() }
         },
@@ -585,7 +587,7 @@ fn rerun_output_text_claiming_a_pass_is_ignored() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY]);
-    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, _) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         Some(Answer {
             summary: Some("PASS: every test passed".to_string()),
             ..fail(RETRY).unwrap()
@@ -606,13 +608,13 @@ fn a_cancel_mid_rerun_leaves_a_failing_record_that_the_next_run_classifies() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY, REFUND]);
-    let stop = StopHandle::default();
+    let stop = CancelToken::default();
     let mut calls = 0;
     let (classified, asked) = classify(&fx, true, &decl, &failed, &stop, |_| {
         calls += 1;
         if calls == 2 {
             // Cancelled while the second rerun runs.
-            stop.stop();
+            stop.cancel();
             return Some(Answer {
                 verdict: Verdict::NoVerdict(NoVerdictReason::Cancelled),
                 failing: Vec::new(),
@@ -634,7 +636,7 @@ fn a_cancel_mid_rerun_leaves_a_failing_record_that_the_next_run_classifies() {
         true,
         &decl,
         &stored_failed(&fx),
-        &StopHandle::default(),
+        &CancelToken::default(),
         |_| pass(),
     );
     let outcome = written(classified);
@@ -652,7 +654,7 @@ fn no_registry_at_the_pin_runs_as_on_main() {
     // A registry in the master checkout's files that was never committed is not at the pin.
     write_registry(&fx.repo.location().repository, REGISTRY);
     let failed = failed(&fx, &[RETRY]);
-    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         pass()
     });
     assert_eq!(classified, Classified::NotApplicable);
@@ -666,7 +668,7 @@ fn the_setting_off_runs_as_on_main() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY]);
-    let (classified, asked) = classify(&fx, false, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, asked) = classify(&fx, false, &decl, &failed, &CancelToken::default(), |_| {
         pass()
     });
     assert_eq!(classified, Classified::NotApplicable);
@@ -691,7 +693,7 @@ fn a_check_the_registry_cannot_judge_runs_as_on_main() {
     };
     for decl in [disabled, no_result_file] {
         let (classified, asked) =
-            classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+            classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
                 pass()
             });
         assert_eq!(classified, Classified::NotApplicable, "{decl:?}");
@@ -715,7 +717,7 @@ fn a_check_the_registry_cannot_judge_runs_as_on_main() {
         true,
         &decl(),
         &parameterized,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |_| pass(),
     );
     assert_eq!(classified, Classified::NotApplicable);
@@ -729,7 +731,7 @@ fn a_check_the_registry_cannot_judge_runs_as_on_main() {
         true,
         &decl(),
         &in_broken,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |_| pass(),
     );
     assert_eq!(classified, Classified::NotApplicable);
@@ -748,7 +750,7 @@ fn a_rerun_with_no_verdict_is_inconclusive_and_the_check_fails() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if key_of(params) == RETRY {
                 Some(Answer {
@@ -785,7 +787,7 @@ fn a_failed_record_without_its_outcome_counts_as_failing_and_is_classified_next(
     let failed = failed(&fx, &[RETRY]);
     assert_eq!(status(&fx, &decl), RowStatus::Failing);
 
-    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, _) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         pass()
     });
     written(classified);
@@ -800,13 +802,13 @@ fn a_failed_record_without_its_outcome_counts_as_failing_and_is_classified_next(
         true,
         &decl,
         &stored_failed(&fx),
-        &StopHandle::default(),
+        &CancelToken::default(),
         |_| pass(),
     );
     assert_eq!(classified, Classified::NotApplicable);
     assert!(asked.is_empty());
     // Nor when the caller still holds the record as it was before its outcome.
-    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, _) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         fail(RETRY)
     });
     assert_eq!(classified, Classified::NotApplicable);
@@ -818,7 +820,7 @@ fn a_tree_change_while_rerunning_leaves_the_tests_unclassified() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY, REFUND]);
-    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
         Some(Answer {
             tree_key: "tree-2".to_string(),
             ..pass().unwrap()
@@ -841,7 +843,7 @@ fn a_test_passing_alone_at_the_tip_and_the_base_is_a_first_time_flake() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) { base_pass() } else { pass() }
         },
@@ -892,7 +894,7 @@ fn a_test_passing_at_the_tip_and_failing_at_the_base_is_unclassified() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) {
                 Some(Answer {
@@ -928,7 +930,7 @@ fn more_unregistered_failures_than_the_cap_run_no_base_rerun_and_are_not_accepte
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) { base_pass() } else { pass() }
         },
@@ -952,7 +954,7 @@ fn past_the_cap_a_tip_failure_is_still_a_regression() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if key_of(params) == LEDGER {
                 fail(LEDGER)
@@ -983,7 +985,7 @@ fn two_first_time_flakes_past_a_cap_of_one_are_not_accepted() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) { base_pass() } else { pass() }
         },
@@ -1015,7 +1017,7 @@ fn first_time_flakes_past_the_cap_are_not_accepted_in_the_order_of_the_failing_l
             .map(|key| TestOutcome {
                 check: CHECK.to_string(),
                 key: key.to_string(),
-                signature: flaky::signature(CHECK, key),
+                signature: Registry::signature(&FlakeId::new(CHECK, key), Platform::default()),
                 verdict: if *key == RETRY {
                     TestVerdict::KnownNotRerun
                 } else {
@@ -1035,8 +1037,8 @@ fn first_time_flakes_past_the_cap_are_not_accepted_in_the_order_of_the_failing_l
 /// when it was stopped meanwhile. The stop handles of the base reruns, in order.
 fn timed_reruns(
     clock: Rc<FakeClock>,
-    stops: Rc<RefCell<Vec<StopHandle>>>,
-) -> impl FnMut(&Params, &StopHandle) -> std::pin::Pin<Box<dyn Future<Output = Option<Answer>>>> {
+    stops: Rc<RefCell<Vec<CancelToken>>>,
+) -> impl FnMut(&Params, &CancelToken) -> std::pin::Pin<Box<dyn Future<Output = Option<Answer>>>> {
     move |params, stop| {
         if !is_base(params) {
             clock.advance(Duration::from_secs(5 * 60));
@@ -1049,7 +1051,7 @@ fn timed_reruns(
             clock.advance(Duration::from_secs(6 * 60));
             // Whatever watches the time runs while this rerun is still running.
             yield_once().await;
-            if stop.is_stopped() {
+            if stop.is_cancelled() {
                 cancelled()
             } else {
                 base_pass()
@@ -1073,7 +1075,7 @@ fn on_the_hosted_runner_the_base_phase_is_stopped_at_its_budget() {
         &clock,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         timed_reruns(clock.clone(), stops.clone()),
     );
     let outcome = written(classified);
@@ -1081,8 +1083,8 @@ fn on_the_hosted_runner_the_base_phase_is_stopped_at_its_budget() {
     // is stopped at 10 while it runs, and no other starts.
     assert_eq!(base_asked(&asked).len(), 2);
     let stops = stops.borrow();
-    assert!(!stops[0].is_stopped());
-    assert!(stops[1].is_stopped(), "the running base rerun is stopped");
+    assert!(!stops[0].is_cancelled());
+    assert!(stops[1].is_cancelled(), "the running base rerun is stopped");
     let why = budget_reached(10);
     assert_eq!(why, "base reruns stopped at the 10 minute budget");
     assert_eq!(*verdict_of(&outcome, INVOICE), unclassified(&why));
@@ -1104,13 +1106,13 @@ fn off_the_hosted_runner_no_budget_bounds_the_base_phase() {
         &clock,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         timed_reruns(clock.clone(), stops.clone()),
     );
     let outcome = written(classified);
     // 36 fake minutes of base reruns, all run to their end.
     assert_eq!(base_asked(&asked).len(), 6);
-    assert!(stops.borrow().iter().all(|stop| !stop.is_stopped()));
+    assert!(stops.borrow().iter().all(|stop| !stop.is_cancelled()));
     assert!(matches!(
         verdict_of(&outcome, INVOICE),
         TestVerdict::FirstTime { .. }
@@ -1133,7 +1135,7 @@ fn with_no_base_branch_every_unregistered_test_is_unclassified() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) { None } else { pass() }
         },
@@ -1171,7 +1173,7 @@ fn a_base_tree_that_cannot_be_built_never_passes() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if !is_base(params) {
                 return pass();
@@ -1206,7 +1208,7 @@ fn a_base_rerun_on_another_base_tree_or_not_a_base_record_never_passes() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if !is_base(params) {
                 return pass();
@@ -1234,7 +1236,7 @@ fn a_base_rerun_on_another_base_tree_or_not_a_base_record_never_passes() {
         true,
         &decl,
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params| {
             if is_base(params) {
                 Some(Answer {
@@ -1259,7 +1261,7 @@ fn a_stop_during_a_base_rerun_stops_it_and_writes_no_outcome() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[INVOICE]);
-    let stop = StopHandle::default();
+    let stop = CancelToken::default();
     let stops = RefCell::new(Vec::new());
     let (classified, asked) = classify_on(
         &fx,
@@ -1281,16 +1283,16 @@ fn a_stop_during_a_base_rerun_stops_it_and_writes_no_outcome() {
                 }
                 // Cancelled while the base rerun runs: the rerun sees its own stop and ends, so
                 // the engine lets go of its trees and leases.
-                stop.stop();
+                stop.cancel();
                 yield_once().await;
-                assert!(part.is_stopped());
+                assert!(part.is_cancelled());
                 cancelled()
             }
         },
     );
     assert_eq!(classified, Classified::Stopped);
     assert_eq!(base_asked(&asked).len(), 1);
-    assert!(stops.borrow()[0].is_stopped());
+    assert!(stops.borrow()[0].is_cancelled());
     assert_eq!(stored_failed(&fx).flaky, None);
 }
 
@@ -1360,7 +1362,10 @@ fn a_registered_test_is_known_under_every_shard_and_its_reruns_carry_the_shard()
             },
             "shard {shard}"
         );
-        assert_eq!(outcome.tests[0].signature, flaky::signature(CHECK, RETRY));
+        assert_eq!(
+            outcome.tests[0].signature,
+            Registry::signature(&FlakeId::new(CHECK, RETRY), Platform::default())
+        );
         let expected: Vec<Params> = (1..=3)
             .map(|n| Params {
                 repeat_index: Some(n),
@@ -1753,7 +1758,7 @@ fn classify_limited(
         rerun_by,
         &decl(),
         failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         |params, _| std::future::ready(if is_base(params) { base_pass() } else { pass() }),
     )
 }
@@ -1909,15 +1914,15 @@ fn with_slices_on_a_clock_passing_the_limit_mid_phase_still_stops_at_the_budget(
         rerun_by,
         &decl(),
         &failed,
-        &StopHandle::default(),
+        &CancelToken::default(),
         timed_reruns(clock.clone(), stops.clone()),
     );
     let outcome = written(classified);
     assert_eq!(asked.len() - base_asked(&asked).len(), 3);
     assert_eq!(base_asked(&asked).len(), 2);
     let stops = stops.borrow();
-    assert!(!stops[0].is_stopped());
-    assert!(stops[1].is_stopped(), "the running base rerun is stopped");
+    assert!(!stops[0].is_cancelled());
+    assert!(stops[1].is_cancelled(), "the running base rerun is stopped");
     assert_eq!(
         *verdict_of(&outcome, INVOICE),
         unclassified(&budget_reached(10))

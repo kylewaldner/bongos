@@ -13,8 +13,8 @@ use bongos_checks_model::decl::{NeedEntry, parse_file as parse_check_file};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_lanes_model::parse_accepting as parse_lane_table;
 use bongos_pools_model::{
-    Action, AllDone, On, PoolDecl, Problem, QueueDecl, TriggerDecl, lane_fields, parse_need,
-    parse_pools, parse_queues, parse_triggers,
+    Action, AllDone, On, PoolDecl, QueueDecl, TriggerDecl, lane_fields, parse_need, parse_pools,
+    parse_queues, parse_triggers,
 };
 use bongos_project_repo::TreeFiles;
 use bongos_project_repo_model::declared_repositories;
@@ -33,7 +33,7 @@ pub const LANE_TABLE: &str = "lanes/lanes.toml";
 /// The hosted settings file, relative to `definitions/`.
 pub const HOSTED_FILE: &str = "github/github.toml";
 /// The lane table keys this feature reads.
-pub const LANE_TABLE_KEYS: [&str; 3] = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
+pub const LANE_TABLE_KEYS: [&str; 3] = bongos_lanes_model::POOLS_LANE_TABLE_KEYS;
 
 /// The text of one workflow definition and the name its problems are reported under
 /// (`workflows/<folder>` for the project's own).
@@ -84,14 +84,20 @@ pub struct HealingReference {
 /// How a reference problem's message ends when the workflow it names does not resolve.
 pub const UNRESOLVED_WORKFLOW: &str = "does not resolve in the project, user or shipped workflows";
 
-/// The workflow name of a problem "... workflow `<name>` does not resolve in ...", or of a line
-/// that ends with one.
-pub fn unresolved_workflow(message: &str) -> Option<&str> {
-    let rest = message
-        .strip_suffix(UNRESOLVED_WORKFLOW)?
-        .strip_suffix("` ")?;
-    let (_, name) = rest.rsplit_once("workflow `")?;
-    Some(name)
+/// One problem of the references: where it is and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+    /// The workflow name that did not resolve, when that is the problem.
+    pub unresolved: Option<String>,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} line {}: {}", self.file, self.line, self.message)
+    }
 }
 
 fn problem(file: &str, line: usize, message: impl Into<String>) -> Problem {
@@ -99,6 +105,15 @@ fn problem(file: &str, line: usize, message: impl Into<String>) -> Problem {
         file: file.to_string(),
         line,
         message: message.into(),
+        unresolved: None,
+    }
+}
+
+/// A problem of the workflow `name` not resolving.
+fn unresolved_problem(file: &str, line: usize, name: &str, message: impl Into<String>) -> Problem {
+    Problem {
+        unresolved: Some(name.to_string()),
+        ..problem(file, line, message)
     }
 }
 
@@ -513,9 +528,10 @@ fn check_pulls_entry(
     let resolved =
         text_of(table, "workflow").map(|workflow| (workflow, workflows.resolve(workflow)));
     if let Some((workflow, Resolution::Missing)) = &resolved {
-        out.push(problem(
+        out.push(unresolved_problem(
             LANE_TABLE,
             line,
+            workflow,
             format!("workflow `{workflow}` {UNRESOLVED_WORKFLOW}"),
         ));
     }
@@ -695,9 +711,10 @@ fn check_trigger(
             }
             let resolution = workflows.resolve(workflow);
             if let Resolution::Missing = resolution {
-                out.push(problem(
+                out.push(unresolved_problem(
                     TRIGGERS_FILE,
                     action_line,
+                    workflow,
                     format!("trigger `{name}`: workflow `{workflow}` {UNRESOLVED_WORKFLOW}"),
                 ));
             }

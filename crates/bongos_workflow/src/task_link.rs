@@ -33,6 +33,7 @@ use bongos_workflow_model::{Definition, Failure, NodeKey, RunState};
 use gpui::App;
 
 use crate::builtin_wait::WaitCondition;
+use crate::documents_view::ViewPaths;
 
 /// The prefix of the `by` of everything a workflow writes on a task.
 pub const BY_WORKFLOW: &str = "workflow:";
@@ -96,7 +97,12 @@ pub fn render_prompt(text: &str, inputs: &[Input]) -> Result<String, TemplateErr
 
 /// The system file an agent node gets (D6): the task context of `session_context`, the same set
 /// feature 04 gives chats. The only artifacts in it are `context.artifacts`, the shared ones.
-pub fn system_text(context: &SessionContext, workflow: &str, todo: &TodoRef) -> String {
+pub fn system_text(
+    context: &SessionContext,
+    workflow: &str,
+    todo: &TodoRef,
+    documents: Option<&ViewPaths>,
+) -> String {
     let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     let _ = writeln!(out, "# Task context\n");
@@ -111,6 +117,9 @@ pub fn system_text(context: &SessionContext, workflow: &str, todo: &TodoRef) -> 
     }
     let _ = writeln!(out, "Workflow: {workflow}");
     let _ = writeln!(out, "Todo: {}", line(&todo.name));
+    if let Some(documents) = documents {
+        out.push_str(&documents.notes());
+    }
     if !context.artifacts.is_empty() {
         let _ = writeln!(out, "\n## Shared artifacts\n");
         for artifact in &context.artifacts {
@@ -127,7 +136,11 @@ pub fn system_text(context: &SessionContext, workflow: &str, todo: &TodoRef) -> 
 
 /// The system file an agent node of a run with no task gets: the project context of
 /// `project_session_context`. It names no task; the only files in it are the shared ones.
-pub fn project_system_text(context: &ProjectSessionContext, workflow: &str) -> String {
+pub fn project_system_text(
+    context: &ProjectSessionContext,
+    workflow: &str,
+    documents: Option<&ViewPaths>,
+) -> String {
     let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     let _ = writeln!(out, "# Project context\n");
@@ -137,6 +150,9 @@ pub fn project_system_text(context: &ProjectSessionContext, workflow: &str) -> S
     let _ = writeln!(out, "Project documents: {}", context.documents.display());
     let _ = writeln!(out, "Project files: {}", context.files_dir.display());
     let _ = writeln!(out, "Workflow: {workflow}");
+    if let Some(documents) = documents {
+        out.push_str(&documents.notes());
+    }
     if !context.artifacts.is_empty() {
         let _ = writeln!(out, "\n## Shared files\n");
         for artifact in &context.artifacts {

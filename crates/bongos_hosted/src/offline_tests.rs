@@ -27,6 +27,27 @@ fn no_release_source(mut fixture: Fixture) -> Fixture {
     fixture
 }
 
+#[test]
+fn release_address_a_pin_that_the_release_source_cannot_address_is_refused() {
+    let mut fixture = host_is_project();
+    assert!(refusals(&input(&fixture).offline()).is_empty());
+    fixture.hosted.release_source = Some("https://example.com/files/bongos".into());
+    let found = refusals(&input(&fixture).offline());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let Refusal::UnaddressableReleasePin(reason) = &found[0] else {
+        panic!("{found:?}");
+    };
+    assert!(
+        reason.starts_with("release pin 0.4.7 cannot be downloaded from release_source"),
+        "{reason}"
+    );
+    assert_eq!(propose(&input(&fixture)), Err(found[0].clone()));
+    // Without a pin a directory is fine.
+    let mut unpinned = private_with_host();
+    unpinned.hosted.release_source = Some("https://example.com/files/bongos".into());
+    assert!(refusals(&input(&unpinned).offline()).is_empty());
+}
+
 /// The problems of two plans that cannot be built, together.
 fn two_plan_errors() -> Vec<PlanError> {
     let mut errors = Vec::new();

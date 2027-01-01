@@ -185,7 +185,7 @@ async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestA
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
     let linked = linked(&world, FakeRunner::new(), cx);
     let wiring = linked.engine.wiring().clone();
-    repo.add_check_kind(WORKFLOW_KIND, workflow_parser(&wiring));
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, workflow_parser(&wiring)));
     cx.update(|cx| linked.engine.install_landing_runs(cx));
     let (first, started) = oneshot::channel();
     wiring.set_landing_runs(Some(Arc::new(Signalling {
@@ -231,6 +231,56 @@ async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestA
     );
 }
 
+#[gpui::test]
+async fn the_installed_rules_workflow_checks_start_their_runs_in_the_engines_wiring(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let world = World::new();
+    let linked = linked(&world, FakeRunner::new(), cx);
+    let wiring = linked.engine.wiring().clone();
+    cx.update(|cx| bongos_project_repo::install_contributor(landing::RULES, cx));
+    let installed_kind = |cx: &mut TestAppContext| {
+        cx.update(|cx| bongos_project_repo::installed_rules(cx).kind(WORKFLOW_KIND))
+            .expect("the installed rules have the workflow kind")
+    };
+    let task = definition("t1", "Add one");
+    let judged = |name: &str, kind: bongos_project_repo::CheckKindParser| {
+        let temp = TempDir::new().unwrap();
+        let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
+        repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, kind));
+        let change = block_on(copy_with(&repo, name, &[("tasks/one/task.toml", &task)]));
+        block_on(checked(&repo, &change))
+    };
+
+    // Before the engine starts, the installed kind's checks have no engine to run in.
+    wiring.set_landing_runs(Some(Arc::new(EndsAs(LandingRunEnd::Succeeded))));
+    let checks = judged("before", installed_kind(cx));
+    assert_eq!(
+        outcome_of(&checks, "judge"),
+        &CheckOutcome::no_verdict("the workflow engine is not running")
+    );
+
+    // Once it starts, they start their runs through the engine's wiring.
+    cx.update(|cx| linked.engine.install_landing_runs(cx));
+    wiring.set_landing_runs(Some(Arc::new(EndsAs(LandingRunEnd::Failed(
+        "it said no".to_string(),
+    )))));
+    let checks = judged("after", installed_kind(cx));
+    assert_eq!(
+        outcome_of(&checks, "judge"),
+        &CheckOutcome::fail("workflow single failed: it said no")
+    );
+
+    // With the engine's parser gone from the rules, nothing runs them again.
+    cx.update(|cx| bongos_project_repo::set_workflow_kind(None, cx));
+    let checks = judged("gone", installed_kind(cx));
+    assert_eq!(
+        outcome_of(&checks, "judge"),
+        &CheckOutcome::no_verdict("the workflow engine is not running")
+    );
+}
+
 #[test]
 fn the_landing_resolver_finds_a_user_workflow_and_refuses_a_missing_one() {
     let temp = TempDir::new().unwrap();
@@ -256,7 +306,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
     let wiring = Arc::new(EngineWiring::new());
-    repo.add_check_kind(WORKFLOW_KIND, workflow_parser(&wiring));
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, workflow_parser(&wiring)));
     let cases = [
         (LandingRunEnd::Succeeded, CheckOutcome::Pass),
         (
@@ -364,9 +414,10 @@ fn a_workflow_check_entry_must_name_a_workflow() {
         toml::Value::String("a\nb".to_string()),
         toml::Value::String("x".repeat(81)),
     ] {
-        assert!(parse_workflow(&wiring, &bad).is_err(), "{bad:?}");
+        assert!(parse_workflow(Some(&wiring), &bad).is_err(), "{bad:?}");
     }
-    let check = parse_workflow(&wiring, &toml::Value::String(" review ".to_string())).unwrap();
+    let check =
+        parse_workflow(Some(&wiring), &toml::Value::String(" review ".to_string())).unwrap();
     assert_eq!(check.name(), "workflow review");
 }
 
@@ -374,7 +425,7 @@ fn a_workflow_check_entry_must_name_a_workflow() {
 fn workflow_valid_names_the_workflow_the_node_and_the_line() {
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, PROJECT_TOML, &[]);
-    repo.add_landing_check(Arc::new(WorkflowValid::default()));
+    repo.add_landing_check(Arc::new(WorkflowValid));
     let broken = "schema = 1\nname = \"broken\"\nstart = \"only\"\n\n[nodes.only]\n\
                   kind = \"program\"\nuse = \"wait\"\nroutes = [{ to = \"nowhere\" }]\n\n\
                   [ends.done]\nkind = \"success\"\n";
@@ -429,7 +480,7 @@ fn workflow_valid_checks_a_workflow_whose_prompt_changed() {
             ("workflows/other/workflow.toml", review("other")),
         ],
     );
-    repo.add_landing_check(Arc::new(WorkflowValid::default()));
+    repo.add_landing_check(Arc::new(WorkflowValid));
     // The change touches only the prompt of `fine`, and removes it: the node names a file that
     // is gone.
     let change = block_on(async {
@@ -456,7 +507,7 @@ fn workflow_valid_checks_a_workflow_whose_prompt_changed() {
 fn workflow_valid_applies_only_to_a_change_that_touches_a_workflow() {
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, PROJECT_TOML, &[]);
-    repo.add_landing_check(Arc::new(WorkflowValid::default()));
+    repo.add_landing_check(Arc::new(WorkflowValid));
     let change = block_on(copy_with(
         &repo,
         "doc",
@@ -480,12 +531,7 @@ fn a_workflow_naming_the_retired_agent_is_one_problem_line() {
     );
     fs::write(workflows.join("retired/workflow.toml"), retired).unwrap();
     fs::write(workflows.join("retired/work.md"), "Do the work\n").unwrap();
-    let lines = landing::problems(
-        &workflows,
-        &["retired".to_string()],
-        &[],
-        crate::definitions::NeedsJudge::Exactly(None),
-    );
+    let lines = landing::problems(&workflows, &["retired".to_string()], &[], None);
     assert_eq!(
         lines,
         [format!(
@@ -510,7 +556,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
             &workflows,
             &["leftover".to_string(), "gone".to_string()],
             &[],
-            crate::definitions::NeedsJudge::Exactly(None)
+            None
         )
         .is_empty()
     );
@@ -518,7 +564,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         &workflows,
         &["../escape".to_string(), "a/b".to_string(), "..".to_string()],
         &[],
-        crate::definitions::NeedsJudge::Exactly(None),
+        None,
     );
     assert_eq!(lines.len(), 3, "{lines:?}");
     // A definition that does not parse is a line of its own, with no node.
@@ -528,12 +574,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         "schema = 1\nname = \n",
     )
     .unwrap();
-    let lines = landing::problems(
-        &workflows,
-        &["torn".to_string()],
-        &[],
-        crate::definitions::NeedsJudge::Exactly(None),
-    );
+    let lines = landing::problems(&workflows, &["torn".to_string()], &[], None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("workflow torn: "), "{lines:?}");
 }
@@ -691,9 +732,9 @@ async fn a_landing_that_breaks_a_workflow_is_refused_and_a_started_run_is_not_to
         panic!("expected a refusal, got {result:?}");
     };
     assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.contains("workflow review: node work, line ")),
+        reasons.iter().any(|reason| reason
+            .to_string()
+            .contains("workflow review: node work, line ")),
         "{reasons:?}"
     );
     assert_eq!(main_commit(&setup.repo), before);

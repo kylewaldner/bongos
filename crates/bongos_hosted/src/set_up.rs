@@ -16,10 +16,11 @@ use std::collections::BTreeSet;
 
 use bongos_forge::{
     CallOptions, FileContent, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, SecretScope,
+    WorkflowState,
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateError, GenerateOptions, GeneratedFile, TIMER_FILE,
-    WORKFLOWS_DIR, generate_checked, is_edited,
+    WORKFLOWS_DIR, bodies_match, generate_checked, is_edited,
 };
 use bongos_hosted_model::plan::{HostedPlan, PlanError, SecretHome, WorkflowHost};
 use bongos_hosted_model::requirements::TIMER_ENVIRONMENT;
@@ -44,6 +45,8 @@ pub enum Refusal {
     LocalAuthority,
     /// The project has a hosted kind and `release_source` is not set.
     MissingReleaseSource,
+    /// The release pin cannot be downloaded from `release_source`; the text says why.
+    UnaddressableReleasePin(String),
     /// The plan cannot be built (a missing required key, a code repository that shares the
     /// project token, ...).
     Plan(Vec<PlanError>),
@@ -63,6 +66,7 @@ impl std::fmt::Display for Refusal {
                 "release_source is not set in definitions/github/github.toml; hosted jobs need \
                  it to download the headless binary"
             ),
+            Refusal::UnaddressableReleasePin(reason) => write!(f, "{reason}"),
             Refusal::Plan(errors) => {
                 let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
                 write!(f, "the hosted plan is not valid: {}", reasons.join("; "))
@@ -305,7 +309,7 @@ pub(crate) fn current(
     git_ref: &str,
 ) -> Result<Current, ForgeError> {
     match forge.file_view(call, repo, &file.path, git_ref) {
-        Ok(FileContent { text, .. }) if text == file.content => Ok(Current::Same),
+        Ok(FileContent { text, .. }) if bodies_match(&text, &file.content) => Ok(Current::Same),
         Ok(FileContent { text, .. }) if is_edited(&text) => Ok(Current::EditedByHand),
         Ok(_) => Ok(Current::Differs),
         Err(ForgeError::NotFound) => Ok(Current::Missing),
@@ -448,7 +452,24 @@ pub fn apply(
 
     for file in [DISPATCH_FILE, TIMER_FILE] {
         let name = file.rsplit('/').next().unwrap_or(file);
-        match forge.workflow_disable(call, &proposal.host, name) {
+        let disable = forge.workflow_disable(call, &proposal.host, name);
+        // A disable that is refused or fails is no failed step when the workflow is disabled.
+        let already_disabled = match &disable {
+            Err(ForgeError::NotFound) if proposal.via == Via::PullRequest => false,
+            Err(_) => matches!(
+                forge.workflow_view(call, &proposal.host, name),
+                Ok(info) if info.state != WorkflowState::Enabled
+            ),
+            Ok(()) => false,
+        };
+        if already_disabled {
+            report.push(
+                format!("disable {name}"),
+                Outcome::Done("already disabled".into()),
+            );
+            continue;
+        }
+        match disable {
             Ok(()) => report.push(format!("disable {name}"), Outcome::Done("disabled".into())),
             Err(ForgeError::NotFound) if proposal.via == Via::PullRequest => report.push(
                 format!("disable {name}"),
@@ -810,7 +831,7 @@ pub fn plan_regenerate(
         let current = read(generated.target, &generated.path, &branch)?;
         let change = match &current {
             None => FileChange::Create,
-            Some(text) if *text == generated.content => FileChange::Unchanged,
+            Some(text) if bodies_match(text, &generated.content) => FileChange::Unchanged,
             Some(text) if is_edited(text) => FileChange::KeepEdited,
             Some(_) => FileChange::Replace,
         };

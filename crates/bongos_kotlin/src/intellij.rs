@@ -18,7 +18,7 @@ use lsp::LanguageServerBinary;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::resolve::{commit_staged, stage};
+use bongos_server_install::write_atomic;
 
 /// The agreement at the root of the IntelliJ bundle.
 pub const EULA_FILE: &str = "EULA.txt";
@@ -97,8 +97,7 @@ pub fn accept_eula(state_dir: &Path, hash: &str) -> Result<()> {
         .insert(hash.to_string(), chrono::Utc::now().to_rfc3339());
     fs::create_dir_all(state_dir)?;
     let path = state_path(state_dir);
-    let staged = stage(&path, &serde_json::to_vec_pretty(&file)?)?;
-    commit_staged(&staged, &path)
+    write_atomic(&path, &serde_json::to_vec_pretty(&file)?)
 }
 
 /// The result of `license status`.

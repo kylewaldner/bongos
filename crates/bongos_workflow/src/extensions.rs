@@ -6,7 +6,7 @@ use bongos_confine::protected::ProtectedLocations;
 use bongos_project_repo::ProjectRepo;
 use bongos_registry::{LocalRegistry, LocalSlot, Registry, Slot};
 use bongos_workflow_model::PrereqReport;
-use gpui::{App, Global, Task};
+use gpui::{App, Global};
 
 use crate::admission::NodeAdmission;
 use crate::builtin_nodes::{BuiltinNode, DetachedBuiltin};
@@ -18,7 +18,7 @@ use crate::graph_edits::GraphEditSink;
 use crate::lifecycle::{NewDecision, WorkflowEvent};
 use crate::model_routing::LandedRouting;
 use crate::node_status::NodeStatusSource;
-use crate::remote::{JudgePass, WorkflowRemote};
+use crate::remote::{JudgePassFn, WorkflowRemote};
 use crate::repo_access::RepoAccessState;
 use crate::run_end_checks::{RunEndCheck, RunJudge, RunRef};
 use crate::run_sections::RunSectionSource;
@@ -110,7 +110,7 @@ pub struct EngineExtensions {
     pub observers: LocalRegistry<dyn Fn(&WorkflowEvent, &mut App)>,
     pub decision_observers: LocalRegistry<dyn Fn(&NewDecision, &mut App)>,
     pub workflow_remote: LocalSlot<dyn WorkflowRemote>,
-    pub judge_pass: LocalSlot<dyn Fn(JudgePass, &mut App) -> Task<anyhow::Result<String>>>,
+    pub judge_pass: LocalSlot<JudgePassFn>,
     /// An admission registered before the engine was made, taken when it is.
     pub pending_admission: Option<Box<dyn NodeAdmission>>,
     pub extra_policy_rules: LocalRegistry<dyn ExtraRuleSource>,

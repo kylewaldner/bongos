@@ -218,9 +218,9 @@ fn retry_delays_double_and_cap() {
     let policy = RetryPolicy::default();
     assert_eq!(
         (policy.max, policy.base_delay, policy.max_delay),
-        (5, ms(200), ms(5000))
+        (12, ms(200), ms(20000))
     );
-    let expected = [200, 400, 800, 1600, 3200, 5000, 5000];
+    let expected = [200, 400, 800, 1600, 3200, 6400, 12800, 20000, 20000];
     for (attempt, want) in expected.iter().enumerate() {
         assert_eq!(
             policy.delay(attempt as u32, 1.0),
@@ -234,10 +234,39 @@ fn retry_delays_double_and_cap() {
 }
 
 #[test]
+fn default_retries_suit_many_hosted_jobs_and_are_bounded() {
+    let policy = RetryPolicy::default();
+    assert!(policy.max >= 12, "{policy:?}");
+    assert!(policy.max_delay >= Duration::from_secs(10), "{policy:?}");
+    // The most a swap waits in all stays bounded.
+    let total: Duration = (0..policy.max)
+        .map(|attempt| policy.delay(attempt, 1.0))
+        .sum();
+    assert!(total <= Duration::from_secs(300), "{total:?}");
+    assert_eq!(policy.total_delay(), total);
+}
+
+#[test]
+fn a_release_policy_allows_more_retries_than_a_claim() {
+    let policy = RetryPolicy::default();
+    let release = policy.for_release();
+    assert!(release.max > policy.max);
+    assert_eq!(
+        (release.base_delay, release.max_delay),
+        (policy.base_delay, policy.max_delay)
+    );
+    let tiny = RetryPolicy {
+        max: u32::MAX,
+        ..policy
+    };
+    assert_eq!(tiny.for_release().max, u32::MAX);
+}
+
+#[test]
 fn retry_delay_saturates_and_clamps_jitter() {
     let policy = RetryPolicy::default();
-    assert_eq!(policy.delay(u32::MAX, 1.0), ms(5000));
-    assert_eq!(policy.delay(1000, 1.0), ms(5000));
+    assert_eq!(policy.delay(u32::MAX, 1.0), ms(20000));
+    assert_eq!(policy.delay(1000, 1.0), ms(20000));
     assert_eq!(policy.delay(0, 7.0), ms(200));
     assert_eq!(policy.delay(0, -3.0), ms(0));
     assert_eq!(policy.delay(0, f64::NAN), ms(0));
@@ -252,9 +281,9 @@ fn retry_delay_saturates_and_clamps_jitter() {
 #[test]
 fn retries_are_exhausted_at_the_maximum() {
     let policy = RetryPolicy::default();
-    assert!(!policy.exhausted(4));
-    assert!(policy.exhausted(5));
-    assert!(policy.exhausted(6));
+    assert!(!policy.exhausted(11));
+    assert!(policy.exhausted(12));
+    assert!(policy.exhausted(13));
 }
 
 #[test]

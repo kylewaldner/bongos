@@ -640,3 +640,17 @@ mod perf_tests {
         assert!(rescan < Duration::from_secs(2), "rescan took {rescan:?}");
     }
 }
+
+#[test]
+fn lock_file_locks_a_message_that_is_not_writable() {
+    let (_temp, root) = setup();
+    let path = put(&root, NEW, "message", b"x");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let held = lock_file(&path).expect("a read-only message is locked");
+    let other = LockFile::open(&path, LockOptions::default().read_only(true))
+        .unwrap()
+        .unwrap();
+    assert!(other.try_lock().unwrap().is_none());
+    drop(held);
+    assert!(other.try_lock().unwrap().is_some());
+}

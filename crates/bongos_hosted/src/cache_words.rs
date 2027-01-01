@@ -26,8 +26,10 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use bongos_core::time::{Clock, SystemClock};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
@@ -468,26 +470,6 @@ pub trait ToolRunner {
     fn is_dir(&self, path: &Path) -> bool;
 }
 
-/// The time a `key_toolchain` command is waited on with: [`SystemToolClock`], or a fake in tests.
-pub trait ToolClock {
-    fn now(&self) -> Instant;
-    /// Waits `pause` before the next look.
-    fn pause(&self, pause: Duration);
-}
-
-/// The system clock: `Instant::now` and a thread sleep.
-pub struct SystemToolClock;
-
-impl ToolClock for SystemToolClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn pause(&self, pause: Duration) {
-        std::thread::sleep(pause);
-    }
-}
-
 /// Runs a `key_toolchain` command as a process with only the given environment, no standard
 /// input and its standard error discarded, keeping the first [`TOOL_OUTPUT_MAX`] bytes of its
 /// standard output.
@@ -586,7 +568,7 @@ impl ToolProcess for RunningTool {
 /// on, the environment of every command ([`Toolchain::env_of`]) and the clone they run in.
 pub struct Toolchain<'a> {
     pub runner: &'a dyn ToolRunner,
-    pub clock: &'a dyn ToolClock,
+    pub clock: &'a dyn Clock,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
 }
@@ -613,7 +595,7 @@ impl Toolchain<'_> {
                 env: self.env.clone(),
             })
             .ok()?;
-        let deadline = self.clock.now() + TOOL_TIMEOUT;
+        let deadline = self.clock.monotonic() + TOOL_TIMEOUT;
         loop {
             if let Some(result) = process.finished() {
                 let output = result.ok()?;
@@ -622,11 +604,11 @@ impl Toolchain<'_> {
                 }
                 return Some(cache_key::output_sha(&output));
             }
-            if self.clock.now() >= deadline {
+            if self.clock.monotonic() >= deadline {
                 process.kill();
                 return None;
             }
-            self.clock.pause(TOOL_POLL);
+            self.clock.sleep(TOOL_POLL);
         }
     }
 }
@@ -685,7 +667,7 @@ pub fn toolchain_of<'a>(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &'a dyn ToolRunner,
-    clock: &'a dyn ToolClock,
+    clock: &'a dyn Clock,
 ) -> Option<Toolchain<'a>> {
     runner_clone(request, env).map(|cwd| Toolchain {
         runner,
@@ -829,7 +811,7 @@ pub fn run_cache_key(
         request,
         env,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         delimiter,
         log,
     )
@@ -844,7 +826,7 @@ pub fn run_cache_key_with(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
@@ -866,7 +848,7 @@ pub fn run_cache_key_with(
         say(format!(
             "{LOG_PREFIX}: profile `{profile}` has no keyed cache; nothing written"
         ));
-        return 0;
+        return ExitClass::Done.code();
     }
     for outcome in &outcomes {
         match &outcome.keys {
@@ -893,7 +875,7 @@ pub fn run_cache_key_with(
             "{LOG_PREFIX}: {OUTPUT_ENV} is not set; no output written"
         )),
     }
-    0
+    ExitClass::Done.code()
 }
 
 /// The calling process's half: the engine host's `answer` ([`answer_of`]), then
@@ -969,7 +951,7 @@ pub(crate) fn run_answer_with(
         log(&format!(
             "{prefix}: the plan could not be loaded, so nothing is known and nothing was done: {error}"
         ));
-        return 0;
+        return ExitClass::Done.code();
     }
     match answer
         .get("request")
@@ -981,13 +963,13 @@ pub(crate) fn run_answer_with(
             log(&format!(
                 "{prefix}: the engine host's answer cannot be read ({error}); {nothing}; use the same bongos version as the host"
             ));
-            0
+            ExitClass::Done.code()
         }
         None => {
             log(&format!(
                 "{prefix}: the engine host sent no key request; {nothing}; use the same bongos version as the host"
             ));
-            0
+            ExitClass::Done.code()
         }
     }
 }
@@ -1057,7 +1039,7 @@ pub fn run_cache_budget(
             "profile `{}` has no keyed cache; nothing written",
             request.profile
         ));
-        return 0;
+        return ExitClass::Done.code();
     }
     let target = actions_call(env);
     let (usage, newest): (Option<_>, Vec<Option<u64>>) = match &target {
@@ -1115,7 +1097,7 @@ pub fn run_cache_budget(
         }
         None => say(format!("{OUTPUT_ENV} is not set; no output written")),
     }
-    0
+    ExitClass::Done.code()
 }
 
 /// `github cache-prune`: for each keyed cache of `request`, lists the entries under its
@@ -1134,7 +1116,7 @@ pub fn run_cache_prune(
         request,
         env,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         log,
     )
 }
@@ -1147,7 +1129,7 @@ pub fn run_cache_prune_with(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let tools = toolchain_of(request, env, runner, clock);
@@ -1158,13 +1140,13 @@ pub fn run_cache_prune_with(
             "profile `{}` has no keyed cache; nothing pruned",
             request.profile
         ));
-        return 0;
+        return ExitClass::Done.code();
     }
     let (slug, call) = match actions_call(env) {
         Ok(target) => target,
         Err(error) => {
             say(format!("{error}; nothing pruned"));
-            return 0;
+            return ExitClass::Done.code();
         }
     };
     for (cache, outcome) in request.caches.iter().zip(&outcomes) {
@@ -1233,7 +1215,7 @@ pub fn run_cache_prune_with(
             entries.len() - deleted.min(entries.len())
         ));
     }
-    0
+    ExitClass::Done.code()
 }
 
 /// What `cache-fit` reads of the file system, never following a symlink, so a test can use a fake.
@@ -1348,7 +1330,7 @@ pub fn run_cache_fit(
         env,
         fs,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         log,
     )
 }
@@ -1364,7 +1346,7 @@ pub fn run_cache_fit_with(
     env: &dyn Fn(&str) -> Option<String>,
     fs: &dyn SizeFs,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let mut say = redacting(env, request, log, "github cache-fit");
@@ -1374,11 +1356,11 @@ pub fn run_cache_fit_with(
             request.profile,
             request.caches.len()
         ));
-        return 0;
+        return ExitClass::Done.code();
     };
     let Some(home) = env("HOME").filter(|home| home.starts_with('/')) else {
         say("HOME is not set to an absolute path; nothing measured, nothing written".into());
-        return 0;
+        return ExitClass::Done.code();
     };
     let base = env("GITHUB_WORKSPACE")
         .filter(|path| path.starts_with('/'))
@@ -1412,7 +1394,7 @@ pub fn run_cache_fit_with(
         }
         None => say(format!("{OUTPUT_ENV} is not set; no output written")),
     }
-    0
+    ExitClass::Done.code()
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.<digits>Z` as the 20-character `YYYY-MM-DDTHH:MM:SSZ` that

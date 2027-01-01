@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+use bongos_core::jsonl;
 use serde::{Deserialize, Serialize};
 
 use crate::alert::{ALERT_SCHEMA, AlertLine};
@@ -411,34 +412,31 @@ pub struct ReadLines {
 /// may still be growing, so it is left for the next read. A blank line is skipped, a malformed
 /// one is recorded in `malformed`; neither stalls the offset.
 pub fn read_new_lines(bytes: &[u8], offset: u64) -> ReadLines {
-    let len = bytes.len() as u64;
-    let reset = offset > len;
-    let mut position = if reset { 0 } else { offset } as usize;
-    let mut out = ReadLines {
-        offset: position as u64,
-        reset,
-        ..ReadLines::default()
+    let options = jsonl::ReadOptions {
+        invalid: jsonl::Invalid::Collect,
+        torn_last: jsonl::TornLast::Leave,
     };
-    while let Some(end) = bytes[position..].iter().position(|byte| *byte == b'\n') {
-        let raw = &bytes[position..position + end];
-        match std::str::from_utf8(raw) {
-            Ok(text) if text.trim().is_empty() => {}
-            Ok(text) => match AlertLine::from_json(text) {
-                Ok(line) => out.lines.push(line),
-                Err(error) => out.malformed.push(Malformed {
-                    at: position as u64,
-                    error,
-                }),
-            },
-            Err(error) => out.malformed.push(Malformed {
-                at: position as u64,
-                error: error.to_string(),
-            }),
-        }
-        position += end + 1;
-        out.offset = position as u64;
+    // Collect never fails a read; a failure would be a bad line, so it is recorded as one.
+    let read =
+        jsonl::read_from_with(bytes, offset, options, AlertLine::from_json).unwrap_or_else(|bad| {
+            jsonl::Read {
+                malformed: vec![bad],
+                ..jsonl::Read::default()
+            }
+        });
+    ReadLines {
+        lines: read.items,
+        offset: read.offset,
+        malformed: read
+            .malformed
+            .into_iter()
+            .map(|bad| Malformed {
+                at: bad.at,
+                error: bad.error,
+            })
+            .collect(),
+        reset: read.reset,
     }
-    out
 }
 
 /// The synthetic alert for a workflow run that changed to Failed: from `halt`, to the healer,

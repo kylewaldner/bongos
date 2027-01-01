@@ -40,9 +40,7 @@ use bongos_pools_model::{
     Holder, HolderLabel, HolderPath, HostRef, Level, Need, OwnerKey, parse_need,
 };
 use bongos_workflow::process::ProcessRecord;
-use bongos_workflow::{
-    Admission, NodeAdmission, NodeNeeds, NodeStatus, NodeStatusSource, NodeWait,
-};
+use bongos_workflow::{Admission, NodeAdmission, NodeStatus, NodeStatusSource, NodeWait};
 use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{Definition, Diagnostic, NodeKey, Severity};
 use futures::StreamExt as _;
@@ -63,19 +61,9 @@ pub fn node_needs(node: &Node) -> Result<Vec<Need>, String> {
     }
 }
 
-/// The validator of a node's `needs` ([`NodeNeeds::set`]): while `pools.enabled` is off it is
-/// not available; otherwise each entry must parse. Whether each pool is declared is the
-/// `pool-references` check's.
+/// The rule of a node's `needs`, declared while `pools.enabled` is on: each entry must parse.
+/// Whether each pool is declared is the `pool-references` check's.
 pub fn validate_node_needs(node: &Node) -> Vec<Diagnostic> {
-    if !crate::enabled() {
-        return NodeNeeds::not_available(node).into_iter().collect();
-    }
-    parse_node_needs(node)
-}
-
-/// The problems of a node's `needs` with pools on: each entry must parse. It reads no process
-/// state, so a check with no app judges `needs` with it under its own settings.
-pub fn parse_node_needs(node: &Node) -> Vec<Diagnostic> {
     let Some(needs) = &node.needs else {
         return Vec::new();
     };

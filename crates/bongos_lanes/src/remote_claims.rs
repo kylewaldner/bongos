@@ -582,6 +582,9 @@ pub struct ClaimClass {
     /// `timing.max_limit_ends`: a note with as many progressed time-limit ends keeps the task
     /// halted.
     pub max_limit_ends: u32,
+    /// `timing.max_give_backs`: a note with as many workflow give-backs in a row keeps the task
+    /// halted.
+    pub max_give_backs: u32,
 }
 
 impl std::fmt::Debug for ClaimClass {
@@ -590,6 +593,7 @@ impl std::fmt::Debug for ClaimClass {
             .field("end", &self.end)
             .field("max_attempts", &self.max_attempts)
             .field("max_limit_ends", &self.max_limit_ends)
+            .field("max_give_backs", &self.max_give_backs)
             .finish_non_exhaustive()
     }
 }
@@ -598,6 +602,16 @@ static CLAIM_CLASSES: Mutex<BTreeMap<(EngineId, TaskId), ClaimClass>> = Mutex::n
 
 fn claim_classes() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), ClaimClass>> {
     CLAIM_CLASSES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The `usage_ends` of the note each lane's last release with a class wrote, when that class
+/// was a usage limit with no reset time ([`ClaimNotes::released_usage_ends`]).
+static CLAIM_RELEASED: Mutex<BTreeMap<(EngineId, LaneId), u32>> = Mutex::new(BTreeMap::new());
+
+fn claim_released() -> MutexGuard<'static, BTreeMap<(EngineId, LaneId), u32>> {
+    CLAIM_RELEASED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -661,6 +675,15 @@ impl ClaimNotes {
         claim_notes().get(&(engine.clone(), task.clone())).cloned()
     }
 
+    /// The `usage_ends` of the note `engine`'s `lane` last wrote releasing a claim with a class
+    /// set for a usage limit with no reset time (that end counted), when its last release with a
+    /// class was one: the job's give-back, which then finds the claim gone, pauses by it.
+    pub fn released_usage_ends(engine: &EngineId, lane: &LaneId) -> Option<u32> {
+        claim_released()
+            .get(&(engine.clone(), lane.clone()))
+            .copied()
+    }
+
     /// Forgets the note once it was written, unless another was set meanwhile.
     fn written(engine: &EngineId, task: &TaskId, note: &HostedNote) {
         let mut notes = claim_notes();
@@ -679,6 +702,7 @@ impl ClaimNotes {
         claim_notes().clear();
         claim_classes().clear();
         claim_holds().clear();
+        claim_released().clear();
         ClaimNotesScope { _turn: turn }
     }
 }
@@ -694,6 +718,7 @@ impl Drop for ClaimNotesScope {
     fn drop(&mut self) {
         claim_notes().clear();
         claim_classes().clear();
+        claim_released().clear();
     }
 }
 
@@ -1229,6 +1254,15 @@ fn worked_ahead_by_other(
     (!claim.owned_by(&request.engine, &request.lane)).then_some(owner)
 }
 
+/// The key of the claim marker `hosted/claimed-<run id>` of the request's hosted run; `None` for
+/// a claim asked outside a hosted run.
+fn claimed_marker_key(request: &ClaimRequest) -> Option<RecordKey> {
+    let run = request.run.as_ref()?;
+    Some(RecordKey::Hosted(bongos_hosted_model::note::claimed_name(
+        &run.run_id,
+    )))
+}
+
 /// The two writes that give `task` (at `key`) to the request's lane, each at the version read,
 /// and, when the request replaces the lane's previous task, the delete of that task's ref while
 /// it still names this lane (read in `fresh`, whose keys are `keys`), so no ref is left naming a
@@ -1241,6 +1275,15 @@ fn claim_writes(
     fresh: &Fresh,
 ) -> Result<Vec<RecordWrite>, String> {
     let mut writes = take_writes(request, task, key, fresh)?;
+    // A hosted run's claim leaves its marker, kept after the claim is given back, so the
+    // dispatcher counts the run as one that claimed work even when no pass saw the claim held.
+    if let Some(marker) = claimed_marker_key(request) {
+        writes.push(RecordWrite {
+            expected: fresh.version(&marker),
+            key: marker,
+            body: Some(format!("task = {}\n", toml::Value::String(task.0.clone()))),
+        });
+    }
     if let Some(previous) = request.previous(fresh)
         && &previous != task
         && let Ok(previous_key) = task_key(&previous)
@@ -1403,7 +1446,14 @@ pub async fn claim_passing(
     let previous_ahead = request
         .previous_work_ahead(&first)
         .and_then(|child| work_ahead_key(&child).ok());
-    for key in owners.into_iter().chain(previous).chain(previous_ahead) {
+    // The claim marker of a hosted run, so the swap writes it at the version read.
+    let marker = claimed_marker_key(request);
+    for key in owners
+        .into_iter()
+        .chain(previous)
+        .chain(previous_ahead)
+        .chain(marker)
+    {
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -1816,6 +1866,8 @@ pub async fn release(
     policy: RetryPolicy,
     waiter: &dyn RetryWaiter,
 ) -> Result<bool, StateError> {
+    // Losing a release leaves the claim behind, so it retries longer than a claim does.
+    let policy = policy.for_release();
     let note = ClaimNotes::note(engine, task);
     // A class set for this release makes the note from the record's own note, read fresh in the
     // same swap; a note set outright wins over it. The tree is read once, after the push.
@@ -1831,6 +1883,13 @@ pub async fn release(
     let held_by = match (&note, &class) {
         (None, None) => ClaimNotes::held_by(engine, task),
         _ => None,
+    };
+    // The note a class made in the swap's last try, for the lane's released usage ends.
+    let class_note: Mutex<Option<HostedNote>> = Mutex::new(None);
+    let lock_class_note = || {
+        class_note
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     };
     // The task's ref after the release; `None` deletes it. A record that cannot be written as
     // TOML (never for these fields) is deleted rather than left naming the lane.
@@ -1860,16 +1919,22 @@ pub async fn release(
                         held_by: None,
                         ending: None,
                         limit_ends: 0,
+                        usage_ends: 0,
+                        give_backs: 0,
                     })
                 }
             }),
         };
+        if class.is_some() {
+            *lock_class_note() = written.clone();
+        }
         // A note that reached `max_attempts` keeps the task halted, for a person.
         let reached = match (&written, &class) {
             (Some(written), Some(class)) => bongos_hosted_model::note::reached(
                 written,
                 class.max_attempts,
                 class.max_limit_ends,
+                class.max_give_backs,
             ),
             _ => false,
         };
@@ -1908,6 +1973,7 @@ pub async fn release(
         state,
         &keys,
         |fresh| {
+            *lock_class_note() = None;
             let mut writes = Vec::new();
             let names_lane = |body: &str| {
                 toml::from_str::<TaskClaim>(body).is_ok_and(|claim| claim.owned_by(engine, lane))
@@ -1950,8 +2016,24 @@ pub async fn release(
     if let Some(note) = &note {
         ClaimNotes::written(engine, task, note);
     }
-    if class.is_some() {
+    if let Some(class) = &class {
         ClaimNotes::clear_class(engine, task);
+        // A usage limit with no reset time written on the task's record leaves its count for the
+        // job's give-back, which then finds the claim gone; any other class written forgets it,
+        // and a release that wrote no task record (the claim was gone) leaves it as it was.
+        let written = lock_class_note()
+            .take()
+            .filter(|_| matches!(outcome, SwapOutcome::Written(_)));
+        if let Some(note) = written {
+            let key = (engine.clone(), lane.clone());
+            if class.end.class == bongos_hosted_model::note::EndClass::UsageLimit
+                && class.end.reset == bongos_hosted_model::note::UsageReset::NotNamed
+            {
+                claim_released().insert(key, note.usage_ends);
+            } else {
+                claim_released().remove(&key);
+            }
+        }
     }
     // A hold set for this release is forgotten with it, read or not: one shadowed by a note or a
     // class set after it never reaches a later release.
@@ -1997,6 +2079,8 @@ pub async fn release_held(
             let note = HostedNote {
                 attempts: 0,
                 limit_ends: 0,
+                usage_ends: 0,
+                give_backs: 0,
                 held_by: None,
                 ..note.clone()
             };
@@ -2090,6 +2174,8 @@ pub async fn hold_halted(
                     held_by: None,
                     ending: None,
                     limit_ends: 0,
+                    usage_ends: 0,
+                    give_backs: 0,
                 })
             };
             let next = TaskClaim {

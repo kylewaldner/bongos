@@ -1640,7 +1640,7 @@ pub struct ProjectAuthoritySettingsContent {
     pub enabled: Option<bool>,
     /// How many times a refused write is retried; a project's `state.retry_max` wins.
     ///
-    /// Default: 5
+    /// Default: 12
     pub retry_max: Option<u32>,
     /// The ceiling of the first wait before a retry, in milliseconds; it doubles for each
     /// further retry. A project's `state.retry_base_delay_ms` wins.
@@ -1649,7 +1649,7 @@ pub struct ProjectAuthoritySettingsContent {
     pub retry_base_delay_ms: Option<u32>,
     /// The ceiling no wait exceeds, in milliseconds. A project's `state.retry_max_delay_ms` wins.
     ///
-    /// Default: 5000
+    /// Default: 20000
     pub retry_max_delay_ms: Option<u32>,
     /// How many seconds after a fetch of the remote state a value still counts as read from the
     /// remote; older values are shown as read from the cache.
@@ -1730,9 +1730,10 @@ pub struct GithubLanesSetupSettingsContent {
     ///
     /// Default: 600
     pub files_wait_seconds: Option<u32>,
-    /// Seconds the setup waits for the verification run to finish.
+    /// Seconds the setup waits for the verification run to finish. Null waits for the verify
+    /// job's own timeout (`timing.verify_minutes`) plus ten minutes.
     ///
-    /// Default: 600
+    /// Default: null
     pub verify_wait_seconds: Option<u32>,
     /// Seconds between two polls while the setup waits.
     ///
@@ -3021,6 +3022,11 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: true
     pub branch_files: Option<bool>,
+    /// Whether a run's merge and push steps use the narrowest token a repository declares for
+    /// them (`tokens` of a code repository) instead of its one `token`.
+    ///
+    /// Default: true
+    pub scoped_tokens: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use bongos_definitions_check_model::{CheckProblem, Group};
+use bongos_definitions_check_model::{Diagnostic, Group, Report, render_json, render_text};
 use bongos_project_repo_model::checks::SizeLimits;
 
 use crate::load::{FileReader, FsReader, load_checkout_with};
@@ -60,14 +60,8 @@ fn checkout(files: &[(&str, &[u8])]) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn problem(file: &str, message: &str) -> CheckProblem {
-    CheckProblem {
-        file: file.to_string(),
-        line: None,
-        rule: LOAD_RULE.to_string(),
-        message: message.to_string(),
-        group: Group::Definitions,
-    }
+fn problem(file: &str, message: &str) -> (Group, Diagnostic) {
+    (Group::Definitions, crate::load_problem(file, message))
 }
 
 #[test]
@@ -196,6 +190,16 @@ fn unreadable_file_is_reported_while_others_load() {
         vec![problem("definitions/b.toml", "cannot read: denied")]
     );
     assert_eq!(reader.reads_of(&root.join("definitions/b.toml")), 1);
+    assert_eq!(problems[0].1.rule, LOAD_RULE);
+    assert_eq!(problems[0].1.file, "b.toml");
+    let report = Report::new("/repo", problems, Vec::new(), Vec::new(), Vec::new());
+    assert!(
+        render_text(&report)
+            .starts_with("Definitions\ndefinitions/b.toml: load: cannot read: denied\n")
+    );
+    assert!(render_json(&report).contains(
+        "\"file\": \"definitions/b.toml\",\n      \"line\": null,\n      \"rule\": \"load\",\n      \"message\": \"cannot read: denied\",\n      \"group\": \"definitions\""
+    ));
 }
 
 /// Every entry under `root` (the root too): its bytes when it is a file, its length and its

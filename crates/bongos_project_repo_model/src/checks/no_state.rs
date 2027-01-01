@@ -12,6 +12,14 @@ pub fn no_state<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     task_files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> CheckOutcome {
+    CheckOutcome::from_refusals(no_state_refusals(paths, task_files))
+}
+
+/// The refusals of [`no_state`], one per problem.
+pub fn no_state_refusals<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    task_files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<String> {
     let mut refusals = Vec::new();
     for path in paths {
         let in_definitions = path
@@ -51,5 +59,5 @@ pub fn no_state<'a>(
             ));
         }
     }
-    CheckOutcome::from_refusals(refusals)
+    refusals
 }

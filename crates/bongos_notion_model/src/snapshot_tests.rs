@@ -89,6 +89,17 @@ fn read_and_write_through_a_file() {
     assert_eq!(Snapshot::read(&note.paths.sidecar).unwrap(), snapshot);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_sidecar_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("note.snapshot.toml");
+    snapshot("body").write(&path).unwrap();
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn paths_follow_the_sidecar_name() {
     let markdown = Path::new("/n/notes/Design.md");

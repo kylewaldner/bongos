@@ -2,8 +2,10 @@
 //! on a fixed clock.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use bongos_approvals::PairingTerminal;
 use bongos_approvals::change_pairing::{
@@ -17,8 +19,8 @@ use bongos_approvals_model::{
     plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
 };
 use bongos_engine_cli::lanes_cli::{
-    Env, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure,
-    WriterInfo, execute,
+    CheckoutInfo, CliCommand, Machine as EnvMachine, PersonProof, ProjectRef, ProofFailure,
+    ReadOutput, RequestError, Session, StartFailure, Writer, WriterInfo, execute,
 };
 use bongos_project_repo::{
     ApprovalBasis, ChangeFilter, ChangeRow, ChangeState, Identity, PushFailure,
@@ -193,7 +195,7 @@ async fn another_engines_lock_refuses_with_holder_and_age(cx: &mut TestAppContex
     assert!(first.contains("engine engine-b"), "{first}");
     assert!(first.contains("0 s old"), "{first}");
 
-    local.clock.0.fetch_add(90, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(90));
     let later = ask(&local, &remote, &slots, 1, false, cx)
         .await
         .unwrap_err()
@@ -274,9 +276,9 @@ async fn a_closed_connection_or_an_expired_nonce_drops_it(cx: &mut TestAppContex
     assert_eq!(kept_nonce(&slots, 1), None);
     assert_eq!(kept_nonce(&slots, 2), Some(second.clone()));
 
-    local.clock.0.fetch_add(LIFETIME - 1, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(LIFETIME - 1));
     assert_eq!(kept_nonce(&slots, 2), Some(second));
-    local.clock.0.fetch_add(1, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(1));
     assert_eq!(kept_nonce(&slots, 2), None);
     assert_eq!(slots.outstanding_count(), 0);
 
@@ -1141,7 +1143,7 @@ async fn an_expired_statement_refuses(cx: &mut TestAppContext) {
     let world = World::new().await;
     let main = world.remote.main();
     let (_, kept) = world.statement(LOCAL, 1, cx).await;
-    world.local.clock.0.fetch_add(LIFETIME, Ordering::SeqCst);
+    world.local.clock.advance(Duration::from_secs(LIFETIME));
 
     let error = world
         .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
@@ -1198,7 +1200,8 @@ impl PairingTerminal for OtherMachine {
 struct Bridge(futures::channel::mpsc::UnboundedSender<(Value, Reply)>);
 
 impl Session for Bridge {
-    fn request(&self, command: Value) -> Result<Value, RequestError> {
+    fn request(&self, command: &CliCommand, _timeout: Duration) -> Result<Value, RequestError> {
+        let command = serde_json::to_value(command).unwrap();
         let (reply, answer) = std::sync::mpsc::channel();
         self.0
             .unbounded_send((command, reply))
@@ -1221,7 +1224,7 @@ struct Machine {
     vars: std::collections::HashMap<String, String>,
 }
 
-impl Env for Machine {
+impl EnvMachine for Machine {
     fn lanes_enabled(&self) -> bool {
         true
     }
@@ -1248,6 +1251,60 @@ impl Env for Machine {
         "/elsewhere".into()
     }
 
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        None
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        self.vars.get(name).cloned()
+    }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+        None
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        None
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        None
+    }
+
+    fn show(&self, _text: &str) -> bool {
+        false
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+    fn github_job_budget(&self) -> bool {
+        true
+    }
+}
+
+impl Writer for Machine {
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         Some(WriterInfo {
             pid: 7,
@@ -1271,26 +1328,6 @@ impl Env for Machine {
 
     fn read_mode(&self, _project: &ProjectRef, _args: &[String]) -> Result<ReadOutput, String> {
         panic!("the hand over uses no read mode");
-    }
-
-    fn work_enabled(&self) -> bool {
-        true
-    }
-
-    fn project_repository_enabled(&self) -> bool {
-        true
-    }
-
-    fn now(&self) -> String {
-        "2027-01-15T09:00:00+00:00".to_string()
-    }
-
-    fn record_miss(&self, _line: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn ask(&self, _question: &str) -> Option<String> {
-        None
     }
 
     fn person_proof(
@@ -1334,8 +1371,13 @@ impl Env for Machine {
         })
     }
 
-    fn var(&self, name: &str) -> Option<String> {
-        self.vars.get(name).cloned()
+    fn read_mode_input(
+        &self,
+        _project: &ProjectRef,
+        _args: &[String],
+        _input: &str,
+    ) -> Result<ReadOutput, String> {
+        Err("this program cannot hand a proof line to the read mode".to_string())
     }
 }
 

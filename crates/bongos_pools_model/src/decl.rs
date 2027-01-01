@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::schedule::{Schedule, parse_timer};
 use crate::source::{
-    Diagnostic, LineIndex, Located, ParseError, RawEntry, check_nested_keys, children, read_file,
+    Diagnostic, Located, ParseError, RawEntry, check_nested_keys, children, parse_error, read_file,
 };
+use bongos_definition_reader::LineIndex;
 
 const POOL_KEYS: &[&str] = &[
     "name",
@@ -1076,7 +1077,7 @@ fn located_values(
 pub fn lane_fields(lanes_toml: &str) -> Result<BTreeMap<String, LaneFields>, ParseError> {
     let lines = LineIndex::new(lanes_toml);
     let document = toml_edit::ImDocument::parse(lanes_toml)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let mut kinds = BTreeMap::new();
     for kind in children(document.as_table(), "kind") {
         let Some(name) = kind.get("name").and_then(toml_edit::Item::as_str) else {

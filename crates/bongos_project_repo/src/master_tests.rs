@@ -13,9 +13,9 @@ use crate::test_support::{
     new_copy, outside_commit, outside_document, person, reopen, request, run_git, start, verified,
 };
 use crate::{
-    HistoryKind, LandingEvent, LandingResult, MASTER_IS_SPLIT, MasterStatus, NOT_A_LANDING,
-    ProjectRepo, Recovery, RepoEvent, SplitResolution, StateApplyHooks, UNAPPROVED_OUTSIDE_CHANGE,
-    WAITING_MASTER_SPLIT, landed_ref, outside_ref,
+    HistoryKind, LandingEvent, LandingRefusal, LandingResult, LandingWait, MasterStatus,
+    NOT_A_LANDING, ProjectRepo, Recovery, RepoEvent, SplitResolution, StateApplyHooks, landed_ref,
+    outside_ref,
 };
 
 /// A project whose first change has landed, so there is a verified commit, pushing to a bare
@@ -80,7 +80,7 @@ fn an_outside_commit_is_checked_kept_out_until_approved_and_its_adoption_runs_th
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::Refused {
-            reasons: vec![UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+            reasons: vec![LandingRefusal::UnapprovedOutsideChange]
         }
     );
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
@@ -117,7 +117,7 @@ fn a_refused_marker_approves_no_outside_change() {
 
     let error =
         block_on(repo.approve_outside(PersonAtKeyboard::for_test_refused(), start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
     assert_eq!(hook.call_count(), calls);
     assert_eq!(repo.outside_change().unwrap().unwrap().commit, outside);
@@ -142,7 +142,7 @@ fn a_refused_marker_resolves_no_split() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert_eq!(
         repo.split_master().unwrap().unwrap().change_id,
         split.change_id
@@ -197,7 +197,7 @@ fn a_rewritten_master_is_never_adopted_and_landings_refuse() {
     match land(&repo, &copy, &author) {
         LandingResult::Refused { reasons } => {
             assert!(
-                reasons[0].contains("rewritten outside bongos"),
+                reasons[0].to_string().contains("rewritten outside bongos"),
                 "{reasons:?}"
             )
         }
@@ -360,7 +360,7 @@ fn a_live_split_keeps_the_lock_refuses_landings_and_keep_bongos_fast_forwards_to
     assert_eq!(
         land(&repo, &other, &author),
         LandingResult::Refused {
-            reasons: vec![MASTER_IS_SPLIT.to_string()]
+            reasons: vec![LandingRefusal::MasterSplit]
         }
     );
 
@@ -480,7 +480,7 @@ fn a_lane_landing_during_the_split_waits_and_resumes_after_the_resolve() {
             if change == lane_id
                 && event
                     == (LandingEvent::Waiting {
-                        reason: WAITING_MASTER_SPLIT.to_string(),
+                        reason: LandingWait::MasterSplit,
                         approvals: 0,
                     })
             {
@@ -573,7 +573,7 @@ fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::Refused {
-            reasons: vec![UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+            reasons: vec![LandingRefusal::UnapprovedOutsideChange]
         }
     );
     assert_eq!(main_commit(&repo), outside);

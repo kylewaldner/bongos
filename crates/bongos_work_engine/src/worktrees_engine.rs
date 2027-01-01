@@ -3,7 +3,6 @@
 //! start a task with no window. `worktrees` re-exports everything here.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -105,6 +104,10 @@ pub struct Request {
     /// ([`branch_sync::BaseSource::RemoteOnly`]) and records it as its base. `None` cuts it as
     /// before.
     group_branch: Option<String>,
+    /// Whether a group branch the remote does not have is made there first, from the default
+    /// branch ([`branch_sync::ensure_group_branch`]): a start on a runner, where nobody else makes
+    /// it. Off, such a start is refused with [`FailureReason::GroupBranchMissing`].
+    ensure_group_branch: bool,
     /// The parent task the leaf is worked ahead of, when a lane works it ahead; `None` for every
     /// other start. Carried along, not read yet.
     work_ahead_parent: Option<bongos_work_model::TaskId>,
@@ -200,6 +203,14 @@ impl Request {
     #[doc(hidden)]
     pub fn with_group_branch(mut self, group_branch: Option<String>) -> Self {
         self.group_branch = group_branch;
+        self
+    }
+
+    /// The request with a missing group branch made on the remote before its branch is cut
+    /// (`on`), as a start on a runner does, or refused as missing.
+    #[doc(hidden)]
+    pub fn ensuring_group_branch(mut self, on: bool) -> Self {
+        self.ensure_group_branch = on;
         self
     }
 
@@ -442,6 +453,7 @@ fn plan_for(
         layout: layout.clone(),
         sync: None,
         group_branch: None,
+        ensure_group_branch: false,
         work_ahead_parent: None,
     };
     if file.kind == Kind::Review {
@@ -1111,7 +1123,8 @@ pub fn start_task_headless<T: 'static>(
     };
     let project = project_of(&tree, id, cx);
     let runner = RepositorySource::runner_label(cx).is_some();
-    let started = start_planned(request, project, ctx, cx);
+    // On a runner nobody makes a group branch by hand, so a leaf's start makes a missing one.
+    let started = start_planned(request.ensuring_group_branch(runner), project, ctx, cx);
     cx.spawn(async move |_, cx| {
         let Recorded { mut record, hooks } = started.await?;
         record.after_start = hooks.await;
@@ -1728,6 +1741,9 @@ async fn synced_cut(
         request.repository.default_branch.as_deref(),
     )
     .await;
+    if let (Some(group), true) = (&request.group_branch, request.ensure_group_branch) {
+        branch_sync::ensure_group_branch(target, group, &default).await?;
+    }
     let cut = branch_sync::prepare_start(target, branch, &default, parent, source).await?;
     // A branch made here from `origin/<branch>` starts at the task's pushed snapshot when it
     // descends from that tip: the work an earlier job left there is continued.
@@ -1810,9 +1826,9 @@ pub(crate) async fn resolve_sha(repository: &dyn GitRepository, branch: &str) ->
 /// Runs git with `args` in `directory` and returns its trimmed output, or its error output as
 /// the error.
 async fn run_git(git_binary: &Path, directory: &Path, args: &[&str]) -> Result<String> {
-    let output = util::command::new_command(git_binary)
+    let output = bongos_git::GitCommand::new(git_binary, &bongos_git::EnvPolicy::PLAIN)
         .current_dir(directory)
-        .args(args.iter().map(OsString::from))
+        .args(args)
         .output()
         .await
         .with_context(|| format!("running git {}", args.join(" ")))?;
@@ -1824,5 +1840,56 @@ async fn run_git(git_binary: &Path, directory: &Path, args: &[&str]) -> Result<S
             args.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::run_git;
+    use crate::hostile_fixture::{
+        assert_child_passes, decoy_git_dir, pair, repository, work_directory,
+    };
+
+    #[test]
+    fn a_task_worktree_is_made_in_the_work_repository_whatever_git_variables_are_inherited() {
+        if bongos_git::testing::in_hostile_child() {
+            let work = work_directory();
+            let git = which::which("git").unwrap();
+            let created = work.parent().unwrap().join("task-tree");
+            smol::block_on(async {
+                run_git(
+                    &git,
+                    &work,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        "task",
+                        created.to_str().unwrap(),
+                    ],
+                )
+                .await
+                .unwrap();
+                let top = run_git(&git, &created, &["rev-parse", "--show-toplevel"])
+                    .await
+                    .unwrap();
+                assert_eq!(std::fs::canonicalize(top).unwrap(), created);
+                let listed = run_git(&git, &work, &["worktree", "list", "--porcelain"])
+                    .await
+                    .unwrap();
+                assert!(listed.contains("task-tree"), "{listed}");
+            });
+            assert!(!decoy_git_dir().join("worktrees").exists());
+            return;
+        }
+        let (_temp, decoy, work) = pair();
+        repository(&decoy);
+        repository(&work);
+        assert_child_passes(
+            "worktrees_engine::hostile_tests::a_task_worktree_is_made_in_the_work_repository_whatever_git_variables_are_inherited",
+            &decoy,
+            &work,
+        );
     }
 }

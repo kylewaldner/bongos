@@ -834,10 +834,8 @@ fn the_hosted_settings_text_gives_the_queue_line() {
 
 #[test]
 fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
-    use bongos_project_repo::{
-        CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeProblem, outcome_problems,
-    };
-    use bongos_project_repo_model::Problem;
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+    use bongos_project_repo_model::Diagnostic;
 
     use crate::references::OtherWorkflows;
     use crate::{POOL_REFERENCES, contribute, reference_outcome};
@@ -862,29 +860,30 @@ fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
     );
 
     // The switch the landing check reads stays off: the tree check reads the settings only.
-    let mut on = DefinitionRuleSet::new();
+    let mut on = DefinitionRuleSet::default();
     contribute(
         &mut on,
-        &CheckSettings::empty().with("pools.enabled", true.into()),
+        &bongos_project_repo::RuleContext::new(
+            CheckSettings::empty().with("pools.enabled", true.into()),
+        ),
     );
-    let found = on.tree_problems(&files.view());
+    let found = on.tree_diagnostics(&files.view());
     let line = line_of(&lanes, "\"jobz\"");
-    assert_eq!(
-        found,
-        [TreeProblem {
-            rule: POOL_REFERENCES.to_string(),
-            problem: Problem {
-                path: format!("lanes/lanes.toml line {line}"),
-                reason: "pool `jobz` is not declared in pools/pools.toml".to_string(),
-            },
-            machine_dependent: false,
-        }]
-    );
+    let mut expected = Diagnostic::new(
+        "lanes/lanes.toml",
+        "pool `jobz` is not declared in pools/pools.toml",
+    )
+    .at(u32::try_from(line).unwrap());
+    expected.rule = POOL_REFERENCES.to_string();
+    assert_eq!(found, [expected]);
     let landing = reference_outcome(&files.view(), OtherWorkflows::Unknown);
-    assert_eq!(outcome_problems(POOL_REFERENCES, &landing), found);
+    assert_eq!(landing_lines(&landing), refusal_texts(&found));
 
-    let mut off = DefinitionRuleSet::new();
-    contribute(&mut off, &CheckSettings::empty());
+    let mut off = DefinitionRuleSet::default();
+    contribute(
+        &mut off,
+        &bongos_project_repo::RuleContext::new(CheckSettings::empty()),
+    );
     assert!(off.tree_checks().is_empty());
 }
 
@@ -901,4 +900,119 @@ fn a_name_resolver_says_whether_a_workflow_outside_the_project_exists() {
     };
     assert!(lines(&with(true)).is_empty());
     assert_eq!(lines(&with(false)).len(), 1);
+}
+
+/// The tree check over a lane table whose pulls entry names the workflow `no such`.
+fn pulls_tree() -> bongos_project_repo::OwnedTreeFiles {
+    let lanes = lane_table("pulls = [{ queue = \"tasked\", workflow = \"no such\" }]\n");
+    bongos_project_repo::OwnedTreeFiles::from_files(
+        [
+            (
+                "project.toml",
+                "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
+            ),
+            ("pools/pools.toml", POOLS.to_string()),
+            ("queues/queues.toml", QUEUES.to_string()),
+            ("lanes/lanes.toml", lanes),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    )
+}
+
+fn pools_rules(
+    resolver: Option<bongos_project_repo::WorkflowResolver>,
+) -> bongos_project_repo::DefinitionRuleSet {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, RuleContext};
+
+    let mut context = RuleContext::new(CheckSettings::empty().with("pools.enabled", true.into()));
+    if let Some(resolver) = resolver {
+        context = context.with_workflow_resolver(resolver);
+    }
+    let mut set = DefinitionRuleSet::new(context.clone());
+    crate::contribute(&mut set, &context);
+    set
+}
+
+#[test]
+fn an_unresolved_workflow_names_itself_in_the_problem_and_the_finding() {
+    let problems = reference_problems(&ReferenceInputs {
+        lanes: lane_table("pulls = [{ queue = \"tasked\", workflow = \"no such\" }]\n"),
+        other_workflows: Some(BTreeMap::new()),
+        ..base()
+    });
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].unresolved.as_deref(), Some("no such"));
+    assert_eq!(
+        problems[0].to_string(),
+        "lanes/lanes.toml line 5: workflow `no such` does not resolve in the project, user or shipped workflows"
+    );
+    let triggers = reference_problems(&ReferenceInputs {
+        triggers: "schema = 1\n[[trigger]]\nname = \"nightly\"\non = { timer = { at = [\"03:00\"] } }\ncatch_up = false\naction = { workflow = \"gone\" }\n"
+            .to_string(),
+        other_workflows: Some(BTreeMap::new()),
+        ..base()
+    });
+    let unresolved: Vec<_> = triggers
+        .iter()
+        .filter_map(|problem| problem.unresolved.as_deref())
+        .collect();
+    assert_eq!(unresolved, ["gone"]);
+    // Every other problem names no workflow.
+    assert!(
+        reference_problems(&ReferenceInputs {
+            lanes: lane_table("[kind.binding]\npools = [\"jobz\"]\n"),
+            ..base()
+        })
+        .iter()
+        .all(|problem| problem.unresolved.is_none())
+    );
+}
+
+#[test]
+fn the_tree_check_marks_an_unresolved_workflow_machine_dependent_only_when_a_resolver_misses_it() {
+    use bongos_project_repo_model::MachineDependence;
+
+    let files = pulls_tree();
+    // A resolver that knows no name: the workflow may be in this machine's layers.
+    let missing = pools_rules(Some(std::sync::Arc::new(|_: &str| false)));
+    let found = missing.tree_diagnostics(&files.view());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].machine,
+        Some(MachineDependence::Workflow("no such".to_string()))
+    );
+    assert_eq!(found[0].rule, crate::POOL_REFERENCES);
+    assert_eq!(found[0].span.map(|span| span.line), Some(5));
+    assert_eq!(found[0].file, "lanes/lanes.toml");
+    // The text is what the landing check prints.
+    let landing = crate::reference_outcome(
+        &files.view(),
+        crate::OtherWorkflows::Resolver(crate::NameResolver::new(|_| false)),
+    );
+    assert_eq!(landing_lines(&landing), refusal_texts(&found));
+    // A resolver that knows it, or none at all: nothing is flagged.
+    let knows = pools_rules(Some(std::sync::Arc::new(|name: &str| name == "no such")));
+    assert!(knows.tree_diagnostics(&files.view()).is_empty());
+    assert!(pools_rules(None).tree_diagnostics(&files.view()).is_empty());
+}
+
+/// The refusal lines of the landing outcome `outcome`.
+fn landing_lines(outcome: &bongos_project_repo::CheckOutcome) -> Vec<String> {
+    match outcome {
+        bongos_project_repo::CheckOutcome::Fail { message, .. } => {
+            message.lines().map(str::to_string).collect()
+        }
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+/// The landing check's refusal line of each finding: its file, line and message.
+fn refusal_texts(found: &[bongos_project_repo_model::Diagnostic]) -> Vec<String> {
+    found
+        .iter()
+        .map(|diagnostic| {
+            let line = diagnostic.span.map_or(0, |span| span.line);
+            format!("{} line {line}: {}", diagnostic.file, diagnostic.message)
+        })
+        .collect()
 }

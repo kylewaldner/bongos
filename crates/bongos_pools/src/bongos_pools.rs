@@ -78,7 +78,6 @@ pub mod wait_graph_source;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::{Settings as _, SettingsStore};
 use bongos_checks::CheckPoolsRegistry;
@@ -86,14 +85,17 @@ use bongos_checks::flaky_seams::FlakyQueueRegistry;
 use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, problems_of,
+    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, FolderValidator,
+    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, RuleContext, TreeFiles,
+    install_contributor,
 };
-use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_project_repo_model::{Diagnostic as FolderDiagnostic, Problem as FolderProblem};
 use bongos_work_engine::project_repos::OpenProjectRepos;
-use bongos_workflow::{NodeNeeds, NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
-use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, Severity, hook_folder};
+use bongos_workflow::{NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
+use bongos_workflow_model::{
+    Definition, DefinitionSource, Diagnostic, NamedHook, Severity, hook_folder,
+};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
@@ -126,9 +128,7 @@ pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
     transact_mixed_remote,
 };
-pub use nodes::{
-    PoolsNodeAdmission, PoolsNodes, node_needs, parse_node_needs, validate_node_needs, wait_line,
-};
+pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
 pub use participant::{
     Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
 };
@@ -147,11 +147,12 @@ pub use queues::{
     repair_depth_of, system_clock, take_exhausted_notices, unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
+pub use references::Problem as ReferenceProblem;
 pub use references::{
     HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, NameResolver, OtherWorkflows,
     POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER, ReferenceInputs, TRIGGERS_FILE,
     TRIGGERS_FOLDER, UNRESOLVED_WORKFLOW, WorkflowText, items_may_lack_task, read_inputs,
-    reference_problems, unresolved_workflow,
+    reference_problems,
 };
 pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
@@ -186,14 +187,8 @@ pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, Trig
 
 /// The name of the landing check over the references between folders.
 pub const POOL_REFERENCES: &str = "pool-references";
-
-/// Whether `pools.enabled` is on now. The folder validators and the validation hook are plain
-/// functions with no app, so they read it here.
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-fn enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst)
-}
+/// The name of the validation hook of `workflow: validate` that [`contribute`] adds.
+pub const POOL_REFERENCES_HOOK: &str = "pool-references";
 
 /// What this process registered.
 #[derive(Default)]
@@ -232,6 +227,8 @@ pub fn init(cx: &mut App) {
     TriggersSettings::register(cx);
     HooksSettings::register(cx);
     cx.set_global(Registration::default());
+    // Installed whatever `pools.enabled` says: the contributor reads the setting itself.
+    install_contributor(RULES, cx);
     // The handlers refuse while `pools.enabled` is off, so they are served from the start.
     host_commands::register(cx);
     read_modes::register(cx);
@@ -252,20 +249,6 @@ pub fn is_registered(cx: &App) -> bool {
 
 fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
-    ENABLED.store(enabled, Ordering::SeqCst);
-    // The reference check of `workflow: validate` follows the setting through the registry.
-    if enabled {
-        DefinitionFolders::register_hook(
-            bongos_workflow_model::ValidationHook::new(workflow_reference_diagnostics),
-            cx,
-        );
-    } else {
-        DefinitionFolders::unregister_hook(
-            &bongos_workflow_model::ValidationHook::new(workflow_reference_diagnostics),
-            cx,
-        );
-    }
-    lanes::sync_keys(enabled, cx);
     if enabled {
         step_push::follow_project_writes(cx);
     } else if bongos_workflow::project_writes::queue_push_sink(cx).is_some() {
@@ -275,15 +258,7 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     cx.default_global::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::new();
-    contribute(
-        &mut rules,
-        &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
-    );
-    DefinitionFolders::register_all(&rules, cx);
-    let wiring =
-        bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
-    LandingChecks::register(Arc::new(PoolReferences::new(wiring)), cx);
+    LandingChecks::register(Arc::new(PoolReferences), cx);
     let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
     let check_goals = goals.clone();
@@ -346,11 +321,6 @@ fn sync_registration(cx: &mut App) {
     PickExtensions::register(pulls, cx);
     clear_refused_on_run_ends(cx);
     LiveSources::register(Arc::new(claims.source()), cx);
-    {
-        let wiring =
-            bongos_workflow::extensions::EngineExtensions::update(cx, |e| e.wiring.clone());
-        NodeNeeds::set(&wiring, validate_node_needs);
-    }
     let nodes = register_nodes(checks.clone(), cx);
     let jobs = JobPools::new(
         checks.clone(),
@@ -557,52 +527,44 @@ pub fn pools_for_checks(cx: &App) -> Option<Rc<PoolsForChecks>> {
         .and_then(|registration| registration.checks.clone())
 }
 
-/// The problems of the declaration file `file` when `path` (relative to `definitions/`) is it.
-fn validate_declarations(
+/// The findings of the declaration file `file` when `path` (relative to `definitions/`) is it,
+/// each on its line. The folders contributed to a rule set are there only while `pools.enabled`
+/// is on in the settings that built it.
+fn declaration_diagnostics(
     path: &Path,
     text: &str,
     file: &str,
     validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>,
-) -> Vec<FolderProblem> {
-    if !enabled() {
-        return Vec::new();
-    }
-    declaration_problems(path, text, file, validate)
-}
-
-/// [`validate_declarations`] with no look at whether pools are on: the folders contributed to a
-/// rule set are there only while `pools.enabled` is on in the settings that built it.
-fn declaration_problems(
-    path: &Path,
-    text: &str,
-    file: &str,
-    validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>,
-) -> Vec<FolderProblem> {
+) -> Vec<FolderDiagnostic> {
     if path != Path::new(file) {
         return Vec::new();
     }
     validate(file, text)
         .into_iter()
-        .map(|problem| FolderProblem {
-            path: problem.file,
-            reason: format!("line {}: {}", problem.line, problem.message),
+        .map(|problem| {
+            FolderDiagnostic::new(problem.file, problem.message)
+                .at(u32::try_from(problem.line).unwrap_or(u32::MAX))
         })
         .collect()
 }
 
-/// The validator of the `pools` folder: `pools/pools.toml`; guard scripts are not judged here.
-pub fn validate_pools_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
+fn as_folder_problems(found: Vec<FolderDiagnostic>) -> Vec<FolderProblem> {
+    found.iter().map(FolderDiagnostic::to_problem).collect()
 }
 
-/// The validator of the `queues` folder: `queues/queues.toml`.
-pub fn validate_queues_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
+/// The findings [`validate_pools_folder`] prints.
+fn pools_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
+    declaration_diagnostics(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
 }
 
-/// The validator of the `triggers` folder: `triggers/triggers.toml`.
-pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(
+/// The findings [`validate_queues_folder`] prints.
+fn queues_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
+    declaration_diagnostics(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
+}
+
+/// The findings [`validate_triggers_folder`] prints.
+fn triggers_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
+    declaration_diagnostics(
         path,
         text,
         TRIGGERS_FILE,
@@ -610,78 +572,84 @@ pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
     )
 }
 
+/// The validator of the `pools` folder: `pools/pools.toml`; guard scripts are not judged here.
+pub(crate) fn validate_pools_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+    as_folder_problems(pools_diagnostics(path, text))
+}
+
+/// The validator of the `queues` folder: `queues/queues.toml`.
+pub(crate) fn validate_queues_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+    as_folder_problems(queues_diagnostics(path, text))
+}
+
+/// The validator of the `triggers` folder: `triggers/triggers.toml`.
+pub(crate) fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+    as_folder_problems(triggers_diagnostics(path, text))
+}
+
+/// The folders and checks of pools as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "pools",
+    contribute,
+};
+
 /// The setting that turns pools, and with them their folders, on.
 const ENABLED_KEY: &str = "pools.enabled";
 
-/// Adds the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
+/// Adds the `needs` node key, the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
 /// that check over the files of a tree (with the workflow resolver of the rule set it runs in) to
-/// `set` while `pools.enabled` is on in `settings`. The tree check reads no process state; a
+/// `set` while `pools.enabled` is on in the context's settings. The tree check reads no process state; a
 /// workflow name that rule set's resolver does not resolve may be in this machine's profile or
 /// user layer, so its problem is machine dependent.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    if !settings.bool_at(ENABLED_KEY, false) {
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if !context.settings().bool_at(ENABLED_KEY, false) {
         return;
     }
+    set.node_key("needs", Arc::new(validate_node_needs));
     set.add_check_name(POOL_REFERENCES);
-    set.add_hook(bongos_workflow_model::ValidationHook::new(
-        workflow_reference_diagnostics,
+    set.extends(LANE_TABLE, &LANE_TABLE_KEYS);
+    let layers = context.workflow_layers().cloned();
+    set.add_hook(NamedHook::new(
+        POOL_REFERENCES_HOOK,
+        move |definition, source| {
+            let other = layers
+                .clone()
+                .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
+            workflow_reference_diagnostics_over(definition, source, other)
+        },
     ));
-    // What the app registers while pools are on, for a check that has no app.
-    for key in LANE_TABLE_KEYS {
-        set.add_lane_table_key(key);
-    }
-    set.set_needs(parse_node_needs);
-    set.add_tree_check(POOL_REFERENCES, |files, rules| {
+    set.add_tree_rule(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
-        let unresolved = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-        let asked = unresolved.clone();
-        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| {
-            let found = rules.workflow_resolves(name);
-            if !found {
-                asked
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(name.to_string());
-            }
-            found
-        }));
-        let outcome = reference_outcome(files, other);
-        let unresolved = unresolved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let machine_dependent =
-            |line: &str| unresolved_workflow(line).is_some_and(|name| unresolved.contains(name));
-        problems_of(POOL_REFERENCES, &outcome, &machine_dependent)
+        let other =
+            OtherWorkflows::Resolver(NameResolver::new(move |name| rules.workflow_resolves(name)));
+        reference_diagnostics(files, other)
     });
-    set.add_folder(POOLS_FOLDER, |path, text| {
-        declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
-    });
-    set.add_folder(QUEUES_FOLDER, |path, text| {
-        declaration_problems(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
-    });
-    set.add_folder(TRIGGERS_FOLDER, |path, text| {
-        declaration_problems(
-            path,
-            text,
-            TRIGGERS_FILE,
-            bongos_pools_model::validate_triggers,
-        )
-    });
+    set.add_folder_validator(
+        POOLS_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_pools_folder),
+            |path, text, _| pools_diagnostics(path, text),
+        ),
+    );
+    set.add_folder_validator(
+        QUEUES_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_queues_folder),
+            |path, text, _| queues_diagnostics(path, text),
+        ),
+    );
+    set.add_folder_validator(
+        TRIGGERS_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_triggers_folder),
+            |path, text, _| triggers_diagnostics(path, text),
+        ),
+    );
 }
 
 /// The `pool-references` landing check (`InQueue`): [`reference_problems`] over the change's
 /// definitions, each problem one line naming its file and line.
-pub struct PoolReferences {
-    wiring: Arc<bongos_workflow::EngineWiring>,
-}
-
-impl PoolReferences {
-    /// The check reading the workflow folders of the engine of `wiring`.
-    pub fn new(wiring: Arc<bongos_workflow::EngineWiring>) -> Self {
-        Self { wiring }
-    }
-}
+pub struct PoolReferences;
 
 impl LandingCheck for PoolReferences {
     fn name(&self) -> &str {
@@ -694,9 +662,10 @@ impl LandingCheck for PoolReferences {
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let definitions = input.root.join(DEFINITIONS_DIR);
-        let other_layers = self.wiring.resolver_dirs();
+        let other_layers = input.rules.context().workflow_layers().cloned();
+        let on = input.rules.has_check(POOL_REFERENCES);
         async move {
-            if !enabled() {
+            if !on {
                 return CheckOutcome::Pass;
             }
             let files = OwnedTreeFiles::read(&definitions);
@@ -719,27 +688,32 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
     )
 }
 
-/// The validation hook of `workflow: validate`: the reference problems found in this workflow's
-/// own file (an undeclared pool in a node's `needs`, a task input or a merge node of a workflow
-/// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
-/// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
-/// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
-/// or shipped workflow reports nothing. It reads no other layers (the folders the engine set are
-/// [`bongos_workflow::EngineWiring::resolver_dirs`]); see
-/// [`workflow_reference_diagnostics_over`] to give them.
-pub fn workflow_reference_diagnostics(
-    definition: &Definition,
-    source: &dyn DefinitionSource,
-) -> Vec<Diagnostic> {
-    if source.read(PROJECT_FILE).is_err() {
-        return Vec::new();
-    }
-    // A hook is a plain function with no engine in hand, so it reads no other layers.
-    workflow_reference_diagnostics_over(definition, source, OtherWorkflows::Unknown)
+/// The findings of `pool-references` over the files of a tree, one per problem, each on its file
+/// and line. A workflow name that does not resolve is machine dependent on that name. The tree
+/// check and the landing check read the same problems.
+pub fn reference_diagnostics(files: &TreeFiles, other: OtherWorkflows) -> Vec<FolderDiagnostic> {
+    reference_problems(&read_inputs(files, other))
+        .into_iter()
+        .map(|problem| {
+            let mut found = FolderDiagnostic::new(problem.file, problem.message)
+                .at(u32::try_from(problem.line).unwrap_or(u32::MAX));
+            found.rule = POOL_REFERENCES.to_string();
+            match problem.unresolved {
+                Some(name) => found.machine_dependent_on(name),
+                None => found,
+            }
+        })
+        .collect()
 }
 
-/// [`workflow_reference_diagnostics`] with the workflows outside the project given as `other`,
-/// so it reads no process state and, with no [`OtherWorkflows::Layers`], nothing but `source`.
+/// The validation hook of `workflow: validate` ([`POOL_REFERENCES_HOOK`]): the reference problems
+/// found in this workflow's own file (an undeclared pool in a node's `needs`, a task input or a
+/// merge node of a workflow that a `pulls` entry or a trigger runs with no task), as errors on
+/// their lines. [`contribute`] adds it only while `pools.enabled` is on, with the workflow
+/// layers of its context as the workflows outside the project. It reads the project's
+/// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
+/// or shipped workflow reports nothing. The workflows outside the project are `other`, so it
+/// reads no process state and, with no [`OtherWorkflows::Layers`], nothing but `source`.
 pub fn workflow_reference_diagnostics_over(
     definition: &Definition,
     source: &dyn DefinitionSource,
@@ -785,6 +759,8 @@ mod hosted_holds_tests;
 mod hosted_pass_tests;
 #[cfg(test)]
 mod item_scrub_tests;
+#[cfg(test)]
+mod lanes_sections_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]

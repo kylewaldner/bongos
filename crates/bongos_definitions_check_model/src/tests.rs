@@ -1,16 +1,21 @@
 use super::*;
 
-fn problem(group: Group, file: &str, line: Option<u32>, rule: &str, message: &str) -> CheckProblem {
-    CheckProblem {
-        file: file.into(),
-        line,
-        rule: rule.into(),
-        message: message.into(),
-        group,
+fn problem(
+    group: Group,
+    file: &str,
+    line: Option<u32>,
+    rule: &str,
+    message: &str,
+) -> (Group, Diagnostic) {
+    let mut diagnostic = Diagnostic::new(file, message);
+    if let Some(line) = line {
+        diagnostic = diagnostic.at(line);
     }
+    diagnostic.rule = rule.into();
+    (group, diagnostic)
 }
 
-fn report(problems: Vec<CheckProblem>) -> Report {
+fn report(problems: Vec<(Group, Diagnostic)>) -> Report {
     Report::new(
         "/repo",
         problems,
@@ -41,7 +46,7 @@ fn order_and_dedupe() {
     let order: Vec<_> = report
         .problems
         .iter()
-        .map(|p| (p.group, p.file.as_str(), p.line, p.message.as_str()))
+        .map(|(group, p)| (*group, p.file.as_str(), shown_line(p), p.message.as_str()))
         .collect();
     assert_eq!(
         order,
@@ -64,7 +69,7 @@ fn unknown_line_prints_without_a_line() {
         "rule",
         "msg",
     )]));
-    assert!(text.contains("\nf.toml: rule: msg\n"));
+    assert!(text.contains("\ndefinitions/f.toml: rule: msg\n"));
     assert!(!text.contains("f.toml:0") && !text.contains("f.toml:1"));
 }
 
@@ -75,18 +80,16 @@ fn text_and_json_list_the_same_problems() {
     let json: Value = serde_json::from_str(&render_json(&report)).unwrap();
     let array = json["problems"].as_array().unwrap();
     assert_eq!(array.len(), report.problems.len());
-    for (value, problem) in array.iter().zip(&report.problems) {
-        assert_eq!(value["file"], problem.file.as_str());
+    for (value, (group, problem)) in array.iter().zip(&report.problems) {
+        let file = shown_file(problem);
+        assert_eq!(value["file"], file.as_str());
         assert_eq!(value["rule"], problem.rule.as_str());
         assert_eq!(value["message"], problem.message.as_str());
-        assert_eq!(value["group"], problem.group.name());
-        assert_eq!(value["line"], json!(problem.line));
-        let line = match problem.line {
-            Some(line) => format!(
-                "{}:{}: {}: {}",
-                problem.file, line, problem.rule, problem.message
-            ),
-            None => format!("{}: {}: {}", problem.file, problem.rule, problem.message),
+        assert_eq!(value["group"], group.name());
+        assert_eq!(value["line"], json!(shown_line(problem)));
+        let line = match shown_line(problem) {
+            Some(line) => format!("{file}:{line}: {}: {}", problem.rule, problem.message),
+            None => format!("{file}: {}: {}", problem.rule, problem.message),
         };
         assert!(text.lines().any(|l| l == line), "{line}");
     }
@@ -131,21 +134,21 @@ fn json_document_is_pinned() {
   "clean": false,
   "problems": [
     {
-      "file": "d.toml",
+      "file": "definitions/d.toml",
       "line": 4,
       "rule": "r1",
       "message": "m1",
       "group": "definitions"
     },
     {
-      "file": "m.toml",
+      "file": "definitions/m.toml",
       "line": null,
       "rule": "r2",
       "message": "m2",
       "group": "machine"
     },
     {
-      "file": "h.toml",
+      "file": "definitions/h.toml",
       "line": 2,
       "rule": "r3",
       "message": "m3",
@@ -175,20 +178,6 @@ fn json_document_is_pinned() {
 }
 
 #[test]
-fn split_line_lifts_the_line_prefix() {
-    assert_eq!(
-        split_line("line 12: bad key"),
-        (Some(12), "bad key".to_string())
-    );
-    assert_eq!(split_line("bad key"), (None, "bad key".to_string()));
-    assert_eq!(split_line("line x: bad"), (None, "line x: bad".to_string()));
-    assert_eq!(
-        split_line("at line 3: bad"),
-        (None, "at line 3: bad".to_string())
-    );
-}
-
-#[test]
 fn the_not_checked_list_names_every_item_in_order() {
     assert_eq!(
         DEFAULT_NOT_CHECKED,
@@ -210,4 +199,83 @@ fn two_renders_are_equal() {
     let report = mixed();
     assert_eq!(render_text(&report), render_text(&report));
     assert_eq!(render_json(&report), render_json(&report));
+}
+
+#[test]
+fn an_empty_report_renders_clean_with_the_same_json() {
+    let report = Report::new("/repo", Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let text = render_text(&report);
+    assert_eq!(text.lines().last(), Some("definitions are clean"));
+    let expected = r#"{
+  "schema": "definitions-check 1",
+  "checkout": "/repo",
+  "clean": true,
+  "problems": [],
+  "counts": {
+    "definitions": 0,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": []
+  },
+  "not_checked": []
+}
+"#;
+    assert_eq!(render_json(&report), expected);
+}
+
+#[test]
+fn problems_that_differ_only_in_unprinted_fields_print_once() {
+    let (group, base) = problem(Group::Definitions, "a.toml", Some(3), "r", "m");
+    let mut warning = base.clone();
+    warning.severity = Severity::Warning;
+    let mut column = base.clone();
+    column.span = Some(Span {
+        line: 3,
+        column: Some(9),
+    });
+    let machine = base.clone().machine_dependent_on("flow");
+    let report = report(vec![
+        (group, base.clone()),
+        (group, warning),
+        (group, column),
+        (group, machine),
+    ]);
+    assert_eq!(report.problems, vec![(group, base)]);
+    let text = render_text(&report);
+    assert_eq!(
+        text.lines()
+            .filter(|line| *line == "definitions/a.toml:3: r: m")
+            .count(),
+        1
+    );
+    assert_eq!(report.count(Group::Definitions), 1);
+}
+
+#[test]
+fn the_folder_itself_shows_as_definitions() {
+    let (_, folder) = problem(Group::Definitions, "", None, "r", "m");
+    assert_eq!(shown_file(&folder), "definitions");
+    assert_eq!(problem_line(&folder), "definitions: r: m");
+    assert_eq!(definitions_relative("definitions"), "");
+    assert_eq!(definitions_relative("definitions/a/b.toml"), "a/b.toml");
+    assert_eq!(definitions_relative("other/x"), "other/x");
+}
+
+/// A line is a field the producer sets: a message that only looks like it names one prints as
+/// it is.
+#[test]
+fn a_message_naming_a_line_is_not_read_for_one() {
+    for message in ["line x: bad", "at line 3: bad", "line 12: bad key"] {
+        let (_, found) = problem(Group::Definitions, "a.toml", None, "r", message);
+        assert_eq!(shown_line(&found), None);
+        assert_eq!(
+            problem_line(&found),
+            format!("definitions/a.toml: r: {message}")
+        );
+    }
+    let (_, found) = problem(Group::Definitions, "a.toml", Some(12), "r", "bad key");
+    assert_eq!(problem_line(&found), "definitions/a.toml:12: r: bad key");
 }

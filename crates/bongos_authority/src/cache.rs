@@ -19,9 +19,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use bongos_core::time::{Clock, SystemClock};
 use bongos_project_repo::{
     AfterRefresh, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter, StateWriter,
     Versioned,
@@ -41,21 +42,9 @@ pub fn fetched_key(namespace: &str) -> String {
     format!("{FETCHED_PREFIX}{namespace}")
 }
 
-/// Tells the time. Injected so tests run on a fake clock.
-pub trait CacheClock: Send + Sync + 'static {
-    fn now(&self) -> UnixSeconds;
-}
-
-/// The wall clock.
-pub struct SystemCacheClock;
-
-impl CacheClock for SystemCacheClock {
-    fn now(&self) -> UnixSeconds {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or(0)
-    }
+/// The time on `clock` in whole seconds since the Unix epoch, 0 for a time before it.
+pub(crate) fn unix_seconds(clock: &dyn Clock) -> UnixSeconds {
+    UnixSeconds::try_from(clock.now().unix_seconds()).unwrap_or(0)
 }
 
 /// Waits between two automatic refreshes. Injected so tests drive the refreshes themselves.
@@ -191,7 +180,7 @@ pub struct CacheConfig {
     pub store: RemoteStore,
     pub writer: Arc<StateWriter>,
     pub executor: BackgroundExecutor,
-    pub clock: Arc<dyn CacheClock>,
+    pub clock: Arc<dyn Clock>,
     pub route: Arc<dyn RecordRoute>,
     /// How many seconds a fetch counts as read from the remote.
     pub fresh_seconds: u64,
@@ -223,7 +212,7 @@ impl CacheConfig {
             store,
             writer,
             executor,
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             route: Arc::new(KindRoute),
             fresh_seconds: settings.fresh_seconds,
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
@@ -239,7 +228,7 @@ impl CacheConfig {
         &self.project_hooks
     }
 
-    pub fn with_clock(mut self, clock: Arc<dyn CacheClock>) -> Self {
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
     }
@@ -297,6 +286,8 @@ struct View {
     /// Whether the last refresh of this cache succeeded; false before the first one, so a
     /// mark read from disk on open is shown as cache until a refresh succeeds.
     last_succeeded: bool,
+    /// The last refresh failure and when it happened; cleared by a successful refresh.
+    last_error: Option<(UnixSeconds, String)>,
 }
 
 /// One namespace's records as fetched.
@@ -347,6 +338,7 @@ impl Cache {
                 view: parking_lot::Mutex::new(View {
                     marks,
                     last_succeeded: false,
+                    last_error: None,
                 }),
             }),
         })
@@ -371,7 +363,11 @@ impl Cache {
         let _refreshing = self.inner.refreshing.lock().await;
         match self.inner.refresh(whole).await {
             Ok(refreshed) => {
-                self.inner.view.lock().last_succeeded = true;
+                {
+                    let mut view = self.inner.view.lock();
+                    view.last_succeeded = true;
+                    view.last_error = None;
+                }
                 let report = refreshed.report();
                 for hook in (self.inner.config.hooks)() {
                     hook.after_refresh(&self.inner.config.project_id, &report);
@@ -379,7 +375,12 @@ impl Cache {
                 Ok(refreshed)
             }
             Err(error) => {
-                self.inner.view.lock().last_succeeded = false;
+                let at = unix_seconds(self.inner.config.clock.as_ref());
+                {
+                    let mut view = self.inner.view.lock();
+                    view.last_succeeded = false;
+                    view.last_error = Some((at, format!("{error:#}")));
+                }
                 Err(error)
             }
         }
@@ -398,6 +399,11 @@ impl Cache {
             }
             Some(mark) => Provenance::Cache { at: Some(mark.at) },
         }
+    }
+
+    /// The last refresh failure and its time, `None` when the last refresh succeeded or none ran.
+    pub fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
+        self.inner.view.lock().last_error.clone()
     }
 
     /// The `fetched` mark of `namespace`, `None` while it was never fetched at this handoff.
@@ -433,7 +439,7 @@ impl Inner {
             .fetch_all()
             .await
             .map_err(anyhow::Error::from)?;
-        let at = config.clock.now();
+        let at = unix_seconds(config.clock.as_ref());
         let handoff = config.store.handoff();
 
         // The namespaces this cache keeps: the route's, for which an exporter is registered.

@@ -7,13 +7,13 @@ use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::base_tree::{LentTreeError, check_out_lent_tree};
-use crate::process::StopHandle;
 use crate::task_git::TaskGit;
 use crate::test_support::{
     FakeSecond, FakeTrees, commit_everything, git_in, init_git_repo, write_file,
 };
 use crate::tree_key::{TreeError, TreeKey, tree_key};
 use crate::trees::{SecondTree, TaskTrees as _};
+use bongos_core::cancel::CancelToken;
 
 /// A repository `main` with one commit, a linked worktree `task` of it, and an index folder.
 struct World {
@@ -254,7 +254,7 @@ fn a_lease_whose_git_file_names_another_directory_is_refused_before_any_checkout
         lease.path(),
         &commit,
         &[],
-        &StopHandle::default(),
+        &CancelToken::default(),
     ));
     assert!(
         matches!(result, Err(LentTreeError::Failed(_))),
@@ -310,7 +310,7 @@ fn a_linked_worktree_of_an_untrusted_repository_is_refused() {
         &planted,
         &git_in(&hostile, &["rev-parse", "HEAD"]),
         &[],
-        &StopHandle::default(),
+        &CancelToken::default(),
     ));
     assert!(
         matches!(checked_out, Err(LentTreeError::Failed(_))),
@@ -362,4 +362,53 @@ fn a_record_whose_git_directory_moved_to_another_tree_is_not_used() {
     let key = world.key(&world.task);
     assert!(matches!(key, Err(TreeError::NotGitTree { .. })), "{key:?}");
     assert_eq!(world.key(&elsewhere).unwrap().as_str(), tree_id(&elsewhere));
+}
+
+const HOSTILE_TASK_GIT_TEST: &str =
+    "task_git_tests::a_linked_tree_is_read_despite_an_inherited_git_dir";
+
+#[test]
+fn a_linked_tree_is_read_despite_an_inherited_git_dir() {
+    if bongos_git::testing::in_hostile_child() {
+        // The child: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and a numbered `core.bare=true` name
+        // the decoy, and task git still reads the linked tree it is run in.
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("work directory"),
+        )
+        .canonicalize()
+        .unwrap();
+        let temp = TempDir::new().unwrap();
+        let task = temp.path().canonicalize().unwrap().join("task");
+        git_in(
+            &work,
+            &["worktree", "add", "-q", "--detach", task.to_str().unwrap()],
+        );
+        let git = TaskGit::new(Git::locate().unwrap().isolated(), PathBuf::new())
+            .with_trusted_repositories([work]);
+        let run = |args: &[&str]| block_on(git.run(&task, args)).unwrap();
+        assert_eq!(run(&["log", "-1", "--format=%s"]), "work commit");
+        assert_eq!(run(&["ls-files"]), "work.txt");
+        assert_eq!(
+            PathBuf::from(run(&["rev-parse", "--show-toplevel"]))
+                .canonicalize()
+                .unwrap(),
+            task
+        );
+        assert_eq!(run(&["status", "--porcelain"]), "");
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.write("decoy.txt", "decoy\n");
+    decoy.commit_all("decoy commit");
+    let work = bongos_test_support::git::TempRepo::new();
+    work.write("work.txt", "work\n");
+    work.commit_all("work commit");
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_TASK_GIT_TEST, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

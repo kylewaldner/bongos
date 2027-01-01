@@ -1,0 +1,58 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/profiles/Bad_Name/notes.txt",
+      "line": 1,
+      "rule": "profiles",
+      "message": "`Bad_Name` is not a profile name; use a-z, 0-9 and -",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/profiles/ci/profile.toml",
+      "line": 3,
+      "rule": "profiles",
+      "message": "unknown field `bogus`, expected one of `schema`, `name`, `description`, `expects`, `drives`, `links`, `locations`, `lanes`, `pools`, `timers`, `variable`, `secrets`, `tools`, `values`, `hooks`, `settings`, `requirement`, `install`, `runner`, `cache`, `warm`, `secret_paths`",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/profiles/ci/profile.toml",
+      "line": 3,
+      "rule": "project-profile",
+      "message": "unknown field `bogus`, expected one of `schema`, `name`, `description`, `expects`, `drives`, `links`, `locations`, `lanes`, `pools`, `timers`, `variable`, `secrets`, `tools`, `values`, `hooks`, `settings`, `requirement`, `install`, `runner`, `cache`, `warm`, `secret_paths`",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 3,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

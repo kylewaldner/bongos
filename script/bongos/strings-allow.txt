@@ -11,6 +11,7 @@ crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu 
 crates/bongos/src/zed/menus/checks.rs 3 permanent: the removed-label word list and its test name Zed
 crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
+crates/bongos_keymap_tests/src/tables/server.rs 1 permanent: the old zed::Quit action name the server keys must no longer run
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
 crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
 crates/client/src/client.rs 8 permanent: x-zed-* protocol header names of the cloud wire format, and the stock zed URL scheme the scheme tests compare against
@@ -109,7 +110,6 @@ crates/settings_content/src/language.rs 2 permanent: "zed" is accepted for setti
 crates/settings_content/src/project.rs 2 permanent: the hidden reason of a removed Zed agent key names Zed
 crates/settings_content/src/settings_content.rs 3 permanent: the "zed" undo grouping value is a stored settings value; the hidden reason of a removed Zed agent key names Zed
 crates/settings_content/src/theme.rs 2 permanent: the hidden reason of a removed Zed agent key names Zed
-crates/settings_ui/src/settings_ui.rs 5 permanent: "Zed Keybind Context" language name and .zed/settings.json test paths (declared permanent)
 crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim

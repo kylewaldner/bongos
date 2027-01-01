@@ -59,14 +59,7 @@ pub fn display_name(id: Option<&str>, key: &RequestKey, list: &LanguageList) -> 
 
 /// "7s", "1m 05s", "1h 02m".
 pub fn format_elapsed(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60)
-    }
+    bongos_core::time::format_duration(elapsed, bongos_core::time::DurationStyle::Padded)
 }
 
 /// The text of one running operation, "Swift extension: building (12s)".

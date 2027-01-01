@@ -198,11 +198,23 @@ pub(crate) struct LiveRows {
     tasks: BTreeMap<String, TaskLive>,
     /// The stores whose namespace was cleared at first use.
     cleared: Vec<Weak<StateWriter>>,
+    /// Counts drains, so a write scheduled before one is dropped.
+    epoch: u64,
     #[cfg(test)]
     pub writes: Vec<LiveWrite>,
 }
 
 impl LiveRows {
+    /// The number of drains so far.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Counts one more drain.
+    pub fn bump_epoch(&mut self) {
+        self.epoch += 1;
+    }
+
     /// Clears the namespace of `writer` the first time it is seen: the writer process deletes it
     /// when it opens a store, before any row of this process is written.
     pub fn adopt(&mut self, writer: &Arc<StateWriter>) {

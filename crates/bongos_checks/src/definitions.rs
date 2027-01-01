@@ -9,11 +9,12 @@ use std::path::{Component, Path};
 
 use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, flaky, validate};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, OwnedTreeFiles, TreeFiles, outcome_problems,
+    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, FolderValidator,
+    LandingCheck, LandingChecks, OwnedTreeFiles, RuleContext, TreeFiles, install_contributor,
+    refusal_diagnostics,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE};
-use bongos_project_repo_model::{ChangeSummary, Problem};
+use bongos_project_repo_model::{ChangeSummary, Diagnostic, Problem};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::App;
@@ -30,35 +31,72 @@ pub const CHECKS_VALID: &str = "checks-valid";
 /// the setting is read afresh by each run, so a registry that lands while it is off must still
 /// parse.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
 }
 
-/// Adds the `checks` folder to `set`, whatever `settings` say: the validator also parses the
+/// The `checks` folder and check names as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "checks",
+    contribute,
+};
+
+/// Adds the `checks` folder to `set`, whatever the context's settings say: the validator also parses the
 /// flaky test registry (`checks/flaky.toml`).
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     set.add_check_name(CHECKS_VALID);
     set.add_check_name(crate::flaky_guard::FLAKY_REGISTRY);
-    set.add_folder(CHECKS_FOLDER, validate_folder_with_registry);
-    set.add_tree_check(CHECKS_VALID, |files, _| {
-        outcome_problems(CHECKS_VALID, &check_task_sets(files, None))
+    set.add_folder_validator(
+        CHECKS_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_folder_with_registry),
+            |path, text, _| folder_diagnostics_with_registry(path, text),
+        ),
+    );
+    set.add_tree_rule(CHECKS_VALID, |files, _| {
+        checks_valid_diagnostics(&task_findings(files, None))
     });
 }
 
-/// [`validate_folder`], and the errors of the flaky test registry (`checks/flaky.toml`) with
+/// The tree findings of `checks-valid` for `findings`, built from their fields. A finding with a
+/// line and no check name has its line as the span; any other keeps the text of its refusal line,
+/// split at the first ": " into file and message.
+pub(crate) fn checks_valid_diagnostics(findings: &[Finding]) -> Vec<Diagnostic> {
+    findings
+        .iter()
+        .flat_map(|finding| match (finding.line, &finding.check) {
+            (Some(line), None) => {
+                let mut diagnostic = Diagnostic::new(finding.file.clone(), finding.message.clone())
+                    .at(u32::try_from(line).unwrap_or(u32::MAX));
+                diagnostic.rule = CHECKS_VALID.to_string();
+                vec![diagnostic]
+            }
+            _ => refusal_diagnostics(CHECKS_VALID, vec![finding.to_string()]),
+        })
+        .collect()
+}
+
+/// [`folder_diagnostics`], and the errors of the flaky test registry (`checks/flaky.toml`) with
 /// their lines, so a registry that does not parse never reaches master.
 pub fn validate_folder_with_registry(path: &Path, text: &str) -> Vec<Problem> {
+    to_problems(folder_diagnostics_with_registry(path, text))
+}
+
+/// The findings [`validate_folder_with_registry`] prints.
+pub fn folder_diagnostics_with_registry(path: &Path, text: &str) -> Vec<Diagnostic> {
     if path.to_string_lossy().replace('\\', "/") != flaky::REGISTRY_PATH {
-        return validate_folder(path, text);
+        return folder_diagnostics(path, text);
     }
     let (_, findings) = flaky::parse(text);
     findings
         .iter()
         .filter(|finding| finding.severity == Severity::Error)
-        .map(problem)
+        .map(diagnostic)
         .collect()
+}
+
+fn to_problems(diagnostics: Vec<Diagnostic>) -> Vec<Problem> {
+    diagnostics.iter().map(Diagnostic::to_problem).collect()
 }
 
 /// Whether `path` (relative to `definitions/`) is a named set file.
@@ -75,31 +113,37 @@ fn is_set_file(path: &Path) -> bool {
             .is_some_and(|extension| extension == "toml")
 }
 
-fn problem(finding: &Finding) -> Problem {
-    let line = finding
-        .line
-        .map_or_else(|| "line unknown".to_string(), |line| format!("line {line}"));
-    let reason = match &finding.check {
-        Some(check) => format!("{line}, check {check}: {}", finding.message),
-        None => format!("{line}: {}", finding.message),
-    };
-    Problem {
-        path: finding.file.clone(),
-        reason,
+/// `finding` with its line as the span when the printed text is `line N: message` (a line and no
+/// check name); otherwise the whole text the folder has always printed is the message, so
+/// [`Diagnostic::to_problem`] gives the same text either way.
+pub(crate) fn diagnostic(finding: &Finding) -> Diagnostic {
+    match (finding.line, &finding.check) {
+        (Some(line), None) => Diagnostic::new(finding.file.clone(), finding.message.clone())
+            .at(u32::try_from(line).unwrap_or(u32::MAX)),
+        (line, check) => {
+            let line =
+                line.map_or_else(|| "line unknown".to_string(), |line| format!("line {line}"));
+            let reason = match check {
+                Some(check) => format!("{line}, check {check}: {}", finding.message),
+                None => format!("{line}: {}", finding.message),
+            };
+            Diagnostic::new(finding.file.clone(), reason)
+        }
     }
 }
 
-/// The problems of one file of the `checks` folder: `path` is relative to `definitions/`. Only
+/// The findings for one file of the `checks` folder: `path` is relative to `definitions/`. Only
 /// the named sets are read; scripts and other files are not this folder's to judge, and a script a
-/// set names is looked for by `checks-valid` in the tasks that use it.
-pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
+/// set names is looked for by `checks-valid` in the tasks that use it. Each finding has its line
+/// as its span where the text allows.
+pub fn folder_diagnostics(path: &Path, text: &str) -> Vec<Diagnostic> {
     if !is_set_file(path) {
         return Vec::new();
     }
     let shown = path.to_string_lossy().replace('\\', "/");
     let table = match decl::parse_file(&shown, text) {
         Ok(table) => table,
-        Err(finding) => return vec![problem(&finding)],
+        Err(finding) => return vec![diagnostic(&finding)],
     };
     let mut decls = table.check.clone();
     decls.extend(table.closing.iter().cloned());
@@ -109,7 +153,7 @@ pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
         .cloned()
         .chain(validate(&shown, &decls, &|_| true))
         .filter(|finding| finding.severity == Severity::Error)
-        .map(|finding| problem(&finding))
+        .map(|finding| diagnostic(&finding))
         .collect()
 }
 
@@ -208,12 +252,20 @@ pub(crate) fn task_set_findings(
     files: &TreeFiles,
     touched: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
+    task_findings(files, touched)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The error findings behind [`task_set_findings`].
+pub(crate) fn task_findings(files: &TreeFiles, touched: Option<&BTreeSet<String>>) -> Vec<Finding> {
     // Definitions that do not parse are refused by the schema check.
     let Some(tree) = files.definitions() else {
         return Vec::new();
     };
     let sets = named_sets_in(files);
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<Finding> = Vec::new();
     for node in tree.nodes() {
         let id = node.definition.id.as_str();
         if touched.is_some_and(|touched| !touched.contains(id))
@@ -241,9 +293,13 @@ pub(crate) fn task_set_findings(
                 Err(finding) => task_findings.push(finding),
             },
             Err(error) => {
-                found.push(format!(
-                    "{file}, line unknown: the file could not be read: {error}"
-                ));
+                found.push(Finding {
+                    severity: Severity::Error,
+                    file: file.clone(),
+                    line: None,
+                    check: None,
+                    message: format!("the file could not be read: {error}"),
+                });
                 continue;
             }
         }
@@ -261,7 +317,7 @@ pub(crate) fn task_set_findings(
             task_findings
                 .iter()
                 .filter(|finding| finding.severity == Severity::Error)
-                .map(ToString::to_string),
+                .cloned(),
         );
     }
     found

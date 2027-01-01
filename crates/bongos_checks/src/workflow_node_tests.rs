@@ -1217,6 +1217,168 @@ async fn a_failing_check_of_a_project_run_gives_fail_and_an_unrouted_fail_fails_
 }
 
 #[gpui::test]
+async fn a_failing_check_gives_its_captured_output_to_later_nodes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("fail-at", "2\n");
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+
+    let result = verify_result(&runtime, 1);
+    let output = result
+        .get("failing_output")
+        .and_then(|output| output.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {result}"));
+    assert!(output.contains("part 2 failed loudly"), "{output}");
+    assert!(output.contains("suite"), "names the check: {output}");
+    assert!(output.contains("(part-2.log)"), "names the log: {output}");
+    assert!(!output.contains('/'), "no unreadable path: {output}");
+}
+
+/// A failed `tests` record whose parts 1 (passed) and 2 (failed) have logs in `folder`.
+fn record_with_logs(folder: &Path) -> bongos_checks_model::evidence::EvidenceRecord {
+    use bongos_checks_model::evidence::{Output, PartRecord};
+    use bongos_checks_model::verdict::Verdict;
+    let part = |n: u32, verdict: Verdict| PartRecord {
+        n,
+        verdict,
+        reason: None,
+        exit: None,
+        started: "2026-03-01T10:00:00Z".into(),
+        ended: None,
+        pid: None,
+        pid_start_time: None,
+        token: None,
+        duration_ms: None,
+        summary: None,
+        failing: Vec::new(),
+    };
+    std::fs::write(folder.join("part-1.log"), "part one is fine\n").unwrap();
+    std::fs::write(
+        folder.join("part-2.log"),
+        "padding\nthe real error marker\n",
+    )
+    .unwrap();
+    let mut record = failing_record("1", &[]);
+    record.parts = vec![part(1, Verdict::Pass), part(2, Verdict::Fail)];
+    record.output = Output::Path(folder.to_string_lossy().into_owned());
+    record
+}
+
+fn failed_tests_result() -> crate::engine::CheckResult {
+    failed_result("1")
+}
+
+#[test]
+fn failing_output_is_the_tail_of_the_failed_parts_logs_only() {
+    let folder = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let out = crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    let text = out
+        .get("failing_output")
+        .and_then(|text| text.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {out}"));
+    assert!(text.contains("the real error marker"), "{text}");
+    assert!(!text.contains("part one is fine"), "{text}");
+    assert!(text.contains("tests"), "{text}");
+    assert!(text.contains("(part-2.log)"), "{text}");
+    assert!(!text.contains(folder.path().to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn failing_output_is_bounded_and_cut_on_a_char_boundary() {
+    let folder = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let big = format!("{}é end marker\n", "é".repeat(100_000));
+    std::fs::write(folder.path().join("part-2.log"), big).unwrap();
+    let out = crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    let text = out
+        .get("failing_output")
+        .and_then(|text| text.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {out}"));
+    assert!(text.len() < 20_000, "{}", text.len());
+    assert!(text.contains("end marker"), "keeps the tail");
+}
+
+#[test]
+fn a_passing_node_writes_no_failing_output_fields() {
+    let folder = TempDir::new().unwrap();
+    let mut record = record_with_logs(folder.path());
+    record.verdict = bongos_checks_model::verdict::Verdict::Pass;
+    let pass = crate::engine::CheckResult {
+        check: "tests".into(),
+        verdict: bongos_checks_model::verdict::Verdict::Pass,
+        record_id: Some("1".into()),
+    };
+    let out = crate::workflow_node::node_result_in(&[pass], &[record], &[], None);
+    assert_eq!(out["verdict"], "pass", "{out}");
+    assert!(out.get("failing_output").is_none(), "{out}");
+    assert!(out.get("failing_output_file").is_none(), "{out}");
+}
+
+#[test]
+fn failing_output_is_copied_into_the_tree_outside_git_status() {
+    let folder = TempDir::new().unwrap();
+    let tree = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let mut out =
+        crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    crate::workflow_node::save_failing_output(&mut out, tree.path(), &verify_key());
+    let file = out
+        .get("failing_output_file")
+        .and_then(|file| file.as_str())
+        .unwrap_or_else(|| panic!("no failing_output_file in {out}"));
+    assert!(Path::new(file).starts_with(tree.path()), "{file}");
+    let copy = std::fs::read_to_string(file).unwrap();
+    assert_eq!(copy, out["failing_output"].as_str().unwrap());
+    let parent = Path::new(file).parent().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(parent.join(".gitignore")).unwrap(),
+        "*\n"
+    );
+}
+
+#[test]
+fn failing_output_of_parallel_branches_and_passes_gets_distinct_files() {
+    let tree = TempDir::new().unwrap();
+    let keys = [
+        NodeKey::new("verify", 1).in_branch("plan", 0),
+        NodeKey::new("verify", 1).in_branch("plan", 1),
+        NodeKey::new("verify", 2).in_branch("plan", 0),
+        NodeKey::new("verify", 1),
+    ];
+    let mut files = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let mut out =
+            serde_json::json!({ "verdict": "fail", "failing_output": format!("text {i}") });
+        crate::workflow_node::save_failing_output(&mut out, tree.path(), key);
+        files.push(out["failing_output_file"].as_str().unwrap().to_string());
+    }
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format!("text {i}"));
+    }
+    let mut unique = files.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), keys.len(), "{files:?}");
+}
+
+#[test]
+fn saving_failing_output_of_a_passing_node_writes_nothing() {
+    let tree = TempDir::new().unwrap();
+    let mut out = serde_json::json!({ "verdict": "pass" });
+    crate::workflow_node::save_failing_output(&mut out, tree.path(), &verify_key());
+    assert!(out.get("failing_output_file").is_none(), "{out}");
+    assert_eq!(std::fs::read_dir(tree.path()).unwrap().count(), 0);
+}
+
+#[gpui::test]
 async fn a_missing_set_or_none_named_fails_the_project_run_node(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let world = project_world(cx, None);
@@ -1693,4 +1855,266 @@ async fn a_local_render_and_a_detached_read_of_it_give_the_same_items(cx: &mut T
     let detached = crate::workflow_node::NodeJob::read_detached(&job).unwrap();
     assert_eq!(detached.items, local.items);
     assert_eq!(local.items, Some(vec!["a billing".to_string()]));
+}
+
+/// Limits taking `runs` workflow runs at once.
+fn runs_at_once(runs: u32) -> Limits {
+    Limits {
+        max_concurrent_runs: runs,
+        ..limits(4)
+    }
+}
+
+/// Starts a person's run of `suite` and waits until its first part blocks; every later part 1
+/// of `suite` blocks too, until `block-at` is forgotten.
+fn block_the_task(world: &World, cx: &mut TestAppContext) -> gpui::Task<crate::engine::RunReport> {
+    world.write("block-at", "1\n");
+    let run = world.run(cx, world.only(&["suite"]));
+    crate::engine_tests::settle_until(cx, "part 1 blocks", || {
+        world.tree.join("blocked-1").exists()
+    });
+    run
+}
+
+/// Hands the runtime's starts and stops to the checks node and lets its worker take them.
+fn take_messages(cx: &mut TestAppContext, runtime: &mut Runtime<Agents>) {
+    runtime.tick();
+    cx.run_until_parked();
+}
+
+/// How many workflow node tries wait in the engine's queue.
+fn waiting_tries(world: &World, cx: &mut TestAppContext) -> usize {
+    world
+        .engine
+        .read_with(cx, |engine, _| engine.table.waiting_tries().count())
+}
+
+/// The workflow node whose checks run on the task now.
+fn running_node(world: &World, cx: &mut TestAppContext) -> Option<(String, NodeKey)> {
+    world.engine.read_with(cx, |engine, _| {
+        engine.node_of(crate::engine_tests::TASK).cloned()
+    })
+}
+
+/// Stops the task's blocked run; the next run of the task then starts and blocks at part 1.
+fn end_the_blocked_run(world: &World, cx: &mut TestAppContext) {
+    world.forget("blocked-1");
+    assert!(
+        world
+            .engine
+            .update(cx, |engine, _| engine.cancel(crate::engine_tests::TASK))
+    );
+}
+
+#[gpui::test]
+async fn tries_behind_a_running_task_start_when_it_ends_oldest_first(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    no_reruns(cx);
+    let (mut runtime, logs) = runtime(&world, cx, runs_at_once(2));
+    let person = block_the_task(&world, cx);
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    runtime.add(spec(logs.path(), 2, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 2);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+
+    // The person's run ends: the oldest try starts at once, the other waits behind it.
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // Its run ends in turn: the second try starts.
+    end_the_blocked_run(&world, cx);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(2), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    wait_idle(&world, cx);
+    runtime.quit();
+}
+
+#[gpui::test]
+async fn a_try_submitted_while_drained_starts_on_undrain(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let drain = world.engine.update(cx, |engine, cx| engine.drain(cx));
+    assert_eq!(finish(cx, drain), []);
+
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    // While drained the try waits: nothing of it runs.
+    assert!(engine_idle(&world, cx));
+    assert!(world.lines("runs").is_empty());
+
+    world.engine.update(cx, |engine, cx| engine.undrain(cx));
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(world.lines("runs"), ["1", "2", "3", "4"]);
+}
+
+#[gpui::test]
+async fn a_stopped_waiting_try_never_starts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let person = block_the_task(&world, cx);
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // The run is cancelled while its try waits: the try leaves the queue.
+    runtime.cancel(&run_id(1)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    // The task's run ends and nothing starts after it.
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    assert!(engine_idle(&world, cx));
+    assert_eq!(running_node(&world, cx), None);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+    assert_eq!(state(&runtime, 1).finished, []);
+}
+
+#[gpui::test]
+async fn a_direct_run_and_a_node_try_waiting_on_one_task_start_in_submission_order(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    no_reruns(cx);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let person = block_the_task(&world, cx);
+    // A direct run is submitted first, then the node's try: both wait.
+    let direct = world
+        .engine
+        .update(cx, |engine, cx| engine.submit(world.only(&["suite"]), cx));
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+
+    // The person's run ends: the direct run starts first.
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert!(!engine_idle(&world, cx));
+    assert_eq!(running_node(&world, cx), None, "the direct run is running");
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // Then the node's try.
+    end_the_blocked_run(&world, cx);
+    assert!(finish(cx, direct).cancelled());
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    wait_idle(&world, cx);
+    runtime.quit();
+}
+
+/// A job of no project, in `tree`, whose environment edits are `edits`.
+fn env_job(
+    tree: &Path,
+    edits: &[(&str, &str)],
+) -> bongos_workflow::builtin_nodes::DetachedBuiltinJob {
+    bongos_workflow::builtin_nodes::DetachedBuiltinJob {
+        node: "verify".to_string(),
+        label: "branch 1 of 'verify'".to_string(),
+        item: None,
+        with: toml::Table::new(),
+        tree: tree.to_path_buf(),
+        scratch: tree.join("scratch"),
+        run: None,
+        task: None,
+        repo: None,
+        base_branch: None,
+        project: None,
+        code_repository: tree.to_path_buf(),
+        frozen: None,
+        deadline: Duration::from_secs(60),
+        max_minutes: None,
+        env: edits
+            .iter()
+            .map(|(name, value)| bongos_workflow_model::EnvEdit::Set {
+                name: name.to_string(),
+                value: value.to_string(),
+            })
+            .collect(),
+    }
+}
+
+/// The base environment of a branch job: only `PATH` matters, `HOME` points nowhere.
+fn job_base() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    vec![
+        ("PATH".into(), "/usr/bin".into()),
+        ("HOME".into(), "/nonexistent-home".into()),
+    ]
+}
+
+fn value_of(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+#[test]
+fn a_branch_check_env_with_sccache_gets_the_branch_tree_as_its_base_dirs() {
+    let job = env_job(Path::new("/branch/tree"), &[("RUSTC_WRAPPER", "sccache")]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
+}
+
+#[test]
+fn a_branch_check_env_keeps_a_base_dirs_the_job_set() {
+    let job = env_job(
+        Path::new("/branch/tree"),
+        &[("RUSTC_WRAPPER", "sccache"), ("SCCACHE_BASEDIRS", "/mine")],
+    );
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS").as_deref(), Some("/mine"));
+}
+
+#[test]
+fn a_branch_check_env_without_sccache_has_no_base_dirs() {
+    let job = env_job(Path::new("/branch/tree"), &[]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS"), None);
+}
+
+#[test]
+fn a_branch_check_env_finds_sccache_in_the_cargo_home_config() {
+    let home = TempDir::new().expect("temp dir");
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[build]\nrustc-wrapper = \"sccache\"\n",
+    )
+    .expect("write config");
+    let home_path = home.path().to_string_lossy().into_owned();
+    let job = env_job(Path::new("/branch/tree"), &[("CARGO_HOME", &home_path)]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "RUSTC_WRAPPER"), None);
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
 }

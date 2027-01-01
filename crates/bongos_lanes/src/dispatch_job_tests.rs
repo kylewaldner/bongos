@@ -3,7 +3,8 @@ use bongos_work_engine::worktrees_engine::StartRefused;
 use bongos_workflow_model::FailureReason;
 
 use crate::dispatch_job::{
-    RunnerStart, RunnerTaskStarts, runner_task_to_start, transient_start_refusal,
+    RUNNER_START_TRIES, RunnerStart, RunnerTaskStarts, runner_task_to_start,
+    transient_start_refusal,
 };
 
 fn refused(message: &str, reason: Option<FailureReason>) -> StartRefused {
@@ -83,4 +84,53 @@ fn a_start_refused_for_now_is_tried_again_and_one_refused_for_good_is_not() {
         assert!(!starts.finish(id, Some(&refusal)));
         assert_eq!(starts.begin(id), RunnerStart::Done);
     }
+}
+
+#[test]
+fn a_start_refused_for_good_keeps_its_refusal_and_a_success_keeps_none() {
+    let mut starts = RunnerTaskStarts::default();
+    let missing = refused(
+        "origin of invoicing has no group branch g1",
+        Some(FailureReason::GroupBranchMissing),
+    );
+
+    assert_eq!(starts.refusal("t1"), None, "nothing was tried yet");
+    assert_eq!(starts.begin("t1"), RunnerStart::Begin);
+    assert!(!starts.finish("t1", Some(&missing)));
+    assert_eq!(starts.begin("t1"), RunnerStart::Done);
+    assert_eq!(starts.refusal("t1"), Some(missing.to_string().as_str()));
+
+    assert_eq!(starts.begin("t2"), RunnerStart::Begin);
+    assert!(!starts.finish("t2", None));
+    assert_eq!(
+        starts.refusal("t2"),
+        None,
+        "a task that started has no refusal"
+    );
+}
+
+#[test]
+fn a_start_refused_for_now_too_often_is_refused_for_good() {
+    let mut starts = RunnerTaskStarts::default();
+    let fetch = refused(
+        "fetching origin failed",
+        Some(FailureReason::RemoteUnreachable),
+    );
+
+    for _ in 1..RUNNER_START_TRIES {
+        assert_eq!(starts.begin("t1"), RunnerStart::Begin);
+        assert!(starts.finish("t1", Some(&fetch)), "tried again");
+        assert_eq!(starts.refusal("t1"), None);
+    }
+    assert_eq!(starts.begin("t1"), RunnerStart::Begin);
+    assert!(
+        !starts.finish("t1", Some(&fetch)),
+        "the last try is not tried again"
+    );
+    assert_eq!(starts.begin("t1"), RunnerStart::Done);
+    assert_eq!(starts.refusal("t1"), Some(fetch.to_string().as_str()));
+
+    // Another task's tries are its own.
+    assert_eq!(starts.begin("t2"), RunnerStart::Begin);
+    assert!(starts.finish("t2", Some(&fetch)));
 }

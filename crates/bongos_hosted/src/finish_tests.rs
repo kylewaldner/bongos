@@ -3,7 +3,7 @@
 //! in order, so the tests read what was written and when.
 
 use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSource};
-use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, after};
+use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, UsageReset, after};
 
 use crate::dispatch::PauseRecord;
 use crate::finish::{
@@ -121,9 +121,44 @@ pub(crate) struct Fake {
     /// The leaf the lane works ahead of its parent, with the run that took its record; its record
     /// is cleared (`None`) by the release.
     ahead: Option<(String, HostedRun)>,
+    /// The class set for the claim's release (the `ClaimNotes` seam), until a release uses it.
+    class: Option<Release>,
+    /// The `usage_ends` the last release that wrote a usage limit with no reset time left, as
+    /// the real `ClaimNotes` keeps it for the lane.
+    released_usage_ends: Option<u32>,
+    /// The lane releases its claim with the class set for it right after the give-back read it,
+    /// before the give-back's own release.
+    lane_class_releases_after_read: bool,
 }
 
 impl Fake {
+    /// The lane's own release of its claim as it comes to rest (the dispatcher's
+    /// `release_every_claim`): one swap that writes the note of the class set for it, if the
+    /// lane still holds the record, and forgets the class.
+    fn lane_release(&mut self) {
+        let class = self.class.take();
+        let Some(record) = self.record.as_mut().filter(|record| record.owner.is_some()) else {
+            return;
+        };
+        self.calls.push("lane releases".to_string());
+        record.owner = None;
+        record.note = match &class {
+            Some(Release::Note(end)) => Some(after(record.note.as_ref(), *end, TREE)),
+            _ => None,
+        };
+        let note = record.note.clone();
+        self.note_written(class.as_ref(), note.as_ref());
+    }
+
+    /// Keeps the count a release with `class` that wrote `note` leaves for the give-back.
+    fn note_written(&mut self, class: Option<&Release>, note: Option<&HostedNote>) {
+        if let Some(Release::Note(end)) = class {
+            self.released_usage_ends = note
+                .filter(|_| end.class == EndClass::UsageLimit && end.reset == UsageReset::NotNamed)
+                .map(|note| note.usage_ends);
+        }
+    }
+
     pub(crate) fn holding(this: HostedRun, holder: HostedRun) -> Self {
         Self {
             this_run: Some(this),
@@ -160,6 +195,11 @@ impl GiveBackSeams for Fake {
             this_run: Some(&holder) == self.this_run.as_ref(),
             run: Some(holder),
             succeeded: self.succeeded,
+            usage_ends: self
+                .record
+                .as_ref()
+                .and_then(|r| r.note.as_ref())
+                .map_or(0, |n| n.usage_ends),
         });
         if self.lane_releases_after_read
             && let Some(record) = self.record.as_mut()
@@ -169,7 +209,14 @@ impl GiveBackSeams for Fake {
             record.halted = true;
             record.note = None;
         }
+        if self.lane_class_releases_after_read {
+            self.lane_release();
+        }
         Ok(held)
+    }
+
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        self.released_usage_ends
     }
 
     fn held_ahead(&mut self) -> Result<Option<Held>, String> {
@@ -182,6 +229,7 @@ impl GiveBackSeams for Fake {
             this_run: Some(&run) == self.this_run.as_ref(),
             run: Some(run),
             succeeded: false,
+            usage_ends: 0,
         }))
     }
 
@@ -257,20 +305,29 @@ impl GiveBackSeams for Fake {
 
     fn set_class(&mut self, task: &str, release: Release) {
         self.calls.push(format!("class {task} {release:?}"));
+        self.class = Some(release);
     }
 
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
         if self.unreachable || self.release_fails {
             return Err("the remote cannot be reached".to_string());
         }
+        // A release that ended forgets the class set for it, written or not.
+        self.class = None;
         // One compare-and-swap: only a record this engine's lane still holds is written.
         let Some(record) = self.record.as_mut().filter(|record| record.owner.is_some()) else {
             return Ok(false);
         };
         self.calls.push(format!("release {task}"));
         record.owner = None;
-        match release {
-            Release::Note(end) => record.note = Some(after(record.note.as_ref(), end, TREE)),
+        match release.clone() {
+            Release::Note(end) => {
+                record.note = Some(after(record.note.as_ref(), end, TREE));
+                let note = record.note.clone();
+                self.note_written(Some(&release), note.as_ref());
+                self.writes.push(format!("task {task}"));
+                return Ok(true);
+            }
             Release::KeepHalted => record.halted = true,
             Release::HeldByFix { item } => {
                 record.halted = true;
@@ -282,6 +339,8 @@ impl GiveBackSeams for Fake {
                     held_by: None,
                     ending: None,
                     limit_ends: 0,
+                    usage_ends: 0,
+                    give_backs: 0,
                 });
                 note.held_by = Some(item.clone());
                 note.ending = Some(Ending::FixQueued { item });
@@ -369,6 +428,8 @@ impl GiveBackSeams for Fake {
             held_by: None,
             ending: None,
             limit_ends: 0,
+            usage_ends: 0,
+            give_backs: 0,
         });
         note.held_by = Some(item.to_string());
         note.ending = Some(Ending::FixQueued {
@@ -385,6 +446,8 @@ fn request(caller: Caller, outcome: JobOutcome) -> GiveBackRequest {
         outcome,
         pause_until: None,
         now: NOW,
+        no_reset_pause_minutes: 30,
+        max_pause_minutes: 360,
     }
 }
 
@@ -447,6 +510,7 @@ fn finish_a_timed_out_job_is_released_with_job_time_limit_and_its_branch_pushed(
         class: EndClass::JobTimeLimit,
         usage_limit: false,
         cancel_recorded: false,
+        reset: UsageReset::Named,
     };
     assert_eq!(record.note, Some(after(None, end, TREE)));
     assert_eq!(record.note.as_ref().map(|note| note.attempts), Some(1));
@@ -477,6 +541,7 @@ fn finish_a_succeeded_task_clears_the_note() {
             class: EndClass::RunnerLost,
             usage_limit: false,
             cancel_recorded: false,
+            reset: UsageReset::Named,
         },
         TREE,
     ));
@@ -497,6 +562,7 @@ fn finish_a_fan_waited_end_does_not_count() {
             class: EndClass::RunnerLost,
             usage_limit: false,
             cancel_recorded: false,
+            reset: UsageReset::Named,
         },
         TREE,
     ));
@@ -505,6 +571,7 @@ fn finish_a_fan_waited_end_does_not_count() {
         class: EndClass::FanWaited,
         usage_limit: true,
         cancel_recorded: false,
+        reset: UsageReset::Named,
     };
     assert_eq!(done.released, Some((TASK.to_string(), Release::Note(end))));
     let note = fake.record.unwrap().note.unwrap();
@@ -617,6 +684,180 @@ fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
         "{:?}",
         fake.calls
     );
+}
+
+#[test]
+fn finish_a_usage_limit_with_no_reset_time_writes_a_default_pause_and_counts_the_end() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let done = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::UsageLimit)),
+    )
+    .unwrap();
+    let until = NOW + 30 * 60;
+    assert_eq!(fake.pause, Some(until));
+    assert_eq!(done.paused, Some(until));
+    assert_eq!(
+        fake.pause_written,
+        Some(PauseRecord {
+            until,
+            reason: Some(
+                "usage limit reached by run 7 of task t1; no reset time: default pause of 30 minutes"
+                    .to_string()
+            ),
+            since: Some(NOW),
+        })
+    );
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!(note.class, EndClass::UsageLimit);
+    assert_eq!((note.attempts, note.usage_ends), (0, 1));
+}
+
+#[test]
+fn finish_repeated_usage_limits_with_no_reset_time_grow_the_pause_and_end_in_a_halt() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let mut minutes = Vec::new();
+    for _ in 0..3 {
+        fake.record.as_mut().unwrap().owner = Some(run("7", 1));
+        fake.pause = None;
+        give_back(
+            &mut fake,
+            &request(Caller::End, ended(EndClass::UsageLimit)),
+        )
+        .unwrap();
+        minutes.push((fake.pause.unwrap() - NOW) / 60);
+    }
+    assert_eq!(minutes, [30, 60, 120]);
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!(note.usage_ends, 3);
+    assert!(bongos_hosted_model::note::reached(&note, 3, 6, 3));
+}
+
+#[test]
+fn finish_a_no_reset_usage_limit_the_lane_released_counts_once_grows_the_pause_and_halts() {
+    // The job's own order: its end sets the class (mark-end), the lane's release as it comes to
+    // rest writes the class's note, and the job's end give-back then finds no claim held.
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let mut minutes = Vec::new();
+    for end in 1..=3 {
+        fake.record.as_mut().unwrap().owner = Some(run("7", 1));
+        fake.pause = None;
+        mark_end(&mut fake, EndClass::UsageLimit, None).unwrap();
+        fake.lane_release();
+        let done = give_back(
+            &mut fake,
+            &request(Caller::End, ended(EndClass::UsageLimit)),
+        )
+        .unwrap();
+        assert_eq!(done.released, None, "the lane released the claim");
+        let note = fake.record.as_ref().unwrap().note.clone().unwrap();
+        assert_eq!(
+            (note.attempts, note.usage_ends),
+            (0, end),
+            "after end {end}"
+        );
+        assert_eq!(
+            bongos_hosted_model::note::reached(&note, 3, 6, 3),
+            end == 3,
+            "after end {end}"
+        );
+        minutes.push((fake.pause.unwrap() - NOW) / 60);
+    }
+    assert_eq!(minutes, [30, 60, 120]);
+}
+
+#[test]
+fn finish_a_no_reset_usage_limit_the_lane_releases_after_the_read_counts_once() {
+    // The lane's release lands between the give-back's read of the claim and its own release:
+    // the end is counted by the lane's release alone, and the pause is of the count read.
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let mut minutes = Vec::new();
+    for end in 1..=2 {
+        fake.record.as_mut().unwrap().owner = Some(run("7", 1));
+        fake.pause = None;
+        mark_end(&mut fake, EndClass::UsageLimit, None).unwrap();
+        fake.lane_class_releases_after_read = true;
+        let done = give_back(
+            &mut fake,
+            &request(Caller::End, ended(EndClass::UsageLimit)),
+        )
+        .unwrap();
+        fake.lane_class_releases_after_read = false;
+        assert_eq!(done.released, None, "the lane released the claim");
+        let note = fake.record.as_ref().unwrap().note.clone().unwrap();
+        assert_eq!(note.usage_ends, end, "after end {end}");
+        minutes.push((fake.pause.unwrap() - NOW) / 60);
+    }
+    assert_eq!(minutes, [30, 60]);
+}
+
+#[test]
+fn finish_mark_end_with_a_reset_time_clears_the_count_at_the_lane_release() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    mark_end(&mut fake, EndClass::UsageLimit, None).unwrap();
+    fake.lane_release();
+    assert_eq!(
+        fake.record
+            .as_ref()
+            .unwrap()
+            .note
+            .as_ref()
+            .unwrap()
+            .usage_ends,
+        1
+    );
+    fake.record.as_mut().unwrap().owner = Some(run("7", 1));
+    mark_end(&mut fake, EndClass::UsageLimit, Some(1_000)).unwrap();
+    fake.lane_release();
+    assert_eq!(
+        fake.record
+            .as_ref()
+            .unwrap()
+            .note
+            .as_ref()
+            .unwrap()
+            .usage_ends,
+        0
+    );
+    assert_eq!(fake.released_usage_ends, None);
+}
+
+#[test]
+fn finish_a_start_that_gives_back_a_dead_usage_limit_keeps_the_count() {
+    let mut fake = Fake::holding(run("8", 1), run("7", 1));
+    let end = RunEnd {
+        class: EndClass::UsageLimit,
+        usage_limit: true,
+        cancel_recorded: false,
+        reset: UsageReset::NotNamed,
+    };
+    fake.record.as_mut().unwrap().note = Some(after(None, end, TREE));
+    fake.run_class = Some(EndClass::UsageLimit);
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!((note.attempts, note.usage_ends), (0, 1));
+}
+
+#[test]
+fn finish_a_no_reset_pause_never_passes_the_longest_pause() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let end = RunEnd {
+        class: EndClass::UsageLimit,
+        usage_limit: true,
+        cancel_recorded: false,
+        reset: UsageReset::NotNamed,
+    };
+    let mut note = after(None, end, TREE);
+    for _ in 0..9 {
+        note = after(Some(&note), end, TREE);
+    }
+    fake.record.as_mut().unwrap().note = Some(note);
+    give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::UsageLimit)),
+    )
+    .unwrap();
+    assert_eq!(fake.pause, Some(NOW + 360 * 60));
 }
 
 #[test]
@@ -788,7 +1029,7 @@ fn finish_the_three_callers_set_the_class_then_release_once() {
 #[test]
 fn finish_mark_end_sets_the_class_and_releases_nothing() {
     let mut fake = Fake::holding(run("7", 1), run("7", 1));
-    let task = mark_end(&mut fake, EndClass::JobTimeLimit).unwrap();
+    let task = mark_end(&mut fake, EndClass::JobTimeLimit, None).unwrap();
     assert_eq!(task.as_deref(), Some(TASK));
     assert!(
         fake.calls
@@ -797,7 +1038,7 @@ fn finish_mark_end_sets_the_class_and_releases_nothing() {
     );
     assert!(fake.writes.is_empty());
     assert_eq!(
-        mark_end(&mut Fake::default(), EndClass::JobTimeLimit),
+        mark_end(&mut Fake::default(), EndClass::JobTimeLimit, None),
         Ok(None)
     );
 }
@@ -831,6 +1072,7 @@ fn a_second_cancel_on_the_same_tree_counts() {
             class: EndClass::Cancelled,
             usage_limit: false,
             cancel_recorded: true,
+            reset: UsageReset::Named,
         },
         TREE,
     ));
@@ -1389,4 +1631,11 @@ fn changed_with_nothing_pushed_no_record_is_asked_for() {
     let done = give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap();
     assert_eq!(done, GaveBack::default());
     assert!(!fake.calls.iter().any(|call| call.starts_with("changed")));
+}
+
+#[test]
+fn finish_the_given_back_word_round_trips() {
+    let word = crate::finish::class_word(EndClass::GivenBack);
+    assert_eq!(word, "given-back");
+    assert_eq!(crate::finish::parse_class(word), Some(EndClass::GivenBack));
 }

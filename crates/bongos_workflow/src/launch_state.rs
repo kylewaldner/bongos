@@ -1,15 +1,12 @@
 //! What the engine's wiring holds for the launch of a node: the launch seam of Claude nodes, the
-//! engine-only secrets, the validator of the nodes' `needs` and the widest spread fan-out. Each
-//! slot is read where it is used, with no lock held across a callback, so a value set while nodes
-//! start is seen by the next start.
+//! engine-only secrets and the widest spread fan-out. Each slot is read where it is used, with
+//! no lock held across a callback, so a value set while nodes start is seen by the next start.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, RwLock};
 
 use bongos_workflow_model::SpreadLimit;
 
-use crate::NeedsValidator;
-use crate::definitions::NeedsJudge;
 use crate::extensions::EngineWiring;
 use crate::launch_extras::NodeLaunchExtras;
 
@@ -18,7 +15,6 @@ use crate::launch_extras::NodeLaunchExtras;
 pub struct LaunchState {
     extras: Mutex<Option<Arc<dyn NodeLaunchExtras>>>,
     engine_only: RwLock<BTreeSet<String>>,
-    needs_validator: Mutex<Option<NeedsValidator>>,
     spread_limit: RwLock<Option<SpreadLimit>>,
 }
 
@@ -71,29 +67,6 @@ impl EngineWiring {
                 .read()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .contains(name)
-    }
-
-    /// Judges every node's `needs` with `validator` from now on.
-    pub fn set_needs_validator(&self, validator: NeedsValidator) {
-        *self
-            .launch
-            .needs_validator
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(validator);
-    }
-
-    /// The validator of the nodes' `needs`; `None` while nothing reads them.
-    pub fn needs_validator(&self) -> Option<NeedsValidator> {
-        *self
-            .launch
-            .needs_validator
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    /// The judge of the nodes' `needs` this wiring has now.
-    pub fn needs_judge(&self) -> NeedsJudge {
-        NeedsJudge::Exactly(self.needs_validator())
     }
 
     /// Sets the widest spread fan-out a definition may declare; `None` lifts the limit.

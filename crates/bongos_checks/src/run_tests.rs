@@ -19,11 +19,11 @@ use crate::evidence_store::{record_key, scan_records, store_record, task_prefix}
 use crate::pin::Pin;
 use crate::pools::{CheckClock as _, WaitStatus};
 use crate::pools_tests::{FakeClock, FakePool};
-use crate::process::StopHandle;
 use crate::run::{CheckRun, LiveState, NO_BASE_BRANCH, SUPERSEDED, items_digest};
 use crate::settings::TaskChecksSettings;
 use crate::test_support::{commit_everything, fixture_project, init_git_repo, write_file};
 use crate::trees::EnvBase;
+use bongos_core::cancel::CancelToken;
 
 const SCRIPTS: [&str; 3] = ["scope-answer", "plan-count", "part-log"];
 const TASK: &str = "l1";
@@ -149,7 +149,7 @@ impl Fixture {
             clean: false,
             settings: settings(),
             writer: self.writer.clone(),
-            stop: StopHandle::default(),
+            stop: CancelToken::default(),
             // A counter, never the wall clock.
             now: Arc::new(move || {
                 let n = clock.fetch_add(1, Ordering::SeqCst);
@@ -212,7 +212,7 @@ impl Fixture {
                 assert!(Instant::now() < deadline, "part {n} never started");
                 std::thread::sleep(Duration::from_millis(20));
             }
-            stop.stop();
+            stop.cancel();
         })
     }
 
@@ -759,7 +759,7 @@ fn check_run_a_failed_part_write_stops_and_drains_the_other_parts() {
 
     let result = block_on(run.run());
     assert!(result.is_err(), "{result:?}");
-    assert!(stop.is_stopped());
+    assert!(stop.is_cancelled());
     // The other parts' processes were stopped and ended, and each slot was released once.
     let records = fixture.records();
     assert_eq!(records.len(), 1);
@@ -793,7 +793,7 @@ fn check_run_a_grant_seen_with_a_stop_starts_no_process() {
     let mut spawned = Spawned::new(run);
     assert!(!spawned.is_done());
     // The slot comes free and the stop comes in the same poll: the grant wins the race.
-    stop.stop();
+    stop.cancel();
     drop(other);
     spawned.step();
     let record = spawned.finish();
@@ -941,7 +941,7 @@ fn check_run_stopped_while_waiting_ends_cancelled_without_a_slot() {
 
     let mut spawned = Spawned::new(run);
     assert!(!spawned.is_done());
-    stop.stop();
+    stop.cancel();
     spawned.step();
     assert!(spawned.is_done());
     let record = spawned.finish();

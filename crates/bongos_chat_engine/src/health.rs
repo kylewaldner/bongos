@@ -24,13 +24,16 @@ use settings::{Settings as _, SettingsStore};
 use util::command::{Stdio, new_command};
 
 use crate::ChatsSettings;
-use crate::store::expand_home;
 
 /// How long one probe may run before the CLI counts as not answering.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The shortest time between two probe rounds asked for with [`ChatHealth::refresh`].
 pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many times a `--help` that timed out or said nothing is run; try `n` may take `n` times
+/// the probe timeout.
+const HELP_TRIES: u32 = 3;
 
 /// The agents, in the order the panel lists them.
 const AGENTS: [Agent; 1] = [Agent::Claude];
@@ -179,6 +182,14 @@ fn fix_no_answer(agent: Agent, command: &str) -> String {
     )
 }
 
+fn fix_no_help(agent: Agent, command: &str) -> String {
+    format!(
+        "{command} did not answer `--help`, so its flags were not read; {} is not \
+         checked and chats may still work",
+        agent_title(agent)
+    )
+}
+
 fn is_path(command: &str) -> bool {
     command.contains('/') || command.contains(std::path::MAIN_SEPARATOR)
 }
@@ -190,7 +201,7 @@ pub fn find_program(command: &str, env: &BTreeMap<String, String>) -> Option<Pat
     if command.is_empty() {
         return None;
     }
-    let command = expand_home(command);
+    let command = bongos_core::paths::expand_home(command, util::paths::home_dir());
     let path = env
         .get("PATH")
         .map(OsString::from)
@@ -262,6 +273,16 @@ const SETTLE_POLL: Duration = Duration::from_millis(50);
 /// Gives up after the longest the shell capture and the probes may take.
 pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
     health.update(cx, |health, cx| health.refresh(cx));
+    wait_until_settled(health, PROBE_TIMEOUT, cx)
+}
+
+/// Resolves once the health is settled, or after the shell capture and the longest round of
+/// probes with `probe_timeout`: `--version`, every `--help` try, then the login. Starts no round.
+pub fn wait_until_settled(
+    health: &Entity<ChatHealth>,
+    probe_timeout: Duration,
+    cx: &mut App,
+) -> Task<()> {
     if health.read(cx).is_settled() {
         return Task::ready(());
     }
@@ -269,7 +290,7 @@ pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         let deadline = Instant::now()
             + bongos_shell_env::CAPTURE_TIMEOUT
-            + 3 * PROBE_TIMEOUT
+            + probe_timeout * (2 + HELP_TRIES * (HELP_TRIES + 1) / 2)
             + Duration::from_secs(1);
         while !health.read_with(cx, |health, _| health.is_settled()) && Instant::now() < deadline {
             cx.background_executor().timer(SETTLE_POLL).await;
@@ -343,16 +364,32 @@ async fn probe_agent(
         Some(caps) => caps.clone(),
         None => {
             help_reads = 1;
-            let help = match run_probe(&program, &["--help".into()], &env, &executor, timeout).await
-            {
-                Probe::Done { text, .. } => text,
-                _ => String::new(),
-            };
-            let caps = ClaudeAdapter::new(&command).capabilities_from_help(&version, &help);
-            // An unreadable help is not cached, so the next round reads it again.
-            if !help.trim().is_empty() {
-                learned = Some((key, caps.clone()));
+            // A first `--help` can be slow or say nothing (a cold start): it is run again, each
+            // try with a longer limit.
+            let mut help = String::new();
+            for try_number in 1..=HELP_TRIES {
+                let limit = timeout * try_number;
+                match run_probe(&program, &["--help".into()], &env, &executor, limit).await {
+                    Probe::Done { text, .. } if !text.trim().is_empty() => {
+                        help = text;
+                        break;
+                    }
+                    Probe::TimedOut | Probe::Done { .. } => {}
+                    Probe::NotFound | Probe::Failed => break,
+                }
             }
+            // An unread help is no answer about flags: it is neither cached nor read as an empty
+            // flag list, so a launch says the flags are unknown rather than missing.
+            if help.trim().is_empty() {
+                let mut health = Health::unchecked(agent, fix_no_help(agent, &command));
+                health.chat_caps = Some(ClaudeAdapter::new(&command).capabilities(Some(&version)));
+                return Probed {
+                    help_reads,
+                    ..Probed::plain(health)
+                };
+            }
+            let caps = ClaudeAdapter::new(&command).capabilities_from_help(&version, &help);
+            learned = Some((key, caps.clone()));
             caps
         }
     };
@@ -565,6 +602,13 @@ impl ChatHealth {
 
     /// Probes again now, replacing a round that is running. Does nothing while chats are off.
     pub fn refresh_now(&mut self, cx: &mut gpui::Context<Self>) {
+        self.refresh_now_with_timeout(self.timeout, cx);
+    }
+
+    /// As [`ChatHealth::refresh_now`], with `timeout` for each probe of this round only (a caller
+    /// that retries a CLI which did not answer gives each try a longer limit). The spacing of
+    /// [`ChatHealth::refresh`] is not consulted, and the store's own timeout is unchanged.
+    pub fn refresh_now_with_timeout(&mut self, timeout: Duration, cx: &mut gpui::Context<Self>) {
         if !self.enabled {
             // Nothing probes; a wait that ended is not shown any more.
             self.show_all(cx, |agent, health| {
@@ -593,7 +637,6 @@ impl ChatHealth {
         let env = self.env.clone();
         let shell = self.shell.clone();
         let cache = self.cache.clone();
-        let timeout = self.timeout;
         let executor = cx.background_executor().clone();
         self.probing = Some(cx.spawn(async move |this, cx| {
             let probes = commands.into_iter().map(|(agent, command)| {

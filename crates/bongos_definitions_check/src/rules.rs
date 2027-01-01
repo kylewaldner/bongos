@@ -1,87 +1,47 @@
 //! The rule set of the definitions check: what the app registers for check 1 and the landing
 //! checks, built with no app from the owning crates' `contribute` functions.
 
-use std::sync::Arc;
+use bongos_project_repo::{BUILTIN_RULES, Contributor, DefinitionRuleSet, RuleContext};
 
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet, contribute_builtins};
-use bongos_workflow::EngineWiring;
+/// Every contributor the app installs, in the order the `init`s install them: the one list the
+/// rule set is built from and the app's installed contributors are compared with.
+pub const CONTRIBUTORS: &[Contributor] = &[
+    BUILTIN_RULES,
+    bongos_checks::RULES,
+    bongos_checks::landing::RULES,
+    bongos_lanes::RULES,
+    bongos_pools::RULES,
+    bongos_unattended::RULES,
+    bongos_project_profile::RULES,
+    bongos_supervision::RULES,
+    bongos_graph::RULES,
+    bongos_workflow::landing::RULES,
+];
 
-/// The rules the definitions check applies with `settings`: the built-in checks of the project
-/// repository and everything the owning crates contribute. It reads only `settings`, never an
+/// The rules the definitions check applies under `context`: the built-in checks of the project
+/// repository and everything the owning crates contribute. It reads only `context`, never an
 /// `init` that ran in the process, so a process with no app holds the same rules as the app.
-pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
-    rule_set_with(settings, &Arc::default())
-}
-
-/// [`rule_set`] over `wiring`: the workflow resolver and the `workflow` checks read it, as the
-/// app's do read the wiring of its engine.
-pub fn rule_set_with(settings: &CheckSettings, wiring: &Arc<EngineWiring>) -> DefinitionRuleSet {
-    let mut set = DefinitionRuleSet::new();
-    contribute_builtins(&mut set, settings);
-    bongos_checks::contribute(&mut set, settings);
-    bongos_checks::landing::contribute(&mut set, settings);
-    bongos_lanes::contribute(&mut set, settings);
-    bongos_pools::contribute(&mut set, settings);
-    bongos_unattended::contribute(&mut set, settings);
-    bongos_project_profile::contribute(&mut set, settings);
-    bongos_supervision::contribute(&mut set, settings);
-    bongos_graph::contribute(&mut set, settings);
-    bongos_workflow::landing::contribute(&mut set, settings, wiring);
+pub fn rule_set(context: &RuleContext) -> DefinitionRuleSet {
+    let mut set = DefinitionRuleSet::new(context.clone());
+    for contributor in CONTRIBUTORS {
+        (contributor.contribute)(&mut set, context);
+    }
     set
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bongos_project_repo::{DefinitionFolders, registered_checks};
+    use bongos_project_repo::{CheckSettings, InstalledRules, installed_rules, registered_checks};
+
+    fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
+        super::rule_set(&RuleContext::new(settings.clone()))
+    }
     use gpui::TestAppContext;
     use settings::SettingsStore;
 
-    /// What a rule set holds, as plain values: folder names with what their validators answer for
-    /// a probe file (a validator is a closure, so it has no address to compare), hooks, kind and
-    /// check names, amending checks with their stamp paths and whether a workflow resolver is
-    /// installed. Tree checks are left out because the registry never holds them (the no-init
-    /// test asserts them directly), and `bongos_checks::landing::register(engine)` is not part
-    /// of the comparison. Each list is sorted, since the init functions register in their own order.
-    #[derive(Debug, PartialEq)]
-    struct Snapshot {
-        folders: Vec<(String, String)>,
-        hooks: Vec<usize>,
-        kinds: Vec<String>,
-        checks: Vec<String>,
-        amending: Vec<String>,
-        stamp_paths: Vec<String>,
-        has_workflow_resolver: bool,
-    }
-
-    fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
-        values.sort();
-        values
-    }
-
-    fn snapshot(set: &DefinitionRuleSet) -> Snapshot {
-        Snapshot {
-            folders: sorted(
-                set.folders()
-                    .iter()
-                    .map(|(name, validator)| {
-                        let probe = format!("{name}/{name}.toml");
-                        let answer = validator(std::path::Path::new(&probe), "not toml [\n");
-                        (name.clone(), format!("{answer:?}"))
-                    })
-                    .collect(),
-            ),
-            hooks: sorted(set.hooks().iter().map(|hook| hook.id()).collect()),
-            kinds: sorted(set.kind_names().map(str::to_string).collect()),
-            checks: sorted(set.check_names().map(str::to_string).collect()),
-            amending: sorted(set.amending_names().map(str::to_string).collect()),
-            stamp_paths: sorted(set.stamp_paths()),
-            has_workflow_resolver: set.has_workflow_resolver(),
-        }
-    }
-
-    /// Runs the `init` of every owning crate under the shipped settings and gives what they
-    /// registered.
+    /// Runs the `init` of every owning crate under the shipped settings and gives the rules
+    /// installed.
     fn registered(cx: &mut TestAppContext) -> DefinitionRuleSet {
         cx.update(|cx| {
             let store = SettingsStore::new(cx, &settings::default_settings());
@@ -95,30 +55,70 @@ mod tests {
             bongos_project_profile::init(cx);
             bongos_supervision::init(cx);
             bongos_graph::init(cx);
-            registered_checks(cx).definition_rule_set()
+            (*installed_rules(cx)).clone()
         })
     }
 
+    /// An app that ran every crate's `init` installed exactly the contributors of
+    /// [`CONTRIBUTORS`], by name.
     #[gpui::test]
-    fn the_registered_rules_equal_the_rule_set(cx: &mut TestAppContext) {
-        let from_init = registered(cx);
-        let wiring = cx.update(|cx| {
-            bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone())
-        });
-        let built = rule_set_with(&CheckSettings::shipped(), &wiring);
-        assert_eq!(snapshot(&from_init), snapshot(&built));
+    fn the_inits_install_exactly_the_contributors(cx: &mut TestAppContext) {
+        registered(cx);
+        let mut installed: Vec<&str> =
+            cx.update(|cx| cx.global::<InstalledRules>().contributor_names().collect());
+        installed.sort_unstable();
+        let mut listed: Vec<&str> = CONTRIBUTORS.iter().map(|c| c.name).collect();
+        listed.sort_unstable();
+        assert_eq!(installed, listed);
     }
 
+    /// Every check name the rule set declares is a landing check or an amending check an app that
+    /// ran every `init` registered.
     #[gpui::test]
-    fn a_folder_only_an_init_registers_is_a_difference(cx: &mut TestAppContext) {
-        let extra = cx.update(|cx| {
-            DefinitionFolders::register("only-in-init", |_, _| Vec::new(), cx);
-            registered_checks(cx).definition_rule_set()
-        });
+    fn every_declared_check_name_is_a_registered_check(cx: &mut TestAppContext) {
+        registered(cx);
+        let registered = cx.update(|cx| registered_checks(cx));
+        let mut known: Vec<String> = registered.check_names().map(str::to_string).collect();
+        known.extend(registered.amending_names().map(str::to_string));
         let built = rule_set(&CheckSettings::shipped());
-        assert_ne!(snapshot(&extra), snapshot(&built));
-        assert!(extra.has_folder("only-in-init"));
-        assert!(!built.has_folder("only-in-init"));
+        let declared: Vec<&str> = built.check_names().chain(built.amending_names()).collect();
+        assert!(!declared.is_empty());
+        for name in declared {
+            assert!(
+                known.iter().any(|known| known == name),
+                "{name} is declared but no check object is registered under it"
+            );
+        }
+    }
+
+    fn installed(settings: CheckSettings) -> InstalledRules {
+        let mut rules = InstalledRules::new(settings);
+        for contributor in CONTRIBUTORS {
+            rules.install(*contributor);
+        }
+        rules
+    }
+
+    /// Pools turned on and then off again give the rules of a start with pools off.
+    #[test]
+    fn pools_on_then_off_give_the_rules_of_a_start_with_pools_off() {
+        let off = CheckSettings::shipped().with("pools.enabled", false.into());
+        let on = CheckSettings::shipped().with("pools.enabled", true.into());
+        let fresh = installed(off.clone());
+        let mut toggled = installed(off.clone());
+        assert!(toggled.rebuild_with(Ok(on.clone())));
+        let while_on = toggled.set();
+        assert!(while_on.has_folder("pools"));
+        assert_ne!(while_on.snapshot(), fresh.set().snapshot());
+        assert!(toggled.rebuild_with(Ok(off.clone())));
+        assert_eq!(*toggled.set(), *fresh.set());
+        assert_eq!(toggled.set().snapshot(), fresh.set().snapshot());
+        // Each equals the rules the definitions check applies with no app.
+        assert_eq!(fresh.set().snapshot(), rule_set(&off).snapshot());
+        assert_eq!(while_on.snapshot(), rule_set(&on).snapshot());
+        for folder in ["pools", "queues", "triggers"] {
+            assert!(!toggled.set().has_folder(folder), "{folder} is off");
+        }
     }
 
     #[test]

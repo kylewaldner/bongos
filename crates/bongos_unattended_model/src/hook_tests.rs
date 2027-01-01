@@ -351,3 +351,22 @@ fn a_deeply_nested_command_is_refused_rather_than_crashing_the_hook() {
         assert!(output.stderr.contains("split it into simple commands"));
     }
 }
+
+#[test]
+fn a_failed_hook_append_is_logged() {
+    let temp = TempDir::new().unwrap();
+    let blocker = temp.path().join("blocker");
+    std::fs::write(&blocker, "a file, not a directory").unwrap();
+    let log = blocker.join(LOG_FILE);
+    let mut reported = Vec::new();
+    hook::append_reporting(&log, &LogLine::default(), |message| reported.push(message));
+    assert_eq!(reported.len(), 1);
+    assert!(reported[0].contains("not written"), "{reported:?}");
+    assert!(reported[0].contains(LOG_FILE), "{reported:?}");
+
+    let mut reported = Vec::new();
+    let good = temp.path().join(LOG_FILE);
+    hook::append_reporting(&good, &LogLine::default(), |message| reported.push(message));
+    assert!(reported.is_empty());
+    assert_eq!(read_log(&good).len(), 1);
+}

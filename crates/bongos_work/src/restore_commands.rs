@@ -10,7 +10,7 @@ use bongos_authority::engine_id;
 use bongos_project_repo::{
     AddExistingRequest, AddExistingSource, AddedProject, AuthoritySettings, BackupMode, Git,
     ProjectRepo, ProjectRepositorySettings, RemoteRestore, RepositoryLocations, RestoreOutcome,
-    RestorePreview, RestoreSource, registered_checks,
+    RestorePreview, RestoreSource, installed_rules, registered_checks,
 };
 use bongos_work_model::slug::slugify;
 use gpui::{AppContext as _, Context, Window};
@@ -121,6 +121,7 @@ fn add_existing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 state_branch: settings.state_branch.clone(),
                 remote: None,
                 checks: Some(registered_checks(cx)),
+                rules: Some(installed_rules(cx)),
                 timeout: None,
                 secret_patterns: settings.secret_patterns.clone(),
             };

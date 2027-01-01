@@ -605,6 +605,7 @@ fn add_request(folder: &Path) -> AddExistingRequest {
         state_branch: crate::backup::DEFAULT_STATE_BRANCH.to_string(),
         remote: None,
         checks: None,
+        rules: None,
         timeout: None,
         secret_patterns: Vec::new(),
     }

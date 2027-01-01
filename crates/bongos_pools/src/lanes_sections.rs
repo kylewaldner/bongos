@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use bongos_core::time::{DurationStyle, format_duration};
 use bongos_lanes::{SummarySection, SummarySections};
 use bongos_pools_model::{
     EffectiveSchedule, GuardCheck, GuardState, GuardValue, Item, ItemState, Level, Need, NeedMode,
@@ -182,18 +183,7 @@ impl Row {
 
 /// A time span as the views write it: `45s`, `12m`, `1h 20m`, `2d 3h`.
 pub fn duration_text(span: Duration) -> String {
-    let seconds = span.as_secs();
-    let (big, small, big_unit, small_unit) = match seconds {
-        0..=59 => return format!("{seconds}s"),
-        60..=3599 => return format!("{}m", seconds / 60),
-        3600..=86_399 => (seconds / 3600, seconds % 3600 / 60, 'h', 'm'),
-        _ => (seconds / 86_400, seconds % 86_400 / 3600, 'd', 'h'),
-    };
-    if small == 0 {
-        format!("{big}{big_unit}")
-    } else {
-        format!("{big}{big_unit} {small}{small_unit}")
-    }
+    format_duration(span, DurationStyle::Compact)
 }
 
 fn figure(value: f64) -> String {

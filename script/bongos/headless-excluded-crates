@@ -9,6 +9,7 @@ bongos_workflow_ui
 bongos_checks_ui
 bongos_lanes_ui
 bongos_hosted_ui
+bongos_integration_ui
 bongos_pools_ui
 bongos_project_profile_ui
 bongos_graph_ui
@@ -38,7 +39,6 @@ which_key
 file_icons
 ui_input
 markdown
-settings_ui
 search
 bongos_minibuffer
 bongos_emacs
@@ -54,3 +54,6 @@ zed-scap
 bongos_attach
 bongos_attach_model
 bongos_runners
+bongos_keymap_tests
+bongos_test_support
+bongos_test_window

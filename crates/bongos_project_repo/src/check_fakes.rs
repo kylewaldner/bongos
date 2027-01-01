@@ -19,6 +19,8 @@ pub(crate) struct Seen {
     pub(crate) tree: String,
     pub(crate) root: PathBuf,
     pub(crate) alpha: Option<String>,
+    /// The address of the definition rules the call read.
+    pub(crate) rules: usize,
 }
 
 /// A landing check that records every call and answers with the next queued outcome (then
@@ -86,6 +88,7 @@ impl LandingCheck for FakeCheck {
             tree: input.tree.0.clone(),
             root: input.root.to_path_buf(),
             alpha,
+            rules: std::ptr::from_ref(input.rules) as usize,
         });
         if let Some(typed) = self.typed.lock().take() {
             std::fs::create_dir_all(typed.parent().unwrap()).unwrap();

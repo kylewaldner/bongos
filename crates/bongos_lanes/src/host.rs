@@ -17,8 +17,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineHostProcess, HostCommands, HostEvent, LanesVerb, WriterHosts};
 use bongos_lanes_model::{
-    Author, JobRecord, LaneId, LaneState, LaneTable, LiveFacts, PickBound, PickGraph, Problem,
-    RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
+    Author, JobRecord, LaneId, LaneState, LaneTable, LiveFacts, POOLS_LANE_TABLE_KEYS, PickBound,
+    PickGraph, Problem, RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree,
+    parse_accepting, short_run,
 };
 use bongos_project_repo::{
     AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
@@ -965,7 +966,11 @@ impl LanesHost for ProjectLanesHost {
             .table
             .clone()?
             .unwrap_or_else(|| "schema = 1\n".to_string());
-        parse(&text).map_err(|error| format!("line {}: {}", error.line, error.message))
+        // The pools keys are taken so the typed `pulls` and `pools` fields the pool readers use are
+        // filled. Whether a table may carry them is the definition rule set's judgment; this
+        // table's own diagnostics are not reported from here.
+        parse_accepting(&text, &POOLS_LANE_TABLE_KEYS)
+            .map_err(|error| format!("line {}: {}", error.line, error.message))
     }
 
     fn check_locations(

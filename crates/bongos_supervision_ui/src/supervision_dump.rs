@@ -20,14 +20,14 @@ use workspace::Workspace;
 use crate::supervision_commands::show_toast;
 use crate::supervision_view::{SupervisionView, lines_of};
 use bongos_supervision::SupervisionSettings;
+use bongos_supervision::router::writer_wiring::SupervisionWriter;
 use bongos_supervision::sections::SupervisionSections;
 use bongos_supervision::settings_rows::settings_rows;
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::{
     SupervisionSource, compatibility_missing, only_source,
 };
-use bongos_supervision::watcher_host::HostPaths;
-use bongos_supervision::writer_wiring::SupervisionWriter;
+use bongos_supervision::watch::supervision_participant::system_clock;
+use bongos_supervision::watch::watcher_host::HostPaths;
 
 actions!(
     supervision,
@@ -91,8 +91,9 @@ pub fn dump_text(cx: &App) -> String {
                 out.push_str("  no project\n");
             }
             for status in projects {
-                let paths = bongos_supervision::writer_wiring::state_dir_of(&status.project, cx)
-                    .map(|state| HostPaths::new(&state));
+                let paths =
+                    bongos_supervision::router::writer_wiring::state_dir_of(&status.project, cx)
+                        .map(|state| HostPaths::new(&state));
                 let exists = |path: Option<PathBuf>| {
                     if path.is_some_and(|path| path.exists()) {
                         "present"

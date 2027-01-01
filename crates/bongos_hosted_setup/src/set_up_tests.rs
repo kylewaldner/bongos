@@ -13,15 +13,16 @@ use bongos_forge::{
 use bongos_hosted::dispatch::VerifyRecord;
 use bongos_hosted::job::JobClock;
 use bongos_hosted::offline::{HostedRule, OfflineInput, Origin, RULES, refusals_with};
-use bongos_hosted::set_up::{Proposal, Refusal, Writes, propose_with};
+use bongos_hosted::set_up::{Outcome, Proposal, Refusal, Report, Step, Writes, propose_with};
 use bongos_hosted::verify_wait::{VerifyKind, VerifyTimes};
 use bongos_hosted_model::generate::{FileTarget, content_hash};
 use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
+use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
 
 use crate::apply::{ApplyOutput, ApplyRequest, apply_plan_with};
 use crate::apply_tests::{HOST, PROJECT, PROJECT_ID, TestWrites, World, clock, has_line, now};
 use crate::plan::PlanVerb;
-use crate::set_up::{SetUpVerify, run_verify};
+use crate::set_up::{PolicyInput, SetUpVerify, VerifyStep, run_verify, verify_after_apply};
 
 /// A clock that only moves when the code under test sleeps.
 pub(crate) struct StepClock {
@@ -149,7 +150,7 @@ fn apply_verifying(
             project_id: PROJECT_ID,
             line: Some(line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: writes,
             clock: &clock(),
             limits: Default::default(),
@@ -308,12 +309,61 @@ fn a_verify_that_times_out_on_the_fake_clock_is_pending() {
     let (output, clock) = verifying(&world, false, "n-late", &mut read);
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-late"
+        "verify: PENDING, dispatched with nonce n-late; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     let limit = times().verify_limit;
     assert!(clock.elapsed() >= limit);
     assert!(clock.elapsed() < limit + times().verify_poll * 2);
+}
+
+#[test]
+fn the_wait_for_the_record_follows_the_plans_verify_minutes() {
+    let world = green(false);
+    // Land the files on the host first, so that the verify has files to wait for.
+    let mut none = || Ok(None);
+    verifying(&world, true, "n-first", &mut none);
+    let files = host_files(&world);
+    let mut plan = world.input.plan.clone();
+    plan.as_mut().unwrap().timing.verify_minutes = 90;
+    let offline = OfflineInput {
+        plan: &plan,
+        ..world.input.offline()
+    };
+    let clock = StepClock::new();
+    // The record lands at 75 minutes: past the default 60, within the 90 minutes and the margin.
+    let landing = Duration::from_secs(75 * 60);
+    let body = record("n-long", true, &files);
+    let mut read = || Ok((clock.elapsed() >= landing).then(|| body.clone()));
+    let outcome = run_verify(
+        world.hub.forge(),
+        &world.input.call,
+        &RepoRef::parse(PROJECT).unwrap(),
+        &world.plan(PlanVerb::SetUp).proposal.files,
+        false,
+        &offline,
+        &mut SetUpVerify {
+            times: VerifyTimes::from_settings(60, None, 10),
+            nonce: "n-long".into(),
+            no_wait: false,
+            clock: &clock,
+            read_record: &mut read,
+            rules: RULES,
+        },
+    );
+    assert_eq!(
+        outcome.kind,
+        VerifyKind::Verified { passed: true },
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .lines
+            .iter()
+            .any(|line| line.starts_with("verify: passed")),
+        "{outcome:?}"
+    );
+    assert!(clock.elapsed() >= landing);
 }
 
 #[test]
@@ -325,11 +375,14 @@ fn another_nonces_record_is_ignored() {
     let mut read = || Ok(Some(stale.clone()));
     let (output, _) = verifying(&world, false, "mine", &mut read);
     assert!(!has_line(&output, "verify: passed"), "{output:?}");
-    assert_eq!(last(&output), "verify: PENDING, dispatched with nonce mine");
+    assert_eq!(
+        last(&output),
+        "verify: PENDING, dispatched with nonce mine; the verify job is still running; github: status and github: switch accept the record when it lands"
+    );
     assert_eq!(output.code, 5, "{output:?}");
 
     // A second wait of the same files, over the same store, takes only its own nonce's record.
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let call = world.input.call.clone();
     let host = RepoRef::parse(PROJECT).unwrap();
     let proposal_files = world.plan(PlanVerb::SetUp).proposal.files;
@@ -361,7 +414,9 @@ fn another_nonces_record_is_ignored() {
     assert_eq!(b.kind, VerifyKind::Pending);
     assert_eq!(
         b.lines.last().map(String::as_str),
-        Some("verify: PENDING, dispatched with nonce wait-b")
+        Some(
+            "verify: PENDING, dispatched with nonce wait-b; the verify job is still running; github: status and github: switch accept the record when it lands"
+        )
     );
 }
 
@@ -373,7 +428,7 @@ fn no_wait_dispatches_and_returns() {
     assert_eq!(dispatched(&world), ["n-now"]);
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-now"
+        "verify: PENDING, dispatched with nonce n-now; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     assert_eq!(clock.sleeps(), 0);
@@ -528,7 +583,7 @@ fn a_record_read_that_fails_is_retried_then_pending() {
     assert!(u64::from(reads.get()) > polls, "{}", reads.get());
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-read"
+        "verify: PENDING, dispatched with nonce n-read; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     assert!(clock.elapsed() >= times().verify_limit);
@@ -544,7 +599,7 @@ fn a_host_read_that_keeps_failing_exits_1_after_a_bounded_retry() {
     let files = world.plan(PlanVerb::SetUp).proposal.files;
     world.hub.fail("repo_view", ForgeError::Offline);
     let clock = StepClock::new();
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let host = RepoRef::parse(PROJECT).unwrap();
     let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
     let outcome = run_verify(
@@ -600,7 +655,7 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     assert_eq!(dispatched(&world), ["n-crashed", "n-rerun"]);
     assert_eq!(
         last(&second),
-        "verify: PENDING, dispatched with nonce n-rerun"
+        "verify: PENDING, dispatched with nonce n-rerun; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(second.code, 5, "{second:?}");
 
@@ -616,7 +671,7 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     assert!(!has_line(&third, "last verify of these files"), "{third:?}");
     assert_eq!(
         last(&third),
-        "verify: PENDING, dispatched with nonce n-again"
+        "verify: PENDING, dispatched with nonce n-again; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
 }
 
@@ -659,7 +714,7 @@ fn a_regenerate_starts_no_verify() {
             project_id: PROJECT_ID,
             line: Some(&line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &*writes,
             clock: &clock(),
             limits: Default::default(),
@@ -720,7 +775,7 @@ fn verify_refuses_offline_before_any_forge_call() {
     };
     let (outcome, calls) = verify_offline(&offline, RULES);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(
         outcome.lines,
         [format!("verify: REFUSED, {}", Refusal::LocalAuthority)]
@@ -754,6 +809,128 @@ fn a_rule_added_to_the_list_shows_in_set_up_verify_and_refusals() {
 
     let (outcome, calls) = verify_offline(&world.input.offline(), &rules);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(outcome.lines, [format!("verify: REFUSED, {expected}")]);
+}
+
+fn requirement(kind: Kind, presence: Presence) -> Requirement {
+    Requirement {
+        kind,
+        name: "policy-test".into(),
+        purpose: "a requirement for the policy tests".into(),
+        scope: "none".into(),
+        location: "somewhere".into(),
+        presence,
+        nodes: Vec::new(),
+        notes: Vec::new(),
+        gate: None,
+    }
+}
+
+fn failed_report() -> Report {
+    Report {
+        steps: vec![Step {
+            name: "a step".into(),
+            outcome: Outcome::Failed("it failed".into()),
+        }],
+        ..Report::default()
+    }
+}
+
+/// The policy over `report`, `open_pr` and `requirements`, with a verify that reads no record.
+/// Returns the step and the methods the forge was called with.
+fn policy(
+    offline: Option<OfflineInput<'_>>,
+    report: &Report,
+    open_pr: bool,
+    requirements: &[Requirement],
+    ask: bool,
+) -> (VerifyStep, Vec<String>) {
+    let world = green(true);
+    let proposal = world.plan(PlanVerb::SetUp).proposal;
+    let forge = bongos_forge::FakeForge::new();
+    let clock = StepClock::new();
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let mut verify = SetUpVerify {
+        times: times(),
+        nonce: "n-policy".into(),
+        no_wait: false,
+        clock: &clock,
+        read_record: &mut read,
+        rules: RULES,
+    };
+    let offline = offline.unwrap_or_else(|| world.input.offline());
+    let step = verify_after_apply(
+        &*forge,
+        &bongos_forge::CallOptions::default(),
+        &proposal,
+        &PolicyInput {
+            report,
+            open_pr,
+            requirements,
+            offline: &offline,
+        },
+        ask.then_some(&mut verify),
+    );
+    assert_eq!(clock.sleeps(), 0);
+    let calls = forge
+        .calls()
+        .into_iter()
+        .map(|call| call.method.to_string())
+        .collect();
+    (step, calls)
+}
+
+#[test]
+fn no_verify_given_is_not_asked() {
+    let (step, calls) = policy(None, &Report::default(), false, &[], false);
+    assert_eq!(step, VerifyStep::NotAsked);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_failed_step_skips_the_verify_and_dispatches_nothing() {
+    let (step, calls) = policy(None, &failed_report(), false, &[], true);
+    assert_eq!(step, VerifyStep::Skipped);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_missing_requirement_skips_the_verify() {
+    let missing = [requirement(Kind::Secret, Presence::Missing)];
+    let (step, calls) = policy(None, &Report::default(), false, &missing, true);
+    assert_eq!(step, VerifyStep::Skipped);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_missing_workflow_file_the_open_pull_request_carries_does_not_skip() {
+    let missing = [requirement(Kind::WorkflowFile, Presence::Missing)];
+    let (step, _) = policy(None, &Report::default(), true, &missing, true);
+    let VerifyStep::Ran(outcome) = step else {
+        panic!("the verify did not run: {step:?}");
+    };
+    assert_eq!(outcome.kind, VerifyKind::NotStarted);
+    assert_eq!(outcome.lines.len(), 1, "{outcome:?}");
+    assert!(outcome.lines[0].starts_with("verify:"), "{outcome:?}");
+
+    // Without the open pull request the same requirement skips.
+    let (step, _) = policy(None, &Report::default(), false, &missing, true);
+    assert_eq!(step, VerifyStep::Skipped);
+}
+
+#[test]
+fn an_offline_refusal_ends_the_policy_before_any_forge_call() {
+    let world = green(false);
+    let offline = OfflineInput {
+        local_authority: true,
+        origin: Origin::NotGiven,
+        ..world.input.offline()
+    };
+    let (step, calls) = policy(Some(offline), &Report::default(), false, &[], true);
+    let VerifyStep::Ran(outcome) = step else {
+        panic!("the verify did not run: {step:?}");
+    };
+    assert_eq!(outcome.kind, VerifyKind::Refused);
+    assert!(calls.is_empty(), "{calls:?}");
 }

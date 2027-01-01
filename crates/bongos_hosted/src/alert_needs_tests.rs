@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
 use bongos_hosted_model::alerts::{NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT};
-use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
+use bongos_pools_model::ItemState;
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::alert_needs::{
-    CANCEL_RUN_ROUTE, Collected, FixItem, FixState, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
+    CANCEL_RUN_ROUTE, Collected, FixItem, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
     WINDOW_ROUTES, WatcherLine, clear_pause_route, collect, held_tasks, release_route,
 };
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
@@ -49,7 +50,7 @@ fn halt(records: &mut Records, task: &str, held_by: Option<&str>) {
     );
 }
 
-fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
+fn item(name: &str, state: ItemState, depth: u32, person: bool) -> FixItem {
     FixItem {
         name: name.to_string(),
         state,
@@ -61,11 +62,12 @@ fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
         stops: 2,
         run: None,
         run_name: None,
+        claimed_at: None,
     }
 }
 
 /// A fix item whose stop is a run at the job time limit, with `stops` stops folded into it.
-fn time_limit_item(name: &str, state: FixState, stops: u32) -> FixItem {
+fn time_limit_item(name: &str, state: ItemState, stops: u32) -> FixItem {
     FixItem {
         stop_reason: "job time limit reached".to_string(),
         stops,
@@ -118,6 +120,7 @@ fn inputs<'a>(records: &'a Records, settings: &'a HostedSettings) -> NeedInputs<
         runs_complete: true,
         watch_complete: true,
         time_limits: false,
+        kind_holds: &[],
     }
 }
 
@@ -199,8 +202,8 @@ fn alert_needs_task_held_by_a_person_item_needs_you_and_a_healing_one_does_not()
     let settings = settings(true);
     let mut input = inputs(&records, &settings);
     input.fix_items = Some(Ok(vec![
-        item("fixes#1", FixState::Open, 1, true),
-        item("fixes#2", FixState::Claimed, 1, false),
+        item("fixes#1", ItemState::Open, 1, true),
+        item("fixes#2", ItemState::Claimed, 1, false),
     ]));
     let collected = collect(&input);
     assert_eq!(keys(&collected), ["needs-you/t1"]);
@@ -217,10 +220,10 @@ fn alert_needs_exhausted_item_at_full_depth_is_repair_exhausted() {
     let depth = settings.self_healing.repair_depth;
     let mut input = inputs(&records, &settings);
     input.fix_items = Some(Ok(vec![
-        item("fixes#1", FixState::Exhausted, depth, false),
-        item("fixes#2", FixState::Exhausted, depth - 1, false),
-        item("fixes#3", FixState::Open, depth, false),
-        item("fixes#4", FixState::Done, depth, false),
+        item("fixes#1", ItemState::Exhausted, depth, false),
+        item("fixes#2", ItemState::Exhausted, depth - 1, false),
+        item("fixes#3", ItemState::Open, depth, false),
+        item("fixes#4", ItemState::Done, depth, false),
     ]));
     let collected = collect(&input);
     assert_eq!(keys(&collected), ["repair-exhausted/fixes#1"]);
@@ -405,7 +408,12 @@ fn alert_needs_several_needs_at_once_sorted_by_kind_then_subject() {
         line("overrun", "21", "overrun:21:job", false),
     ];
     let mut input = inputs(&records, &settings);
-    input.fix_items = Some(Ok(vec![item("fixes#9", FixState::Exhausted, depth, false)]));
+    input.fix_items = Some(Ok(vec![item(
+        "fixes#9",
+        ItemState::Exhausted,
+        depth,
+        false,
+    )]));
     input.hold = Some(Hold::VerifyNotPassed);
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 10,
@@ -443,7 +451,8 @@ fn alert_needs_unreadable_fix_record_marks_its_kinds_incomplete_and_keeps_visibl
         all_but(&[
             NeedKind::NeedsYou,
             NeedKind::RepairExhausted,
-            NeedKind::TimeLimit
+            NeedKind::TimeLimit,
+            NeedKind::StaleClaim
         ])
     );
 }
@@ -508,9 +517,9 @@ fn alert_needs_automatic_stops_are_never_needs() {
     ];
     let mut input = inputs(&records, &settings);
     input.fix_items = Some(Ok(vec![
-        item("fixes#1", FixState::Claimed, 1, false),
-        item("fixes#2", FixState::Exhausted, depth - 1, false),
-        item("fixes#3", FixState::Closed, depth, false),
+        item("fixes#1", ItemState::Claimed, 1, false),
+        item("fixes#2", ItemState::Exhausted, depth - 1, false),
+        item("fixes#3", ItemState::Closed, depth, false),
     ]));
     input.hold = Some(Hold::Paused { until_minutes: 20 });
     input.pause_seen = Some(PauseInput {
@@ -530,7 +539,7 @@ fn alert_needs_held_by_item_missing_from_a_readable_list_marks_needs_you_incompl
     halt(&mut records, "t2", None);
     let settings = settings(true);
     let mut input = inputs(&records, &settings);
-    input.fix_items = Some(Ok(vec![item("fixes#9", FixState::Open, 1, true)]));
+    input.fix_items = Some(Ok(vec![item("fixes#9", ItemState::Open, 1, true)]));
     let collected = collect(&input);
     assert_eq!(keys(&collected), ["needs-you/t2"]);
     assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
@@ -571,11 +580,11 @@ fn alert_needs_one_open_time_limit_item_is_one_need() {
     let mut input = inputs(&records, &settings);
     input.time_limits = true;
     input.fix_items = Some(Ok(vec![
-        time_limit_item("fixes#1", FixState::Open, 1),
-        time_limit_item("fixes#2", FixState::Claimed, 1),
-        time_limit_item("fixes#3", FixState::Done, 1),
-        time_limit_item("fixes#4", FixState::Closed, 1),
-        item("fixes#5", FixState::Open, 1, false),
+        time_limit_item("fixes#1", ItemState::Open, 1),
+        time_limit_item("fixes#2", ItemState::Claimed, 1),
+        time_limit_item("fixes#3", ItemState::Done, 1),
+        time_limit_item("fixes#4", ItemState::Closed, 1),
+        item("fixes#5", ItemState::Open, 1, false),
     ]));
     let collected = collect(&input);
     assert_eq!(
@@ -593,13 +602,73 @@ fn alert_needs_one_open_time_limit_item_is_one_need() {
     assert_eq!(collected.complete, all_kinds());
 }
 
+/// The age past which a claimed fix item is stale: the provider's job limit plus the grace for a
+/// run the provider does not list, in seconds.
+fn stale_claim_bound(settings: &HostedSettings) -> u64 {
+    (u64::from(settings.timing.provider_job_limit_minutes)
+        + u64::from(settings.timing.unknown_run_grace_minutes))
+        * 60
+}
+
+/// A claimed fix item taken `age` seconds before [`NOW`].
+fn claimed_for(name: &str, age: u64) -> FixItem {
+    FixItem {
+        claimed_at: Some(NOW - age),
+        ..item(name, ItemState::Claimed, 1, false)
+    }
+}
+
+#[test]
+fn alert_needs_an_item_claimed_past_the_bound_is_a_stale_claim_and_a_recent_one_is_not() {
+    let records = Records::new();
+    let settings = settings(true);
+    let bound = stale_claim_bound(&settings);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        claimed_for("fixes#1", bound + 1),
+        claimed_for("fixes#2", bound - 60),
+        // Open, and claimed with no known time: never stale.
+        item("fixes#3", ItemState::Open, 1, false),
+        item("fixes#4", ItemState::Claimed, 1, false),
+    ]));
+
+    let collected = collect(&input);
+
+    assert_eq!(keys(&collected), ["stale-claim/fixes#1"]);
+    let need = &collected.needs[0];
+    assert_eq!(need.title(), "Claimed too long: fixes#1");
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_a_stale_claim_is_raised_once_however_often_it_is_collected_or_listed() {
+    let records = Records::new();
+    let settings = settings(true);
+    let bound = stale_claim_bound(&settings);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        claimed_for("fixes#1", bound + 1),
+        claimed_for("fixes#1", bound + 5),
+    ]));
+
+    let first = collect(&input);
+    let second = collect(&input);
+
+    assert_eq!(keys(&first), ["stale-claim/fixes#1"]);
+    assert_eq!(first, second, "the same need on every pass");
+}
+
 #[test]
 fn alert_needs_two_folded_stops_of_one_item_are_one_need() {
     let records = Records::new();
     let settings = settings(true);
     let mut input = inputs(&records, &settings);
     input.time_limits = true;
-    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", FixState::Open, 2)]));
+    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", ItemState::Open, 2)]));
     let collected = collect(&input);
     assert_eq!(keys(&collected), ["time-limit/fixes#1"]);
     assert_eq!(collected.needs[0].evidence, ["run: 4242", "stops: 2"]);
@@ -611,7 +680,7 @@ fn alert_needs_time_limits_off_gives_none_and_the_kind_stays_complete() {
     let settings = settings(true);
     let mut input = inputs(&records, &settings);
     input.time_limits = false;
-    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", FixState::Open, 1)]));
+    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", ItemState::Open, 1)]));
     let collected = collect(&input);
     assert!(collected.needs.is_empty(), "{:?}", keys(&collected));
     assert_eq!(collected.complete, all_kinds());
@@ -646,7 +715,7 @@ fn alert_needs_held_task_with_no_fix_may_be_released() {
 fn alert_needs_held_task_held_by_a_fix_may_not_be_released_and_names_the_item() {
     let mut records = Records::new();
     halt(&mut records, "t1", Some("fixes#1"));
-    let items = [item("fixes#1", FixState::Open, 1, true)];
+    let items = [item("fixes#1", ItemState::Open, 1, true)];
     let read = held_tasks(&records, Some(&items));
     let held = &read.tasks[0];
     assert!(!held.may_release());
@@ -703,8 +772,8 @@ fn alert_needs_rendered_needs_of_a_fixture_set_are_unchanged() {
     let settings = settings(true);
     let mut input = inputs(&records, &settings);
     input.fix_items = Some(Ok(vec![
-        item("fixes#1", FixState::Open, 1, true),
-        item("fixes#2", FixState::Claimed, 1, false),
+        item("fixes#1", ItemState::Open, 1, true),
+        item("fixes#2", ItemState::Claimed, 1, false),
     ]));
     let collected = collect(&input);
     let rendered: Vec<String> = collected
@@ -852,9 +921,9 @@ fn alert_needs_queue_close_set_up_and_cancel_run_window_routes_are_on() {
     let lines = [line("overrun", "12", "overrun:12:job", false)];
     let mut input = inputs(&records, &settings);
     input.fix_items = Some(Ok(vec![
-        item("fixes#1", FixState::Open, 1, true),
-        item("fixes#2", FixState::Exhausted, depth, false),
-        time_limit_item("fixes#3", FixState::Open, 1),
+        item("fixes#1", ItemState::Open, 1, true),
+        item("fixes#2", ItemState::Exhausted, depth, false),
+        time_limit_item("fixes#3", ItemState::Open, 1),
     ]));
     input.time_limits = true;
     input.hold = Some(Hold::VerifyNotPassed);
@@ -893,4 +962,85 @@ fn alert_needs_queue_close_set_up_and_cancel_run_window_routes_are_on() {
         .find(|need| need.key() == "verify-failed/verify")
         .unwrap();
     assert_eq!(verify.window.as_deref(), Some(SET_UP_ROUTE));
+}
+
+#[test]
+fn needs_a_kind_held_by_failures_before_a_claim_is_one_dispatch_held_need_with_a_steady_key() {
+    let records = Records::new();
+    let settings = settings(false);
+    let holds = vec![
+        KindHold {
+            kind: "feature".to_string(),
+            failed: 3,
+            reason: KindHoldReason::FailedBeforeClaim,
+        },
+        KindHold {
+            kind: "feature".to_string(),
+            failed: 3,
+            reason: KindHoldReason::FailedBeforeClaim,
+        },
+    ];
+    let mut input = inputs(&records, &settings);
+    input.kind_holds = &holds;
+    let first = collect(&input);
+    assert_eq!(keys(&first), vec!["dispatch-held/kind-feature".to_string()]);
+    assert_eq!(first.needs[0].kind, NeedKind::DispatchHeld);
+    assert!(
+        first.needs[0].evidence[0].contains("failed before claiming any work"),
+        "{:?}",
+        first.needs[0]
+    );
+    let second = collect(&input);
+    assert_eq!(keys(&second), keys(&first));
+    assert_eq!(second.needs, first.needs);
+    // No hold, no need.
+    input.kind_holds = &[];
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
+fn alert_needs_rendered_needs_of_each_fix_state_are_unchanged() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let bound = stale_claim_bound(&settings);
+    let mut rendered: Vec<String> = Vec::new();
+    for state in [
+        ItemState::Open,
+        ItemState::Claimed,
+        ItemState::Done,
+        ItemState::Exhausted,
+        ItemState::Closed,
+    ] {
+        let mut input = inputs(&records, &settings);
+        input.time_limits = true;
+        input.fix_items = Some(Ok(vec![
+            item("fixes#1", state, depth, false),
+            time_limit_item("fixes#2", state, 1),
+            FixItem {
+                claimed_at: Some(NOW - bound - 1),
+                ..item("fixes#3", state, 1, false)
+            },
+        ]));
+        let collected = collect(&input);
+        for need in &collected.needs {
+            rendered.push(format!(
+                "{state:?}|{}|{}|{}|{:?}|{}",
+                need.kind.word(),
+                need.subject,
+                need.reason,
+                need.evidence,
+                need.clear
+            ));
+        }
+    }
+    assert_eq!(
+        rendered,
+        [
+            "Open|time-limit|fixes#2|job time limit reached: run nightly (4242)|[\"run: 4242\", \"stops: 1\"]|bongos queue close fixes#2 --reason \"<what you did>\"",
+            "Claimed|time-limit|fixes#2|job time limit reached: run nightly (4242)|[\"run: 4242\", \"stops: 1\"]|bongos queue close fixes#2 --reason \"<what you did>\"",
+            "Claimed|stale-claim|fixes#3|Fix fixes#3 has been claimed for 420 minutes, longer than a hosted job can run|[\"claimed: 2033-05-17 20:33 UTC\", \"bound: 420 minutes\"]|bongos queue close fixes#3 --reason \"<what you did>\"",
+            "Exhausted|repair-exhausted|fixes#1|Fix fixes#1 ran out of repair attempts at depth 2|[\"reason: attempts reached\", \"stops: 2\", \"holds tasks: t1\"]|bongos queue close fixes#1 --reason \"<what you did>\"",
+        ]
+    );
 }

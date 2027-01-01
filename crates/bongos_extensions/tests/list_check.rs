@@ -13,8 +13,8 @@ use bongos_extensions::list_check::{
     CheckContext, ListBuilder, check_list, load_list, stable_api_range,
 };
 use bongos_extensions_model::{ApiVersion, Probe, ToolProbe};
+use bongos_test_support::git::Isolation;
 use tempfile::TempDir;
-use util::command::{Stdio, new_command};
 
 /// Counts builds and answers with the API version the fixture asked for.
 struct FakeBuilder {
@@ -30,38 +30,15 @@ impl ListBuilder for FakeBuilder {
     }
 }
 
-fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
-    let output = smol::block_on(
-        new_command("git")
-            .current_dir(dir)
-            .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env("HOME", home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .stdin(Stdio::null())
-            .output(),
-    )
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+fn git(dir: &Path, isolation: &Isolation, args: &[&str]) -> String {
+    isolation.git_in(dir, args)
 }
 
 /// A local repository holding one extension; returns its commit.
-fn fixture_repo(root: &Path, home: &Path, id: &str, api: &str) -> String {
+fn fixture_repo(root: &Path, isolation: &Isolation, id: &str, api: &str) -> String {
     let repo = root.join(id);
     std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, home, &["init", "--quiet", "-b", "main"]);
+    git(&repo, isolation, &["init", "--quiet", "-b", "main"]);
     std::fs::write(
         repo.join("extension.toml"),
         format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\nschema_version = 1\n"),
@@ -74,9 +51,9 @@ fn fixture_repo(root: &Path, home: &Path, id: &str, api: &str) -> String {
         ),
     )
     .unwrap();
-    git(&repo, home, &["add", "."]);
-    git(&repo, home, &["commit", "--quiet", "-m", "fixture"]);
-    git(&repo, home, &["rev-parse", "HEAD"])
+    git(&repo, isolation, &["add", "."]);
+    git(&repo, isolation, &["commit", "--quiet", "-m", "fixture"]);
+    git(&repo, isolation, &["rev-parse", "HEAD"])
 }
 
 #[test]
@@ -84,8 +61,9 @@ fn list_check_passes_a_good_extension_and_fails_api_0_99_before_building() {
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let good_commit = fixture_repo(temp.path(), &home, "good-fixture", "0.6.0");
-    let bad_commit = fixture_repo(temp.path(), &home, "new-fixture", "0.99.0");
+    let isolation = Isolation::new();
+    let good_commit = fixture_repo(temp.path(), &isolation, "good-fixture", "0.6.0");
+    let bad_commit = fixture_repo(temp.path(), &isolation, "new-fixture", "0.99.0");
     let entry = |id: &str, commit: &str| {
         format!(
             "[[extension]]\nid = \"{id}\"\nname = \"{id}\"\ndescription = \"A fixture.\"\nrepository = \"file://{}/{id}\"\ncommit = \"{commit}\"\n",

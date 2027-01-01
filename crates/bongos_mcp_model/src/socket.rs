@@ -299,14 +299,7 @@ pub fn host_socket_pid(name: &str) -> Option<i32> {
     prefixed_pid(name, "mcp-host-")
 }
 
-/// Whether a process `pid` exists (`kill(pid, 0)` does not answer `ESRCH`; a process of another
-/// user answers `EPERM` and counts as alive).
-pub fn pid_alive(pid: i32) -> bool {
-    !matches!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-        Err(nix::errno::Errno::ESRCH)
-    )
-}
+pub use bongos_core::process::pid_alive;
 
 /// Removes every `mcp-<pid>.sock` in `dir` whose process is gone, and the one named after
 /// `own_pid` (left by a crash of an earlier process with this pid). Live processes' sockets and

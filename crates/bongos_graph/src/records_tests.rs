@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ChangeFilter, ChangeState,
-    CheckInput, LandOptions, LandingCheck, LandingEvent, MAIN_BRANCH, ProjectRepo,
+    CheckFailure, CheckInput, LandOptions, LandingCheck, LandingEvent, LandingRefusal, MAIN_BRANCH,
+    ProjectRepo, RECORD_CONFINED_CHECK,
 };
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
 use bongos_project_repo_model::records::{
@@ -334,7 +335,7 @@ async fn until_waiting(events: &mut UnboundedReceiver<(String, LandingEvent)>, c
     while waiting.len() < count {
         let (change_id, _) = wait_for_event(events, |_, event| {
             matches!(event, LandingEvent::Waiting { reason, .. }
-                if reason.starts_with("waiting for approval"))
+                if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);
@@ -1389,4 +1390,37 @@ async fn five_concurrent_30_kib_appends_land_in_seq_order(cx: &mut TestAppContex
     }
     assert_eq!(world.commits(), before + 6);
     assert_eq!(world.open_changes(), 0);
+}
+
+#[test]
+fn a_lost_race_is_told_by_the_typed_refusal_directly_and_as_relayed() {
+    let changed = LandingRefusal::Check {
+        check: RECORD_CONFINED_CHECK.to_string(),
+        message: "RECORD_CHANGED: the log moved".to_string(),
+        failure: CheckFailure::RecordChanged,
+    };
+    let moved = LandingRefusal::MasterMoved {
+        commit: "abc".to_string(),
+    };
+    let too_many = LandingRefusal::Check {
+        check: RECORD_CONFINED_CHECK.to_string(),
+        message: "a project holds at most 1 logs".to_string(),
+        failure: CheckFailure::TooManyLogs,
+    };
+    for lost in [changed, moved] {
+        let relayed = LandingRefusal::relayed(lost.to_string());
+        assert!(crate::records::lost_the_race(std::slice::from_ref(&lost)));
+        assert!(crate::records::lost_the_race(std::slice::from_ref(
+            &relayed
+        )));
+        assert_eq!(relayed.to_string(), lost.to_string());
+    }
+    assert!(!crate::records::lost_the_race(std::slice::from_ref(
+        &too_many
+    )));
+    let relayed = LandingRefusal::relayed(too_many.to_string());
+    assert!(!crate::records::lost_the_race(&[relayed]));
+    assert!(!crate::records::lost_the_race(&[LandingRefusal::relayed(
+        "secrets: found a key".to_string()
+    )]));
 }

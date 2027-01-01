@@ -24,6 +24,15 @@ pub fn secrets<'a>(
     patterns: &[Regex],
     secret_keys: &[String],
 ) -> CheckOutcome {
+    CheckOutcome::from_refusals(secrets_refusals(texts, patterns, secret_keys))
+}
+
+/// The refusals of [`secrets`], one per problem.
+pub fn secrets_refusals<'a>(
+    texts: impl IntoIterator<Item = (&'a str, &'a str)>,
+    patterns: &[Regex],
+    secret_keys: &[String],
+) -> Vec<String> {
     let mut refusals = Vec::new();
     for (path, text) in texts {
         for (number, line) in text.lines().enumerate() {
@@ -51,7 +60,7 @@ pub fn secrets<'a>(
             }
         }
     }
-    CheckOutcome::from_refusals(refusals)
+    refusals
 }
 
 fn lookup<'t>(table: &'t toml::Table, dotted: &str) -> Option<&'t toml::Value> {

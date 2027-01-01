@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// A settings document: the shipped defaults and the keys overridden over them. A key is a
 /// dotted path (`pools.enabled`); an override replaces exactly the key it names.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CheckSettings {
     base: Arc<Value>,
     overrides: BTreeMap<String, Value>,
@@ -31,6 +31,32 @@ impl CheckSettings {
             base: base.clone(),
             overrides: BTreeMap::new(),
         }
+    }
+
+    /// The settings the app holds now: the settings store's merged settings laid over the
+    /// shipped `default.json` (a key the store does not hold keeps its shipped value). With no
+    /// settings store, the shipped settings.
+    pub fn live(cx: &gpui::App) -> Self {
+        Self::try_live(cx).unwrap_or_else(|error| {
+            log::error!("{error:#}");
+            Self::shipped()
+        })
+    }
+
+    /// [`Self::live`], or why the settings store's merged settings could not be read.
+    pub fn try_live(cx: &gpui::App) -> anyhow::Result<Self> {
+        let shipped = Self::shipped();
+        let Some(store) = cx.try_global::<::settings::SettingsStore>() else {
+            return Ok(shipped);
+        };
+        let merged = serde_json::to_value(store.merged_settings())
+            .map_err(|error| anyhow::anyhow!("the merged settings do not serialize: {error}"))?;
+        let mut base = (*shipped.base).clone();
+        lay_over(&mut base, merged);
+        Ok(Self {
+            base: Arc::new(base),
+            overrides: BTreeMap::new(),
+        })
     }
 
     /// A document with no keys: every reader gives its default.
@@ -79,5 +105,25 @@ impl CheckSettings {
     /// The string at `path`, when it is one.
     pub fn str_at(&self, path: &str) -> Option<&str> {
         self.value_at(path).and_then(Value::as_str)
+    }
+}
+
+/// Lays `over` on `base`: objects merge key by key, and any other value that is not null
+/// replaces the one under it.
+fn lay_over(base: &mut Value, over: Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                match base.get_mut(&key) {
+                    Some(existing) => lay_over(existing, value),
+                    None if !value.is_null() => {
+                        base.insert(key, value);
+                    }
+                    None => {}
+                }
+            }
+        }
+        (_, Value::Null) => {}
+        (base, over) => *base = over,
     }
 }

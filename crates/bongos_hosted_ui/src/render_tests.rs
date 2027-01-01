@@ -116,6 +116,7 @@ fn status_fixture() -> StatusData {
         provenance: Provenance::Cache {
             at: Some(NOW - 600),
         },
+        refresh_error: None,
         job_budget: false,
         held: None,
     }
@@ -359,6 +360,7 @@ fn the_window_and_the_word_agree_on_one_read() {
             pass: None,
             verify: None,
             provenance: Provenance::Live,
+            refresh_error: None,
             job_budget: false,
             held: None,
         },
@@ -377,6 +379,7 @@ fn the_window_and_the_word_agree_on_one_read() {
         now: 0,
         alerts: None,
         held: None,
+        token_section: None,
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;
@@ -454,4 +457,27 @@ fn the_window_status_shows_the_held_and_pause_sections() {
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_status_read_fresh_from_the_remote_is_not_called_never_fetched() {
+    let mut data = status_fixture();
+    data.provenance = Provenance::Remote { at: NOW };
+    let text = status_text(&data, NOW);
+    assert!(text.contains("last pass (remote"), "{text}");
+    assert!(!text.contains("never fetched"), "{text}");
+}
+
+#[test]
+fn a_status_shows_the_last_refresh_failure_and_its_reason_next_to_the_label() {
+    let mut data = status_fixture();
+    data.provenance = Provenance::Remote { at: NOW };
+    data.refresh_error = Some((NOW - 120, "the remote said no".to_string()));
+    let text = status_text(&data, NOW);
+    let failure = format!(
+        "last refresh failed {}: the remote said no",
+        ago(NOW - 120, NOW)
+    );
+    assert!(text.contains(&failure), "{text}");
+    assert!(text.contains("last pass (remote"), "{text}");
 }

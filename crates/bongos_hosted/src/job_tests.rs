@@ -9,8 +9,8 @@ use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
-    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES,
-    USAGE_LIMIT_KEY, run_job,
+    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND,
+    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -51,6 +51,8 @@ struct FakeHost {
     timing: Option<(u64, u64)>,
     /// `job_minutes` of the hosted status; its default when `None`.
     job_minutes: Option<u64>,
+    /// Extra `timing` keys (`unit_minutes`, `unit_minutes_by_kind`) merged into the hosted status.
+    unit_timing: Option<Value>,
     recorded: Vec<String>,
     /// How many status reads to answer before the lane stops after a stop was sent.
     stopped_after_stop: Option<Value>,
@@ -67,6 +69,8 @@ struct FakeHost {
     cancel_found: bool,
     /// The cancel record cannot be read.
     cancel_read_fails: bool,
+    /// The engine host process is alive and serving.
+    serving: bool,
     /// How many times the cancel record was read, and when (the fake clock's time).
     cancel_reads: Vec<Duration>,
     now: Option<std::rc::Rc<Cell<Duration>>>,
@@ -96,6 +100,8 @@ struct FakeHost {
     secrets: Vec<String>,
     /// Text appended to the failure of the step named by `fail`.
     fail_detail: String,
+    /// The reset time each `mark-end` carried, in order.
+    mark_end_until: Vec<Option<u64>>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -179,6 +185,11 @@ impl JobHost for FakeHost {
             "stop_new_work_minutes": stop,
             "job_minutes": job,
         } });
+        if let Some(Value::Object(extra)) = &self.unit_timing {
+            for (key, value) in extra {
+                doc["timing"][key] = value.clone();
+            }
+        }
         if self.run_reporting {
             doc["run_reporting"] = json!(true);
         }
@@ -213,6 +224,8 @@ impl JobHost for FakeHost {
                         outcome,
                         pause_until,
                         now: 0,
+                        no_reset_pause_minutes: 30,
+                        max_pause_minutes: 360,
                     };
                     give_back(seams, &request).map_err(|error| error.to_string())?;
                 }
@@ -228,8 +241,14 @@ impl JobHost for FakeHost {
         }
     }
 
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
         assert_eq!(kind, "build");
+        self.mark_end_until.push(pause_until);
         self.answer(&format!("mark-end {}", class_word(class)))
     }
 
@@ -354,6 +373,10 @@ impl JobHost for FakeHost {
     fn stop_lanes(&mut self) -> Result<String, String> {
         self.stop_sent = true;
         self.answer("lanes stop")
+    }
+
+    fn host_serving(&mut self) -> bool {
+        self.serving
     }
 
     fn stop_host(&mut self) -> Result<String, String> {
@@ -735,6 +758,75 @@ fn job_fails_when_the_status_cannot_be_read() {
 }
 
 #[test]
+fn job_tolerates_slow_status_reads_while_the_host_is_alive() {
+    let mut statuses: VecDeque<Result<Value, String>> = (0..STATUS_FAILURES * 2)
+        .map(|_| Err("no answer".to_string()))
+        .collect();
+    statuses.push_back(Ok(status("stopped", None)));
+    let mut host = FakeHost {
+        serving: true,
+        statuses,
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_ne!(code, EXIT_FAILED);
+    assert_eq!(code, EXIT_AT_REST);
+    let first_stop = host.calls.iter().position(|call| call == "lanes stop");
+    let last_read = host.calls.iter().rposition(|call| call == "lanes status");
+    assert!(first_stop.is_none() || first_stop > last_read);
+}
+
+#[test]
+fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= SLOW_STATUS_BOUND);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
+fn job_gives_up_at_its_deadline_when_the_host_is_alive_but_never_answers() {
+    // job_minutes 21: the deadline is one minute in, well before SLOW_STATUS_BOUND.
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        timing: Some((30, 15)),
+        job_minutes: Some(21),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= Duration::from_secs(60));
+    assert!(clock.now() < SLOW_STATUS_BOUND);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
+fn job_stops_the_lane_when_it_gives_up_on_a_dead_host() {
+    let mut host = FakeHost {
+        serving: false,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED);
+    let reads = host
+        .calls
+        .iter()
+        .filter(|call| *call == "lanes status")
+        .count();
+    assert_eq!(reads, STATUS_FAILURES as usize);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
 fn job_fails_when_the_host_cannot_be_stopped_after_a_clean_rest() {
     let mut host = FakeHost {
         statuses: VecDeque::from([Ok(status("stopped", None))]),
@@ -841,6 +933,67 @@ fn job_with_unit_minutes_stops_new_work_earlier() {
     assert_eq!(
         JobTiming::from_status(&off).stop_new_work,
         Duration::from_secs(210 * 60)
+    );
+}
+
+#[test]
+fn job_unit_minutes_by_kind_takes_a_short_unit_late_and_skips_a_long_one() {
+    // The deadline is 310 minutes. A 45 minute step may start until 265; a 190 minute finish
+    // only until 120; a kind with no entry uses the global unit_minutes (here 60, so 250).
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 300, "unit_minutes": 60,
+        "unit_minutes_by_kind": { "step": 45, "finish": 190 }
+    } });
+    let stop = |kind: &str| JobTiming::from_status_of_kind(&doc, kind).stop_new_work;
+    assert_eq!(stop("step"), Duration::from_secs(265 * 60));
+    assert_eq!(stop("finish"), Duration::from_secs(120 * 60));
+    assert_eq!(stop("other"), Duration::from_secs(250 * 60));
+    // Without the table the global number is unchanged.
+    assert_eq!(
+        JobTiming::from_status(&doc).stop_new_work,
+        Duration::from_secs(250 * 60)
+    );
+}
+
+#[test]
+fn job_stops_new_work_at_the_unit_minutes_of_its_own_kind() {
+    // Deadline 310 minutes. The global 190 minute unit would stop new work at 120; the
+    // "build" entry (45) at 265, which is what run_job must use for a build job.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 300)),
+        unit_timing: Some(json!({
+            "unit_minutes": 190,
+            "unit_minutes_by_kind": { "build": 45, "finish": 190 }
+        })),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(clock.now() >= Duration::from_secs(265 * 60));
+    assert!(clock.now() <= Duration::from_secs(265 * 60 + 4));
+    assert!(
+        log.iter()
+            .any(|line| line.contains("no new work after stop_new_work_minutes")),
+        "{log:#?}"
+    );
+}
+
+#[test]
+fn job_unit_minutes_by_kind_zero_turns_the_bound_off_for_that_kind() {
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 300, "unit_minutes": 60,
+        "unit_minutes_by_kind": { "step": 0 }
+    } });
+    assert_eq!(
+        JobTiming::from_status_of_kind(&doc, "step").stop_new_work,
+        Duration::from_secs(300 * 60)
+    );
+    assert_eq!(
+        JobTiming::from_status_of_kind(&doc, "other").stop_new_work,
+        Duration::from_secs(250 * 60)
     );
 }
 
@@ -1409,6 +1562,8 @@ fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_res
             "host stop",
         ]
     );
+    // The class the lane's own release writes knows the reset time.
+    assert_eq!(host.mark_end_until, [Some(1_700)]);
     let seams = host.seams.as_ref().unwrap();
     assert_eq!(seams.pause, Some(1_700), "the pause is written");
     let record = seams.record.clone().unwrap();
@@ -2115,6 +2270,7 @@ fn job_run_reporting_a_status_that_cannot_be_read_cancels_the_live_trigger_run_w
         calls,
         [
             "lanes start",
+            "lanes stop",
             "cancel trig-1 end runner-lost",
             "give-back end runner-lost",
             "host stop",

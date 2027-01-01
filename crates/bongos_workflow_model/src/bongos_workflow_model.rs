@@ -23,6 +23,7 @@ pub mod layout;
 pub mod prereq;
 pub mod record;
 pub mod result;
+pub mod sccache;
 pub mod scheduler;
 pub mod schema;
 pub mod source;
@@ -57,15 +58,12 @@ pub use scheduler::{
 pub use schema::{
     OutputSchema, TypedField, TypedResult, TypedValue, check, document, document_from, json_schema,
 };
-pub use source::{
-    DefinitionSource, FsSource, HookFn, NeedsValidator, ValidationHook, WORKFLOWS_FOLDER,
-    hook_folder,
-};
+pub use source::{DefinitionSource, FsSource, HookFn, NamedHook, WORKFLOWS_FOLDER, hook_folder};
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, DefinitionsContext, Diagnostic, MachineContext, RETIRED_AGENT_TEXT, Severity,
-    SpreadLimit, ValidationContext, has_errors, project_subject_problems, validate,
+    Ceilings, DefinitionsContext, Diagnostic, MachineContext, NodeKeyRule, RETIRED_AGENT_TEXT,
+    Severity, SpreadLimit, ValidationContext, has_errors, project_subject_problems, validate,
 };
 
 #[cfg(test)]
@@ -96,6 +94,8 @@ mod record_tests;
 mod result_tests;
 #[cfg(test)]
 mod routing_record_tests;
+#[cfg(test)]
+mod sccache_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]

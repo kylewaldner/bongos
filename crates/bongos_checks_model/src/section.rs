@@ -2,6 +2,9 @@
 //! Pure; the view, `task: dump details` and the tests all read these lines.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+use bongos_core::time::{DurationStyle, format_duration};
 
 use crate::effective::{Applicability, EffectiveSet, Row, Source};
 use crate::evidence::{
@@ -137,12 +140,7 @@ fn source_text(source: &Source) -> String {
 }
 
 fn duration_text(ms: u64) -> String {
-    let secs = ms / 1000;
-    match (secs / 60, secs % 60) {
-        (0, 0) => format!("{ms}ms"),
-        (0, s) => format!("{s}s"),
-        (m, s) => format!("{m}m {s}s"),
-    }
+    format_duration(Duration::from_millis(ms), DurationStyle::MillisMinSec)
 }
 
 fn scope_text(record: &EvidenceRecord) -> String {

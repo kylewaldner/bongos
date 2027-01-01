@@ -27,7 +27,8 @@ use bongos_project_repo_model::authority::{
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{CacheClock, SystemCacheClock};
+use crate::cache::unix_seconds;
+use bongos_core::time::{Clock, SystemClock};
 
 /// The file of a record's tree that holds the record.
 pub const RECORD_FILE: &str = "record.toml";
@@ -177,7 +178,7 @@ pub(crate) struct Inner {
     pub(crate) executor: BackgroundExecutor,
     network_timeout: Duration,
     /// The clock that says when the remote was read.
-    clock: Arc<dyn CacheClock>,
+    clock: Arc<dyn Clock>,
 }
 
 /// The refs of the remote as last fetched: full ref name to commit.
@@ -198,13 +199,13 @@ impl RemoteStore {
                 waiter,
                 executor,
                 network_timeout: DEFAULT_NETWORK_TIMEOUT,
-                clock: Arc::new(SystemCacheClock),
+                clock: Arc::new(SystemClock),
             }),
         }
     }
 
     /// The store, saying when the remote was read by `clock` instead of the wall clock.
-    pub fn with_clock(self, clock: Arc<dyn CacheClock>) -> Self {
+    pub fn with_clock(self, clock: Arc<dyn Clock>) -> Self {
         let inner = &self.inner;
         RemoteStore {
             inner: Arc::new(Inner {
@@ -756,13 +757,19 @@ impl Inner {
             if let Some(tip) = &tip {
                 self.load(std::slice::from_ref(tip)).await?;
             }
-            let parents: Vec<&str> = tip.as_deref().into_iter().collect();
-            let commit = self
-                .commit(&key, &append.entry, &parents, tip.as_deref())
-                .await?;
+            // One commit per entry, each the first parent of the next, then one push of the end.
+            let mut last = tip.clone();
+            for entry in &append.entries {
+                let parents: Vec<&str> = last.as_deref().into_iter().collect();
+                let commit = self.commit(&key, entry, &parents, last.as_deref()).await?;
+                last = Some(commit);
+            }
+            if last == tip {
+                return Ok(());
+            }
             let swaps = vec![RefSwap {
                 reference: reference.clone(),
-                new: Some(commit),
+                new: last,
                 expected: tip,
             }];
             let error = match self.push(swaps.clone(), &meta).await {
@@ -837,7 +844,7 @@ impl Inner {
     /// are left out. Nothing is written or kept but the fetched copies of the refs.
     async fn read_ledgers(&self, since: UnixSeconds) -> Result<LedgerRead, StateError> {
         let remote = self.fetch().await?;
-        let at = self.clock.now();
+        let at = unix_seconds(self.clock.as_ref());
         let mut tips: Vec<(EngineId, String)> = remote
             .into_iter()
             .filter_map(|(name, commit)| match RecordKey::parse_ref(&name)? {
