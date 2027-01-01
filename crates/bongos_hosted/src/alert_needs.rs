@@ -205,6 +205,8 @@ pub struct HeldTask {
     pub fix_unseen: bool,
     /// Who released the task, when the record says so.
     pub released: Option<ActedBy>,
+    /// The retry words of the holding fix item ([`FixItem::retry`]), when it has a retry record.
+    pub retry: Option<String>,
 }
 
 impl HeldTask {
@@ -267,6 +269,7 @@ pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead 
                 halted_at: None,
                 person_fix: fix.is_some_and(|fix| fix.person),
                 fix_unseen: held_by.is_some() && fix.is_none(),
+                retry: fix.and_then(|fix| fix.retry.clone()),
                 released: released_of(&table),
                 held_by,
                 note,
@@ -427,6 +430,10 @@ impl HeldView {
                 (Some(item), true) => format!("held by fix {item} (not in the read)"),
                 (Some(item), false) => format!("held by fix {item}"),
                 (None, _) => "may be released".to_string(),
+            };
+            let hold = match &task.retry {
+                Some(retry) => format!("{hold}, {retry}"),
+                None => hold,
             };
             out.push(format!(
                 "    {}: {class}, {attempts}, reason: {reason}, {hold}",
