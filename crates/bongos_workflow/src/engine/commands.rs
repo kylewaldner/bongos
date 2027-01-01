@@ -95,27 +95,17 @@ impl WorkflowEngine {
         reason: FailureReason,
         cx: &mut App,
     ) -> Result<(), Refusal> {
-        self.cancel_reasons
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(run.clone(), reason);
+        self.state().cancel_reasons.insert(run.clone(), reason);
         let outcome = self.cancel(run, cx);
         if outcome.is_err() {
-            self.cancel_reasons
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(run);
+            self.state().cancel_reasons.remove(run);
         }
         outcome
     }
 
     /// The reason [`Self::cancel_ending`] noted for `run`, if any.
     pub fn cancel_reason(&self, run: &str) -> Option<FailureReason> {
-        self.cancel_reasons
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .copied()
+        self.state().cancel_reasons.get(run).copied()
     }
 
     /// For a run whose run-end landing is in flight here: marks its attempt cancelling and tells
@@ -126,30 +116,29 @@ impl WorkflowEngine {
             return false;
         };
         let landing = self.still_ending(run, attempt)
-            && self
-                .landing_ends
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&(run.to_string(), attempt))
+            && self.is_landing_end(run, attempt)
             && GraphEditSinks::is_set(cx);
         if !landing {
             return false;
         }
-        self.cancelling
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((run.to_string(), attempt));
+        self.state().cancelling.insert(AttemptId::new(run, attempt));
         Self::graph_edits_stopped(run, cx);
         self.publish(cx);
         true
     }
 
+    /// Whether the run-end landing of attempt `attempt` of `run` is in flight here.
+    fn is_landing_end(&self, run: &str, attempt: u32) -> bool {
+        self.state()
+            .landing_ends
+            .contains(&AttemptId::new(run, attempt))
+    }
+
     /// Whether attempt `attempt` of `run` was cancelled while its run-end landing is in flight.
     pub(super) fn is_cancelling(&self, run: &str, attempt: u32) -> bool {
-        self.cancelling
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(run.to_string(), attempt))
+        self.state()
+            .cancelling
+            .contains(&AttemptId::new(run, attempt))
     }
 
     /// Tells the graph edit sink that the attempt of `run` it served stopped (cancelled or
@@ -416,28 +405,19 @@ impl WorkflowEngine {
                     projects.remove(run);
                 }
             }
-            {
-                let mut work_ahead = self
-                    .work_ahead
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+            // A failed run keeps its snapshot for a retry; clearing it ends that. The pins are
+            // dropped (their trees removed) once the state's lock is let go.
+            let pins: Vec<PinGuard> = {
+                let mut state = self.state();
+                let mut pins = Vec::new();
                 for run in &outcome.cleared {
-                    work_ahead.remove(run);
+                    state.work_ahead.remove(run);
+                    state.unplaced.remove(run);
+                    pins.extend(state.pinned.remove(run));
                 }
-            }
-            {
-                let mut unplaced = self.unplaced.lock().unwrap_or_else(PoisonError::into_inner);
-                for run in &outcome.cleared {
-                    unplaced.remove(run);
-                }
-            }
-            {
-                // A failed run keeps its snapshot for a retry; clearing it ends that.
-                let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
-                for run in &outcome.cleared {
-                    pinned.remove(run);
-                }
-            }
+                pins
+            };
+            drop(pins);
             LiveModesRegistry::changed(cx);
             NeedsYouRegistry::changed(cx);
             // The Runs panel and the status chip redraw on this.
@@ -650,10 +630,8 @@ impl WorkflowEngine {
             self.end_landing_wait(run, *state);
             self.watch_pull_requests_at_end(run, *state, cx);
             if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
-                self.pinned
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(run);
+                let pin = self.state().pinned.remove(run);
+                drop(pin);
             }
             let failure = match state {
                 RunStatus::Failed => self
