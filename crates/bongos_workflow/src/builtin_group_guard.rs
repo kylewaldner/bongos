@@ -27,7 +27,7 @@
 //! `group_branch` and `remote` ([`crate::builtin_group_update`]).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_forge::PrState;
@@ -46,6 +46,7 @@ use serde_json::{Value, json};
 use crate::builtin_group_update::{DEFAULT_RETRIES, GroupTarget};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::builtin_run::{Tries, binding, failure};
+use crate::extensions::{EngineExtensions, EngineWiring};
 use crate::runtime::{Finish, RunBinding};
 
 /// The `use` name of the node.
@@ -79,30 +80,13 @@ pub struct GuardStep {
 }
 
 /// The task results the task records of a fresh read carry, by task id: how the guard reads the
-/// steps' remote records, installed by the lanes, which own their format
-/// ([`install_step_results`]).
+/// steps' remote records, set on the engine's wiring by the lanes, which own their format
+/// ([`EngineWiring::set_step_results`]).
 pub type StepResults = Arc<dyn Fn(&Fresh) -> BTreeMap<String, TaskResult> + Send + Sync>;
 
 /// The merge commit of the pull request at a url, or why it cannot be found. Called from the try's
 /// own thread, so it may block.
 pub type MergeCommitOf = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
-
-/// The step results reader the app installed, read when a try reads its group.
-static INSTALLED_STEP_RESULTS: RwLock<Option<StepResults>> = RwLock::new(None);
-
-/// Makes the registered guard read its steps' remote records through `results`.
-pub fn install_step_results(results: StepResults) {
-    *INSTALLED_STEP_RESULTS
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(results);
-}
-
-fn installed_step_results() -> Option<StepResults> {
-    INSTALLED_STEP_RESULTS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
 
 /// The production merge commit lookup: the pull request read through `gh`.
 pub fn gh_merge_commit() -> MergeCommitOf {
@@ -156,18 +140,20 @@ pub fn register(cx: &mut gpui::App) {
             return;
         }
     };
+    let wiring = EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
     BuiltinNodes::register(
         GROUP_FINISH_GUARD_USE,
-        Arc::new(GroupGuardNode::new(git, project_steps(find))),
+        Arc::new(GroupGuardNode::new(git, project_steps(find, wiring))),
         cx,
     );
 }
 
-/// The production read: the project `find` gives, read by [`read_group`].
-pub fn project_steps(find: FindRepo) -> GroupSteps {
+/// The production read: the project `find` gives, read by [`read_group`] with the step results
+/// reader `wiring` holds at each read.
+pub fn project_steps(find: FindRepo, wiring: Arc<EngineWiring>) -> GroupSteps {
     Arc::new(move |binding: &RunBinding| {
         let repo = find(binding)?;
-        futures::executor::block_on(read_group(&repo, &binding.task_id))
+        futures::executor::block_on(read_group(&repo, &binding.task_id, &wiring))
             .map_err(|error| format!("{error:#}"))
     })
 }
@@ -200,8 +186,12 @@ pub fn project_steps_with(
 /// machine's ([`overlay_results`]). Under the local authority all are the project's own: the
 /// record in its state store, master's head its verified commit. A project whose remote authority
 /// is not open is refused.
-pub async fn read_group(repo: &ProjectRepo, group: &str) -> Result<GroupRead> {
-    let results = installed_step_results();
+pub async fn read_group(
+    repo: &ProjectRepo,
+    group: &str,
+    wiring: &EngineWiring,
+) -> Result<GroupRead> {
+    let results = wiring.step_results();
     read_group_with(repo, group, results.as_ref(), &gh_merge_commit()).await
 }
 
