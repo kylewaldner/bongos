@@ -11,10 +11,11 @@ use tempfile::TempDir;
 
 use crate::dispatch_agent::session_for;
 use crate::runner_claude::{
-    AgentDefaults, ClaudeCli, ClaudeNode, Exit, NodeCaps, RUNNER_NAME, STREAM_FILE, Session,
-    classify, read_stream,
+    AgentDefaults, ClaudeCli, ClaudeNode, NodeCaps, RUNNER_NAME, STREAM_FILE, Session, classify,
+    read_stream,
 };
 use crate::runtime::LimitStop;
+use crate::supervisor::Exit;
 
 const NODE: &str = r#"
 schema = 1

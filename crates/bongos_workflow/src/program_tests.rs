@@ -443,7 +443,7 @@ fn the_output_cap_names_itself() {
         crate::runner_program::classify(
             &key(),
             &fixture.node("pass"),
-            crate::runner_program::Exit::Code(0),
+            crate::supervisor::Exit::Code(0),
             true,
             &crate::runner_program::DenialLog::ended(Vec::new()),
             crate::runner_program::ResultFile::Missing,
@@ -488,7 +488,7 @@ fn a_spread_branch_cut_at_its_time_cap_names_the_branch() {
     let failure = crate::runner_program::classify(
         &key(),
         &node,
-        crate::runner_program::Exit::TimedOut,
+        crate::supervisor::Exit::TimedOut,
         false,
         &crate::runner_program::DenialLog::ended(Vec::new()),
         crate::runner_program::ResultFile::Missing,
@@ -2618,7 +2618,7 @@ fn a_bad_script_result_gets_the_one_validation_message() {
     let outcome = crate::runner_program::classify(
         &key(),
         &node,
-        crate::runner_program::Exit::Code(0),
+        crate::supervisor::Exit::Code(0),
         false,
         &crate::runner_program::DenialLog::ended(Vec::new()),
         crate::runner_program::ResultFile::Text("{\"status\": \"maybe\"}".to_string()),
@@ -2643,7 +2643,7 @@ fn a_declared_bongos_failure_result_fails_the_node_with_its_class() {
         crate::runner_program::classify(
             &key(),
             node,
-            crate::runner_program::Exit::Code(0),
+            crate::supervisor::Exit::Code(0),
             false,
             &crate::runner_program::DenialLog::ended(Vec::new()),
             crate::runner_program::ResultFile::Text(text.to_string()),

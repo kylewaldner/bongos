@@ -76,6 +76,7 @@ pub mod start_preflight;
 pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
+pub mod supervisor;
 pub mod task_link;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_world;

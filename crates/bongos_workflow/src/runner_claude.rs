@@ -59,6 +59,7 @@ use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{AgentEnd, Finish, LimitStop};
+use crate::supervisor::{Exit, exit_detail};
 use crate::tool_policy::StepPolicy;
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
@@ -546,17 +547,6 @@ const LOST_SESSION_WORDS: &[&str] = &[
     "could not load session",
 ];
 
-/// What [`classify`] needs to know about how the process ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exit {
-    /// The process exited with this code.
-    Code(i32),
-    /// Killed by a signal, or its status could not be read.
-    Abnormal,
-    /// The engine's timer stopped it.
-    TimedOut,
-}
-
 /// Reads a finished try's stream (`stream.jsonl`) and stderr into its outcome. Pure. Lines that
 /// are not JSON are skipped. `budget_enforced` says whether the CLI got `--max-budget-usd`;
 /// without it the cost cap is checked here, after the fact.
@@ -837,17 +827,6 @@ pub(crate) fn says_logged_out(text: &str) -> bool {
     text.contains("not logged in")
         || text.contains("invalid api key")
         || text.contains("please run /login")
-}
-
-fn exit_detail(exit: Exit, stderr: &str) -> String {
-    let status = match exit {
-        Exit::Code(code) => format!("exit code {code}"),
-        Exit::Abnormal | Exit::TimedOut => "killed".to_string(),
-    };
-    match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
-        Some(line) => format!("{status}: {}", line.trim()),
-        None => status,
-    }
 }
 
 /// How much of the end of stderr [`classify`] gets.
