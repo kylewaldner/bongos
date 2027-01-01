@@ -302,7 +302,9 @@ mod github_host_pass_seams_tests;
 #[cfg(test)]
 mod github_host_pass_tests;
 #[cfg(test)]
-mod github_host_tests;
+mod github_host_plan_tests;
+#[cfg(test)]
+mod github_host_settings_tests;
 #[cfg(test)]
 mod github_host_view_tests;
 #[cfg(test)]
