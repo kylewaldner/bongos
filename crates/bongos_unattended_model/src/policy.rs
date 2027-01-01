@@ -38,6 +38,9 @@ use crate::secrets::{PatternList, SecretPatterns};
 /// Refuses a shell command that names the runner's own command as a word (its program, after a
 /// wrapper, or inside a `-c` line): a nested CLI session would escape the hook.
 pub const NESTED_AGENT: &str = "nested-agent";
+/// The id a built-in rule's refusal carries when the command line could not be parsed at all, so
+/// the ledger does not blame a rule that names nothing in the command.
+pub const UNPARSEABLE_COMMAND: &str = "unparseable-command";
 /// Stops a Bash command or a written file that matches a secret pattern.
 pub const SECRET_PATTERN: &str = "secret-pattern";
 /// Refuses the Task tool where hooks are not known to reach Task-tool children.
@@ -1066,6 +1069,11 @@ pub fn unparseable_message(id: &str) -> String {
     )
 }
 
+/// The text of the `unparseable-command` refusal, for a command line no built-in rule could read.
+pub fn unparseable_command_message() -> String {
+    "could not parse the command, so it cannot be checked; quote any word with shell syntax in it (for example a `%(refname)` format: `'%(refname)'`) or split it into simple commands (an arithmetic command `(( expr ))` is refused too: use `[ ]` or `test`, or `$(( expr ))` in a word)".to_string()
+}
+
 /// The text an `ask_once` refusal gives in an attended run.
 pub fn ask_once_message(id: &str) -> String {
     format!("needs consent for this run (`{id}`): end your turn with `bongos_question`")
@@ -1854,13 +1862,24 @@ pub fn decide(rules: &Rules, call: &ToolCall) -> Decision {
             } else {
                 match &commands {
                     None => {
-                        consider(
+                        // A built-in rule names nothing here; a declared rule keeps its own id.
+                        // `nested-agent` keeps the id when the text mentions the CLI's name, as the
+                        // unread part may be the nested session.
+                        let text = call.input_text("command").unwrap_or_default();
+                        let names_agent =
+                            rule.matcher.command.iter().any(|name| text.contains(name));
+                        let refusal = if rule.id == NESTED_AGENT && !names_agent {
+                            Decision::Refuse {
+                                rule: UNPARSEABLE_COMMAND.to_string(),
+                                message: unparseable_command_message(),
+                            }
+                        } else {
                             Decision::Refuse {
                                 rule: rule.id.clone(),
                                 message: unparseable_message(&rule.id),
-                            },
-                            &mut best,
-                        );
+                            }
+                        };
+                        consider(refusal, &mut best);
                         continue;
                     }
                     Some(commands) if rule.id == NESTED_AGENT => {
