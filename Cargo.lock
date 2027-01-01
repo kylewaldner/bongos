@@ -3863,6 +3863,7 @@ dependencies = [
  "bongos_core",
  "bongos_definition_reader",
  "bongos_redact",
+ "bongos_workflow_model",
  "chrono",
  "serde",
  "toml 0.8.23",
