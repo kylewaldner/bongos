@@ -260,3 +260,7 @@ impl<R: Runner> Lifecycle<R> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "reads_tests.rs"]
+mod reads_tests;
