@@ -1,3 +1,5 @@
+use bongos_workflow_model::hold;
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,22 +196,8 @@ impl LiveRun {
     /// [`LiveRun::is_held`], less a run whose resume or retry step only waits for its keys'
     /// admission: what holds it (interrupted keys, a failed end) goes once those keys start.
     pub(super) fn held(&self, state: &RunState) -> bool {
-        if !Self::is_held(state) {
-            return false;
-        }
-        if !self.pool_waiting.values().any(|wait| wait.forced)
-            || state.cancelled
-            || state.halted
-            || !state.held.is_empty()
-            || !state.env_waits.is_empty()
-            || !state.questions.is_empty()
-            || !state.blocked.is_empty()
-            || !state.prereq_waits.is_empty()
-            || state.is_over()
-        {
-            return true;
-        }
-        !state.interrupted.keys().all(|key| self.forced(key))
+        let any_forced = self.pool_waiting.values().any(|wait| wait.forced);
+        hold::held_by(state, &|key| self.forced(key), any_forced)
     }
 
     /// Whether nothing of the run runs: no try in flight, and no key recorded running but the
@@ -225,29 +213,17 @@ impl LiveRun {
     /// holds no run slot or session slot: also a run with a held question, a blocked step or a
     /// step parked on a prerequisite.
     pub(super) fn is_held(state: &RunState) -> bool {
-        state.cancelled
-            || state.ended.is_some()
-            || state.halted
-            || !state.interrupted.is_empty()
-            || !state.held.is_empty()
-            || !state.env_waits.is_empty()
-            || !state.questions.is_empty()
-            || !state.blocked.is_empty()
-            || !state.prereq_waits.is_empty()
+        hold::is_held_by(state)
     }
 
     /// Whether the run is held only on its ask to run without the OS sandbox: every held key is
     /// held on the ask, and nothing else holds the run. The other starts of the same step still
     /// go ahead then, so keys that need the same answer join the one ask.
     pub(super) fn held_on_ask_only(state: &RunState) -> bool {
-        !state.cancelled
-            && state.ended.is_none()
-            && !state.halted
-            && state.interrupted.is_empty()
-            && state.consent_pending.is_some()
-            && state
-                .held
-                .values()
-                .all(|failure| failure.reason == FailureReason::SandboxRequired)
+        hold::held_on_ask_only_by(state)
     }
 }
+
+#[cfg(test)]
+#[path = "live_run_tests.rs"]
+mod tests;
