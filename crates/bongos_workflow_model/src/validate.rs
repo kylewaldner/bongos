@@ -1296,7 +1296,8 @@ impl<'a> Validator<'a> {
                 "a checks node's output is fixed: verdict (choice: pass, fail, no_verdict), \
                  failing (list of text), scope (text), evidence (list of text), summary (text), \
                  and the optional cleared (list of text), failing_tests (list of text) and \
-                 failing_tests_more (number); leave `output` out or declare exactly \
+                 failing_tests_more (number), failing_output (text) and failing_output_file \
+                 (text); leave `output` out or declare exactly \
                  these fields",
             );
         }

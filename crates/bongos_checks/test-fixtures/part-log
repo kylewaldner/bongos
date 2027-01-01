@@ -18,6 +18,7 @@ if [ -f block-at ] && grep -qx "$part" block-at; then
     sleep 60
 fi
 if [ -f fail-at ] && grep -qx "$part" fail-at; then
+    echo "part $part failed loudly"
     exit 1
 fi
 if [ -f no-verdict-at ] && grep -qx "$part" no-verdict-at; then
