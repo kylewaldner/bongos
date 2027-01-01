@@ -5854,6 +5854,16 @@ mod alerts_after_pass {
         failures: &[&str],
         state: bongos_pools_model::ItemState,
     ) -> String {
+        queue_body_with(stop, failures, state, None)
+    }
+
+    /// [`queue_body`], the item's self-healing record holding `retry`.
+    fn queue_body_with(
+        stop: &bongos_hosted_model::healing::StopFacts,
+        failures: &[&str],
+        state: bongos_pools_model::ItemState,
+        retry: Option<bongos_pools_model::retry::Retry>,
+    ) -> String {
         use bongos_pools_model::{Failure, Healing, Item, Stamp, StopEntry};
         #[derive(serde::Serialize)]
         struct Entry {
@@ -5904,6 +5914,7 @@ mod alerts_after_pass {
                 }],
                 count: 1,
                 depth: 1,
+                retry,
                 ..Healing::default()
             }),
         };
@@ -5958,6 +5969,69 @@ mod alerts_after_pass {
         let needs = time_limit_needs(&body);
         assert_eq!(needs.len(), 1, "{needs:?}");
         assert_eq!(needs[0].kind, NeedKind::TimeLimit);
+    }
+
+    #[test]
+    fn fix_items_with_fills_the_retry_words_and_the_parked_flag_from_the_queue_record() {
+        use bongos_pools_model::ItemState;
+        use bongos_pools_model::retry::{ExhaustReason, Retry, Target};
+        let read = |body: &str, rounds: Option<u32>| {
+            crate::github_host::fix_items_with(body, rounds)
+                .expect("items")
+                .remove(0)
+        };
+        let waiting = Retry {
+            reason: ExhaustReason::Environment,
+            next_at: Some(1_800_000_000),
+            ..Retry::default()
+        };
+        let body = queue_body_with(&time_limit_stop(), &[], ItemState::Exhausted, Some(waiting));
+        let on = read(&body, Some(4));
+        let words = on.retry.expect("retry words while retries are on");
+        assert!(words.contains("round 1 of 4"), "{words}");
+        assert!(words.contains("exhausted (environment)"), "{words}");
+        assert!(!on.parked, "an environment end is not parked");
+
+        // Retries off: the same record says nothing, and nothing is parked.
+        let off = read(&body, None);
+        assert_eq!(off.retry, None);
+        assert!(!off.parked);
+
+        // A diagnosis that blamed the engine parks an exhausted item.
+        let diagnosed = Retry {
+            reason: ExhaustReason::Diagnosis {
+                target: Target::Engine,
+                filed: None,
+            },
+            ..Retry::default()
+        };
+        let body = queue_body_with(
+            &time_limit_stop(),
+            &[],
+            ItemState::Exhausted,
+            Some(diagnosed.clone()),
+        );
+        let parked = read(&body, Some(4));
+        assert!(parked.parked);
+        assert!(
+            parked
+                .retry
+                .expect("words")
+                .contains("waits for a new release or definitions")
+        );
+        assert!(
+            !read(&body, None).parked,
+            "parked only while retries are on"
+        );
+
+        // Not exhausted: never parked, even with a diagnosis record.
+        let body = queue_body_with(&time_limit_stop(), &[], ItemState::Open, Some(diagnosed));
+        assert!(!read(&body, Some(4)).parked);
+
+        // Retry rounds None with no retry record at all.
+        let body = queue_body(&time_limit_stop(), &[], ItemState::Exhausted);
+        let plain = read(&body, None);
+        assert_eq!((plain.retry, plain.parked), (None, false));
     }
 
     #[test]

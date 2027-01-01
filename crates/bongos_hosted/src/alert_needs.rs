@@ -109,6 +109,13 @@ pub struct FixItem {
     pub run_name: Option<String>,
     /// When the item was claimed, in unix seconds, while it is claimed and the time is known.
     pub claimed_at: Option<u64>,
+    /// The words of the item's retry record ([`bongos_pools_model::Item::retry_text`]): what it
+    /// waits for and when. Read from the queue record only, and `None` while retries are off.
+    pub retry: Option<String>,
+    /// Whether the item is parked: exhausted by a diagnosis that blamed the engine or the
+    /// definitions, so it waits for a release or a definitions change at any repair depth. Only
+    /// set while retries are on.
+    pub parked: bool,
 }
 
 /// One line a watcher said this pass.
@@ -601,11 +608,15 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
     whole
 }
 
+/// A need for each fix item that ran out of repair attempts at the deepest repair depth, and for
+/// each parked item (whatever its depth). With a retry record ([`FixItem::retry`]) the need says
+/// what happens next and when, and names how to free each held task now; without one the need is
+/// the plain text.
 fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
     let depth = input.settings.self_healing.repair_depth;
     for item in items
         .iter()
-        .filter(|item| item.state == ItemState::Exhausted && item.depth == depth)
+        .filter(|item| item.state == ItemState::Exhausted && (item.depth == depth || item.parked))
     {
         let mut evidence = vec![
             format!("reason: {}", item.reason),
@@ -614,14 +625,27 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
         if !item.before_tasks.is_empty() {
             evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
         }
+        let mut reason = format!(
+            "Fix {} ran out of repair attempts at depth {}",
+            item.name, item.depth
+        );
+        if let Some(retry) = &item.retry {
+            reason.push_str(&format!("; {retry}"));
+            evidence.push(format!("retry: {retry}"));
+            if !item.before_tasks.is_empty() {
+                // One line for every held task (the "holds tasks" line names them), so the
+                // bounded evidence never cuts a later task's route.
+                evidence.push(format!(
+                    "Free it now: {} or `bongos github release <task>` for each held task",
+                    release_route(WINDOW_ROUTES).unwrap_or("`github: release task`")
+                ));
+            }
+        }
         needs.push(
             Need::new(
                 NeedKind::RepairExhausted,
                 item.name.clone(),
-                format!(
-                    "Fix {} ran out of repair attempts at depth {}",
-                    item.name, item.depth
-                ),
+                reason,
                 evidence,
                 queue_close(&item.name),
             )
