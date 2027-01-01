@@ -3489,8 +3489,8 @@ fn generate_every_curl_retries_a_transient_failure() {
 /// A change to any generated body must bump `GENERATOR_VERSION` (so committed
 /// workflow files are seen as stale) and update this pin.
 const PINNED: (u32, &str) = (
-    2,
-    "5bc937388f990c3f583177a3badc591c552915bff2ddc40ad2092cf183361a5f",
+    3,
+    "933e9052d2cd7d3c6d45072050cc225b4591734f046b9ce309c6340214da5f17",
 );
 
 #[test]
