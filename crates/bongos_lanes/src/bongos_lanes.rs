@@ -294,6 +294,8 @@ mod github_host_alerts_tests;
 #[cfg(test)]
 mod github_host_give_back_tests;
 #[cfg(test)]
+mod github_host_jobs_tests;
+#[cfg(test)]
 mod github_host_pass_queues_tests;
 #[cfg(test)]
 mod github_host_pass_seams_tests;
