@@ -114,6 +114,34 @@ class HostedEngineCheckTest(unittest.TestCase):
         code, output = run(self.root, self.allow)
         self.assertEqual(code, 0, output)
 
+    def test_a_same_line_cfg_test_item_is_the_blanked_one(self):
+        call = "fn g() { set_process_scrub_source(s); }\n"
+        for head in ('#[cfg(test)] #[path="x.rs"] mod x_tests;\n', "#[cfg(test)] mod tests;\n"):
+            with self.subTest(head=head):
+                self.write({"crates/bongos_lanes/src/c.rs": head + call})
+                code, output = run(self.root, self.allow)
+                self.assertEqual(code, 1, output)
+                self.assertIn("crates/bongos_lanes/src/c.rs:2:", output)
+        self.write({"crates/bongos_lanes/src/c.rs": "#[cfg(test)] mod tests { fn t() { set_process_scrub_source(s); } }\nfn f() {}\n"})
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 0, output)
+
+    def test_braces_in_comments_and_strings_do_not_end_a_test_item_early(self):
+        for inner in ("    /* { */\n", '    let s = "\n{\n";\n', '    let s = r#"\n{ "quoted"\n"#;\n', "    let c = '{';\n"):
+            with self.subTest(inner=inner):
+                text = "#[cfg(test)]\nmod tests {\n" + inner + "    fn t() { set_process_scrub_source(s); }\n}\nfn f() {}\n"
+                self.write({"crates/bongos_lanes/src/c.rs": text})
+                code, output = run(self.root, self.allow)
+                self.assertEqual(code, 0, output)
+
+    def test_a_semicolon_in_a_header_bracket_does_not_end_a_test_item(self):
+        text = "#[cfg(test)]\nfn t(a: [u8; 3]) -> [u8; 3] {\n    set_process_scrub_source(s);\n    a\n}\n"
+        self.write({"crates/bongos_lanes/src/c.rs": text + "fn g() { set_process_scrub_source(s); }\n"})
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 1, output)
+        self.assertIn("crates/bongos_lanes/src/c.rs:6:", output)
+        self.assertNotIn("c.rs:3:", output)
+
     def test_engine_package_rename_and_dash_spelling_fail(self):
         self.write({"crates/bongos_lanes/Cargo.toml": '[dependencies]\nfoo = { package = "bongos-hosted-engine" }\n'})
         code, output = run(self.root, self.allow)

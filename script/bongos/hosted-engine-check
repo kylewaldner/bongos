@@ -11,7 +11,8 @@ Rules:
   4. Outside test files and the definition, set_process_scrub_source is called only from job_setup.rs.
 
 Test files (`*_tests.rs`, `tests.rs`, anything under a `tests` directory) are skipped by rules 2 and 4, and
-the item under a top-level `#[cfg(test)]` (test module, test-only use or fn) is ignored; reading goes on after it.
+the item under a top-level `#[cfg(test)]` (test module, test-only use or fn; same line or next) is ignored;
+reading goes on after it. Only an unindented `#[cfg(test)]` is blanked.
 `use` lines are not calls. Allow-file lines: `<path>::<item> <reason>` and `scrub-caller <path> <reason>`.
 
 Usage: hosted-engine-check [ROOT] [ALLOW_FILE]. Exit 1 on a violation.
@@ -58,22 +59,62 @@ def read(path):
         return handle.read()
 
 
-STRING = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])'")
+RAW_OPEN = re.compile(r'b?r(#*)"')
+CHAR_LIT = re.compile(r"'(?:\\[^']+|[^'\\])'")
+LEADING_ATTR = re.compile(r"\s*#\[[^\]]*\]")
 
 
-def item_end(lines, start):
-    """Index after the item that begins at lines[start]: through its balanced braces, or to a `;` outside them."""
-    depth, opened = 0, False
+def item_end(lines, start, col=0):
+    """Index after the item that begins at lines[start][col:]: through its balanced braces, or to a `;` at
+    bracket depth 0 before any `{`. Braces in comments, strings (multi-line and raw too) and char literals
+    are ignored (best effort scanner)."""
+    depth, brackets, opened = 0, 0, False
+    block, string = 0, None  # block comment nesting; None, "" (plain) or "#"*n (raw) while inside a string
     for index in range(start, len(lines)):
-        code = STRING.sub('""', lines[index]).split("//", 1)[0]
-        for char in code:
-            if char == "{":
-                depth += 1
-                opened = True
-            elif char == "}":
-                depth -= 1
-            elif char == ";" and not opened:
-                return index + 1
+        line = lines[index]
+        i = col if index == start else 0
+        while i < len(line):
+            char = line[i]
+            if block:
+                if line.startswith("/*", i):
+                    block += 1
+                    i += 1
+                elif line.startswith("*/", i):
+                    block -= 1
+                    i += 1
+            elif string is not None:
+                if string == "" and char == "\\":
+                    i += 1
+                elif char == '"' and line.startswith("#" * len(string), i + 1):
+                    i += len(string)
+                    string = None
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                block = 1
+                i += 1
+            else:
+                raw = RAW_OPEN.match(line, i) if (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")) else None
+                literal = CHAR_LIT.match(line, i) if char == "'" else None
+                if raw:
+                    string = raw.group(1)
+                    i = raw.end() - 1
+                elif char == '"':
+                    string = ""
+                elif literal:
+                    i = literal.end() - 1
+                elif char == "{":
+                    depth += 1
+                    opened = True
+                elif char == "}":
+                    depth -= 1
+                elif char in "([":
+                    brackets += 1
+                elif char in ")]":
+                    brackets = max(0, brackets - 1)
+                elif char == ";" and not opened and brackets == 0:
+                    return index + 1
+            i += 1
         if opened and depth <= 0:
             return index + 1
     return len(lines)
@@ -89,10 +130,19 @@ def code_lines(text, cut_tests):
     out, index = [], 0
     while index < len(lines):
         if lines[index].startswith("#[cfg(test)]"):
-            item = index + 1
-            while item < len(lines) and (lines[item].lstrip().startswith("#[") or not lines[item].strip()):
-                item += 1
-            end = item_end(lines, item) if item < len(lines) else len(lines)
+            col = len("#[cfg(test)]")
+            while True:  # skip attributes that follow on the same line
+                attr = LEADING_ATTR.match(lines[index], col)
+                if not attr:
+                    break
+                col = attr.end()
+            if lines[index][col:].strip():
+                end = item_end(lines, index, col)
+            else:
+                item = index + 1
+                while item < len(lines) and (lines[item].lstrip().startswith("#[") or not lines[item].strip()):
+                    item += 1
+                end = item_end(lines, item) if item < len(lines) else len(lines)
             out.extend([""] * (end - index))
             index = end
         else:
