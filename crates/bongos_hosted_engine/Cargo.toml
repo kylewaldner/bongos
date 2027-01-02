@@ -12,6 +12,9 @@ workspace = true
 path = "src/bongos_hosted_engine.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_checks.workspace = true
@@ -48,6 +51,8 @@ toml.workspace = true
 
 [dev-dependencies]
 bongos_chat_engine.workspace = true
+bongos_core = { workspace = true, features = ["test-support"] }
+bongos_unattended.workspace = true
 bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 bongos_lanes = { workspace = true, features = ["test-support"] }

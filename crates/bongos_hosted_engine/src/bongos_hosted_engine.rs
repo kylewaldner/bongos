@@ -26,6 +26,9 @@ mod github_host_writers_tests;
 mod give_back;
 mod job_setup;
 mod job_verbs;
+mod parts;
+#[cfg(test)]
+mod parts_tests;
 mod pass;
 mod pass_queues;
 mod pass_seams;
@@ -44,6 +47,11 @@ mod writers;
 use gpui::App;
 
 pub use job_verbs::{clear_pause_from_window, evidence_from_window, release_from_window};
+pub use parts::{
+    ChangedRecordsPart, HealBudgetPart, HealingParts, HealingProbePart, HoldsPart, HostedParts,
+    HostedServices, ItemGiveBackPart, JobParts, ObserverPart, PassParts, PreflightPart, QueuesPart,
+    SettingsParts, StopSinkPart, StopTriggersPart, TriggersPart, VerifyPart, WatchPart,
+};
 pub use pass_queues::{
     HostedQueues, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain, queue_fixes,
 };
@@ -57,9 +65,10 @@ pub use plan::{
     plan_from_files, planned_kinds, read_status_records,
 };
 pub use settings::{
-    HostedRead, PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable,
-    hosted_settings_shown, job_budget, job_budget_async, plan_settings, plan_settings_async,
-    settings_of_file, settings_of_file_placed, spread_limit_of, watch_hosted_settings,
+    HostedRead, PlanSettings, fan_out_of, hosted_read_async, hosted_settings_read,
+    hosted_settings_read_kept, hosted_settings_readable, hosted_settings_shown, job_budget,
+    job_budget_async, plan_settings, plan_settings_async, settings_of_file,
+    settings_of_file_placed, spread_limit_of, watch_hosted_settings,
 };
 pub use view::read_hosted_view;
 pub use writers::{
@@ -69,7 +78,12 @@ pub use writers::{
     run_write, unix_now,
 };
 
-/// Registers the host command and the read mode `github`.
+/// Registers the host command and the read mode `github`, and sets the app's [`HostedServices`]
+/// (once: a second call replaces nothing).
 pub fn init(cx: &mut App) {
     router::register(cx);
+    if HostedServices::install(cx) {
+        let names = cx.global::<HostedServices>().parts.names();
+        log::info!("hosted parts: {}", names.join(", "));
+    }
 }
