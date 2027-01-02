@@ -375,6 +375,48 @@ async fn own_branch_writes_the_table(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn own_branch_writes_the_project_workflows(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    let project = layout::project_dir(&harness.root, "invoicing");
+    write(
+        &layout::project_file(&project),
+        &format!(
+            "{}\n[task_groups]\ndesign_workflow = \"d\"\nfinish_workflow = \"f\"\n",
+            crate::store_tests::project_toml("Invoicing")
+        ),
+    );
+    wait_until(cx, "the store to read the rewritten project file", |cx| {
+        harness.tree(cx).projects.iter().any(|project| {
+            project
+                .file
+                .as_ref()
+                .is_some_and(|file| file.extra.contains_key("task_groups"))
+        })
+    })
+    .await;
+    harness
+        .run_and_wait(
+            cx,
+            "task::OwnBranch",
+            &[
+                Input::Pick("phase"),
+                Input::Text("topic/phase"),
+                Input::Pick("pull-request"),
+            ],
+        )
+        .await;
+    let table = harness
+        .file(cx, &["phase"])
+        .group_branch
+        .expect("the table was written");
+    assert_eq!(table.design_workflow.as_deref(), Some("d"));
+    assert_eq!(table.finish_workflow.as_deref(), Some("f"));
+    assert_eq!(*fakes.remote.asked.lock(), ["topic/phase"]);
+}
+
+#[gpui::test]
 async fn own_branch_on_a_childless_task_drops_its_unstarted_todos(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     install(cx, &[]);

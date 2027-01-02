@@ -373,8 +373,9 @@ fn new_table(name: &str) -> GroupBranch {
     }
 }
 
-/// How the group would land with no word of its own: its project's, else the user's.
-fn group_defaults(tree: &WorkTree, task: &Task, cx: &App) -> LandingMode {
+/// How the group would land with no word of its own (its project's, else the user's), and the
+/// project's own defaults, whose workflow names a new table carries.
+fn group_defaults(tree: &WorkTree, task: &Task, cx: &App) -> (LandingMode, ProjectGroupDefaults) {
     let project = tree
         .projects
         .iter()
@@ -389,7 +390,8 @@ fn group_defaults(tree: &WorkTree, task: &Task, cx: &App) -> LandingMode {
             retries: 0,
             behind: 0,
         });
-    groups::policy(&new_table("x"), &ProjectGroupDefaults { ..project }, &user).landing
+    let landing = groups::policy(&new_table("x"), &project, &user).landing;
+    (landing, project)
 }
 
 const MODES: [(&str, LandingMode); 2] = [
@@ -400,7 +402,7 @@ const MODES: [(&str, LandingMode); 2] = [
 fn ask_landing(
     id: String,
     name: String,
-    default: LandingMode,
+    (default, project): (LandingMode, ProjectGroupDefaults),
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -423,6 +425,7 @@ fn ask_landing(
                 id,
                 name,
                 (landing != default).then_some(landing),
+                project,
                 workspace,
                 window,
                 cx,
@@ -438,6 +441,7 @@ fn check_name_then_write(
     id: String,
     name: String,
     landing: Option<LandingMode>,
+    project: ProjectGroupDefaults,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -460,6 +464,8 @@ fn check_name_then_write(
                 .update_in(cx, |workspace, window, cx| {
                     let table = GroupBranch {
                         landing,
+                        design_workflow: project.design_workflow,
+                        finish_workflow: project.finish_workflow,
                         ..new_table(&name)
                     };
                     submit(workspace, window, cx, move |tree, ctx| {

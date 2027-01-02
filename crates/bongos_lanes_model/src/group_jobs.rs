@@ -122,6 +122,8 @@ pub enum GroupWait {
     FinishStarted,
     /// The job has no workflow, or no lane kind's rules take the group.
     NoWorkflow,
+    /// A childless group has no design workflow, so nothing designs it.
+    NoDesignWorkflow,
 }
 
 /// What holds a group job: a group rule, or a leaf's eligibility rule.
@@ -313,6 +315,13 @@ fn due_jobs(group: &PickGroup) -> Vec<DueJob> {
         jobs.push(DueJob {
             job: GroupJob::Design,
             due,
+            slot: GroupSlot::BeforePick,
+            requested: false,
+        });
+    } else if group.children.is_empty() && !finish_started {
+        jobs.push(DueJob {
+            job: GroupJob::Design,
+            due: wait(GroupWait::NoDesignWorkflow),
             slot: GroupSlot::BeforePick,
             requested: false,
         });
