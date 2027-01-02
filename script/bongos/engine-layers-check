@@ -11,6 +11,14 @@ Rules (`//` comments are ignored):
      goes down.
   c. `enum Exit` lives in crates/bongos_workflow/ supervisor.rs only; `const PASSED_ENV`,
      `fn node_env` and `fn apply_env_edits` live in a file named node_env.rs only.
+  d. A non-test file in crates/bongos_workflow/ that is engine code (its name starts with `runtime`,
+     `lifecycle` or `engine`, or is `supervisor.rs` or `node_env.rs`, or it sits in a directory whose
+     name starts with `runtime`, `lifecycle` or `engine`) never names the presentation layer:
+     `present::`, `crate::run_view`, `crate::runs_panel`, `crate::documents_view`, `crate::summary`,
+     `crate::gates`, `crate::status_item`. Test files (as in rule a) are exempt.
+  e. `Lifecycle` and `Runtime` are never re-exported with a plain `pub use` in crates/ unless the
+     statement is behind a cfg containing `test` (`#[cfg(test)]`, `#[cfg(any(test, ...))]`).
+     `pub(crate) use` is fine.
 
 Usage: engine-layers-check [--root <dir>] [--ceiling <file>]. Exit 1 on a violation, 2 on bad usage.
 """
@@ -34,6 +42,13 @@ ENV_ITEMS = [
     (re.compile(r"\bfn node_env\b"), "fn node_env"),
     (re.compile(r"\bfn apply_env_edits\b"), "fn apply_env_edits"),
 ]
+PRESENT = re.compile(
+    r"\bpresent::|\bcrate::(?:run_view|runs_panel|documents_view|summary|gates|status_item)\b"
+)
+ENGINE_NAME = re.compile(r"^(?:runtime|lifecycle|engine)")
+PUB_USE = re.compile(r"^\s*pub\s+use\b(.*)$")
+PRIVATE_NAMES = re.compile(r"\b(?:Lifecycle|Runtime)\b")
+CFG_HAS_TEST = re.compile(r"\bcfg\(.*\btest\b")
 MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 CFG_TEST = re.compile(r"\bcfg\(\s*(?:test\b|any\(\s*test\b)")
 PATH_ATTR = re.compile(r"""#\[\s*path\s*=\s*"([^"]+)"\s*\]""")
@@ -122,6 +137,44 @@ def is_test_file(rel, gated):
     return name.endswith("_tests.rs") or "tests" in rel.split("/")[:-1] or rel in gated
 
 
+def is_engine_file(rel):
+    """Engine code of the workflow crate: by file name or by a containing directory name."""
+    name = os.path.basename(rel)
+    if ENGINE_NAME.match(name) or name in ("supervisor.rs", "node_env.rs"):
+        return True
+    return any(ENGINE_NAME.match(part) for part in rel[len(WORKFLOW):].split("/")[:-1])
+
+
+def public_private_reexports(lines):
+    """Yields the first line number of each ungated `pub use` that names Lifecycle or Runtime."""
+    attrs = []
+    pending = None
+    for number, line in enumerate(lines, 1):
+        text = line.strip()
+        if pending is not None:
+            pending[1].append(text)
+            if ";" in text:
+                start, parts, gated = pending
+                pending = None
+                if not gated and PRIVATE_NAMES.search(" ".join(parts)):
+                    yield start
+            continue
+        if text.startswith("#["):
+            attrs.append(text)
+            continue
+        match = PUB_USE.match(line)
+        if match:
+            gated = any(CFG_HAS_TEST.search(attr) for attr in attrs)
+            pending = (number, [match.group(1)], gated)
+            if ";" in match.group(1):
+                parts = pending[1]
+                pending = None
+                if not gated and PRIVATE_NAMES.search(" ".join(parts)):
+                    yield number
+        if text:
+            attrs = []
+
+
 def hits(pattern, lines):
     for number, line in enumerate(lines, 1):
         for _ in pattern.finditer(line):
@@ -162,6 +215,12 @@ def main(argv):
             for number, line in enumerate(lines, 1):
                 for match in TEST_HOOKS.finditer(line):
                     violations.append((rel, number, f"rule (a): test-only hook `{match.group(0)}` outside a test file"))
+        for number in public_private_reexports(lines):
+            violations.append((rel, number, "rule (e): `Lifecycle` or `Runtime` re-exported `pub` without the test cfg"))
+        if inside and is_engine_file(rel) and not is_test_file(rel, gated):
+            for number, line in enumerate(lines, 1):
+                for match in PRESENT.finditer(line):
+                    violations.append((rel, number, f"rule (d): engine file names the presentation layer `{match.group(0)}`"))
         if inside:
             poison.extend((rel, number) for number in hits(POISON, lines))
             if os.path.basename(rel) != "supervisor.rs":
