@@ -16,6 +16,7 @@ doctest = false
 bongos_core.workspace = true
 bongos_definition_reader.workspace = true
 bongos_redact.workspace = true
+bongos_workflow_model.workspace = true
 chrono.workspace = true
 serde.workspace = true
 toml.workspace = true

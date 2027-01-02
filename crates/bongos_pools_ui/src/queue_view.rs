@@ -60,6 +60,9 @@ pub struct QueueData {
     pub max_attempts: u32,
     /// What each item (by seq) waits on and holds back; empty while `queues.links` is off.
     pub reasons: BTreeMap<u64, ItemReasons>,
+    /// The scheduled retry rounds the settings allow, while retries are on; `None` shows no retry
+    /// text.
+    pub retry_rounds: Option<u32>,
 }
 
 /// Where the view reads its queue from.
@@ -95,6 +98,9 @@ impl QueueSource for HostQueueSource {
                 .flatten()
                 .filter_map(|item| Some((item["seq"].as_u64()?, ItemReasons::from_json(item))))
                 .collect();
+            let retry_rounds = answer["retry_rounds"]
+                .as_u64()
+                .and_then(|rounds| u32::try_from(rounds).ok());
             let max_attempts = facts
                 .await
                 .ok()
@@ -111,6 +117,7 @@ impl QueueSource for HostQueueSource {
                 items,
                 max_attempts,
                 reasons,
+                retry_rounds,
             })
         })
     }
@@ -164,12 +171,20 @@ fn fields_text(item: &Item) -> String {
 }
 
 /// The text of an item's line.
-pub fn item_text(
+///
+/// With `retry_rounds` the item's retry text ([`Item::retry_text`], times in `zone`) follows its
+/// healing text.
+pub fn item_text<Tz: chrono::TimeZone>(
     item: &Item,
     max_attempts: u32,
     reasons: Option<&ItemReasons>,
     now: DateTime<Utc>,
-) -> String {
+    zone: &Tz,
+    retry_rounds: Option<u32>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let mut text = format!("#{}  {}", item.seq, fields_text(item));
     text.push_str(&format!("  attempts {} of {max_attempts}", item.attempts));
     if let Some(age) = age_of(&item.pushed.at, now) {
@@ -203,6 +218,9 @@ pub fn item_text(
     if let Some(healing) = item.healing_text() {
         text.push_str(&format!("  {healing}"));
     }
+    if let Some(retry) = retry_rounds.and_then(|rounds| item.retry_text(zone, rounds)) {
+        text.push_str(&format!("  {retry}"));
+    }
     if let Some(source) = item.scope.as_ref() {
         text.push_str(&format!("  scope: {source}"));
     }
@@ -216,6 +234,19 @@ pub fn queue_lines(
     now: DateTime<Utc>,
     expanded: &BTreeSet<u64>,
 ) -> Vec<QueueLine> {
+    queue_lines_in(data, now, expanded, &chrono::Local)
+}
+
+/// [`queue_lines`] with the times of the retry text in `zone`.
+pub fn queue_lines_in<Tz: chrono::TimeZone>(
+    data: &QueueData,
+    now: DateTime<Utc>,
+    expanded: &BTreeSet<u64>,
+    zone: &Tz,
+) -> Vec<QueueLine>
+where
+    Tz::Offset: std::fmt::Display,
+{
     let mut lines = Vec::new();
     for group in GROUPS {
         let items: Vec<&Item> = data
@@ -234,7 +265,14 @@ pub fn queue_lines(
         for item in items {
             lines.push(QueueLine::Item {
                 seq: item.seq,
-                text: item_text(item, data.max_attempts, data.reasons.get(&item.seq), now),
+                text: item_text(
+                    item,
+                    data.max_attempts,
+                    data.reasons.get(&item.seq),
+                    now,
+                    zone,
+                    data.retry_rounds,
+                ),
                 run: item.claim.as_ref().map(|claim| claim.run.clone()),
             });
             if expanded.contains(&item.seq) {
