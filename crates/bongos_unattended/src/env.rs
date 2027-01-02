@@ -961,45 +961,46 @@ impl RunLog for EngineRunLog {
     fn facts(&self, run: &str, key: &WaitKey, cx: &App) -> Option<RunFacts> {
         let engine = cx.try_global::<WorkflowEngine>()?.clone();
         let project = engine.run_project_id(run)?;
-        let lifecycle = engine.lifecycle();
-        let record = lifecycle.record(run)?;
-        let lane = record
-            .lane
-            .as_ref()
-            .and_then(|lane| LaneId::parse(&lane.id));
-        let worktree = lifecycle
-            .worktree(run)
-            .map(|worktree| {
-                if worktree.path.as_os_str().is_empty() {
-                    worktree.run_dir.clone()
-                } else {
-                    worktree.path.clone()
-                }
+        engine.read(|view| {
+            let record = view.record(run)?;
+            let lane = record
+                .lane
+                .as_ref()
+                .and_then(|lane| LaneId::parse(&lane.id));
+            let worktree = view
+                .worktree(run)
+                .map(|worktree| {
+                    if worktree.path.as_os_str().is_empty() {
+                        worktree.run_dir.clone()
+                    } else {
+                        worktree.path.clone()
+                    }
+                })
+                .filter(|path| !path.as_os_str().is_empty())
+                .or_else(|| view.run_dir(run).map(Path::to_path_buf));
+            let lane_dirs = record.lane_dirs.clone();
+            let cleanups = view
+                .state(run)
+                .and_then(|state| state.env_cleanups.get(key).copied())
+                .unwrap_or(0);
+            let node = key.as_ref().and_then(|key| {
+                let definition = view.definition(run)?;
+                let node = definition.node(&key.node)?;
+                Some((
+                    node.kind.value == NodeKind::Agent,
+                    node.language.clone(),
+                    bongos_workflow::lifecycle::agent_of(definition, node),
+                ))
+            });
+            Some(RunFacts {
+                project,
+                lane,
+                worktree,
+                lane_dirs,
+                cleanups,
+                agent: node.as_ref().is_some_and(|(agent, _, _)| *agent),
+                language: node.and_then(|(_, language, _)| language),
             })
-            .filter(|path| !path.as_os_str().is_empty())
-            .or_else(|| lifecycle.run_dir(run).map(Path::to_path_buf));
-        let lane_dirs = record.lane_dirs.clone();
-        let cleanups = lifecycle
-            .state(run)
-            .and_then(|state| state.env_cleanups.get(key).copied())
-            .unwrap_or(0);
-        let node = key.as_ref().and_then(|key| {
-            let definition = lifecycle.runtime().definition(run)?;
-            let node = definition.node(&key.node)?;
-            Some((
-                node.kind.value == NodeKind::Agent,
-                node.language.clone(),
-                bongos_workflow::lifecycle::agent_of(definition, node),
-            ))
-        });
-        Some(RunFacts {
-            project,
-            lane,
-            worktree,
-            lane_dirs,
-            cleanups,
-            agent: node.as_ref().is_some_and(|(agent, _, _)| *agent),
-            language: node.and_then(|(_, language, _)| language),
         })
     }
 
@@ -1023,15 +1024,16 @@ impl RunLog for EngineRunLog {
 
     fn usage_facts(&self, run: &str, key: &WaitKey, cx: &App) -> Option<UsageFacts> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let lifecycle = engine.lifecycle();
-        let state = lifecycle.state(run)?;
-        let runner = key
-            .as_ref()
-            .and_then(|key| state.usage_limits.get(key))
-            .map_or(RUNNER_NAME.to_string(), |stop| stop.runner.clone());
-        Some(UsageFacts {
-            waited_before: state.usage_wait_seconds,
-            runner,
+        engine.read(|view| {
+            let state = view.state(run)?;
+            let runner = key
+                .as_ref()
+                .and_then(|key| state.usage_limits.get(key))
+                .map_or(RUNNER_NAME.to_string(), |stop| stop.runner.clone());
+            Some(UsageFacts {
+                waited_before: state.usage_wait_seconds,
+                runner,
+            })
         })
     }
 
@@ -1052,11 +1054,10 @@ pub fn node_agent(run: &str, node: &Node, cx: &App) -> AgentKind {
     }
     cx.try_global::<WorkflowEngine>()
         .and_then(|engine| {
-            engine
-                .lifecycle()
-                .runtime()
-                .definition(run)
-                .and_then(|definition| definition.defaults.agent)
+            engine.read(|view| {
+                view.definition(run)
+                    .and_then(|definition| definition.defaults.agent)
+            })
         })
         .unwrap_or(AgentKind::Claude)
 }
