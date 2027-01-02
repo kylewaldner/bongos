@@ -168,6 +168,8 @@ pub struct PauseInput {
     /// Whether the pause names the reset time of a usage limit. The maximum pause age applies
     /// only to a pause without one (a guessed default pause); a stated reset holds until then.
     pub stated_reset: bool,
+    /// Whether the pause came from a refused agent token (a logged-out agent), not a usage limit.
+    pub agent_logged_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1407,6 +1409,7 @@ mod tests {
             ends_in_minutes: 100,
             first_seen_age_minutes: 361,
             stated_reset: false,
+            agent_logged_out: false,
         });
         assert_eq!(starts(&plan(&i)), vec![pair("feature", 1)]);
         assert_eq!(plan(&i).held, None);
@@ -1419,6 +1422,7 @@ mod tests {
             ends_in_minutes: 3 * 24 * 60,
             first_seen_age_minutes: 420,
             stated_reset: true,
+            agent_logged_out: false,
         });
         let p = plan(&i);
         assert!(p.starts.is_empty());
@@ -1437,6 +1441,7 @@ mod tests {
             ends_in_minutes: 3 * 24 * 60,
             first_seen_age_minutes: 420,
             stated_reset: false,
+            agent_logged_out: false,
         });
         assert_eq!(starts(&plan(&i)), vec![pair("feature", 1)]);
         assert_eq!(plan(&i).held, None);
@@ -1467,6 +1472,7 @@ mod tests {
             ends_in_minutes: 20,
             first_seen_age_minutes: 5,
             stated_reset: false,
+            agent_logged_out: false,
         });
         i.runs
             .push(run("bongos feature-1", RunState::Queued, 99, false));

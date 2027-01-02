@@ -49,7 +49,7 @@
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd, UsageReset};
 
-use crate::dispatch::{DEFAULT_PAUSE_MARKER, PauseRecord};
+use crate::dispatch::{AGENT_LOGGED_OUT_REASON, DEFAULT_PAUSE_MARKER, PauseRecord};
 
 /// Who runs the give-back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +521,7 @@ fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String>
 /// the claim the job held, as far as they are known.
 fn pause_reason(held: Option<&Held>, logged_out: bool) -> String {
     let mut reason = if logged_out {
-        "agent logged out (replace the agent token)".to_string()
+        AGENT_LOGGED_OUT_REASON.to_string()
     } else {
         "usage limit reached".to_string()
     };

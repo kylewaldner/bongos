@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use bongos_hosted_model::alerts::{NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT};
+use bongos_hosted_model::alerts::{AGENT_LOGGED_OUT, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT};
 use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_pools_model::ItemState;
@@ -389,6 +389,7 @@ fn alert_needs_a_stated_reset_pause_past_the_limit_is_not_a_need() {
         ends_in_minutes: 3 * 24 * 60,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 60,
         stated_reset: true,
+        agent_logged_out: false,
     });
     assert!(collect(&input).needs.is_empty());
 }
@@ -404,6 +405,7 @@ fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit,
         stated_reset: false,
+        agent_logged_out: false,
     });
     assert!(collect(&input).needs.is_empty(), "within its limit");
 
@@ -411,6 +413,7 @@ fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
         ends_in_minutes: 0,
         first_seen_age_minutes: limit + 100,
         stated_reset: false,
+        agent_logged_out: false,
     });
     assert!(collect(&input).needs.is_empty(), "ended");
 
@@ -418,6 +421,7 @@ fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit + 1,
         stated_reset: false,
+        agent_logged_out: false,
     });
     let collected = collect(&input);
     assert_eq!(
@@ -488,6 +492,7 @@ fn alert_needs_several_needs_at_once_sorted_by_kind_then_subject() {
         ends_in_minutes: 10,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 5,
         stated_reset: false,
+        agent_logged_out: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -596,6 +601,7 @@ fn alert_needs_automatic_stops_are_never_needs() {
         ends_in_minutes: 20,
         first_seen_age_minutes: 5,
         stated_reset: false,
+        agent_logged_out: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -991,6 +997,7 @@ fn alert_needs_window_routes_are_on_in_collect_and_named_in_the_body() {
         ends_in_minutes: 30,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 1,
         stated_reset: false,
+        agent_logged_out: false,
     });
     let collected = collect(&input);
     assert_eq!(
@@ -1333,4 +1340,38 @@ fn alert_needs_with_retries_off_the_repair_exhausted_text_is_today_s() {
             "holds tasks: t1, t2".to_string(),
         ]
     );
+}
+
+#[test]
+fn alert_needs_a_logged_out_pause_names_the_agent_token_until_it_ends() {
+    let records = Records::new();
+    let settings = settings(false);
+    let limit = settings.timing.max_pause_minutes;
+    let mut input = inputs(&records, &settings);
+    let pause = |ends_in_minutes, agent_logged_out| PauseInput {
+        ends_in_minutes,
+        first_seen_age_minutes: limit + 100,
+        stated_reset: false,
+        agent_logged_out,
+    };
+
+    input.pause_seen = Some(pause(30, true));
+    let needs = collect(&input).needs;
+    assert_eq!(
+        needs.len(),
+        1,
+        "only the logged-out need, not also over-limit"
+    );
+    assert_eq!(needs[0].kind, NeedKind::DispatchHeld);
+    assert_eq!(needs[0].subject, AGENT_LOGGED_OUT);
+    assert!(needs[0].reason.contains("agent token"));
+    assert!(needs[0].title().contains("agent token"));
+
+    input.pause_seen = Some(pause(30, false));
+    let needs = collect(&input).needs;
+    assert_eq!(needs.len(), 1);
+    assert_eq!(needs[0].subject, PAUSE_OVER_LIMIT);
+
+    input.pause_seen = Some(pause(0, true));
+    assert!(collect(&input).needs.is_empty(), "expired");
 }

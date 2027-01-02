@@ -2336,6 +2336,7 @@ fn says_logged_out_knows_the_auth_error_wordings() {
         "request failed with status 401",
         "Error 401: invalid token",
         "AUTHENTICATION_ERROR",
+        "noise\nAPI Error: 401 {\"error\":{\"type\":\"authentication_error\"}}",
     ] {
         assert!(says_logged_out(said), "{said}");
     }
@@ -2347,6 +2348,9 @@ fn says_logged_out_knows_the_auth_error_wordings() {
         "renamed the OAuth token refresh helper",
         "error: expected one of 401 items",
         "logged in as the bot",
+        "status 4012",
+        "error 4010",
+        "got 401 lines\nthe api key is set",
         "the test checks that an expired session is reported",
     ] {
         assert!(!says_logged_out(said), "{said}");

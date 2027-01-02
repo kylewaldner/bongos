@@ -534,7 +534,17 @@ pub struct PauseRecord {
 /// The text a default pause (a usage limit with no reset time) puts in its reason.
 pub const DEFAULT_PAUSE_MARKER: &str = "no reset time: default pause";
 
+/// The reason a logged-out agent puts in its pause record.
+pub const AGENT_LOGGED_OUT_REASON: &str = "agent logged out (replace the agent token)";
+
 impl PauseRecord {
+    /// Whether a refused agent token caused the pause.
+    pub fn is_agent_logged_out(&self) -> bool {
+        self.reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(AGENT_LOGGED_OUT_REASON))
+    }
+
     /// Whether the pause ends at a reset time the usage limit stated, not at a guessed default.
     pub fn is_stated_reset(&self) -> bool {
         !self
@@ -1227,6 +1237,7 @@ pub fn pause_input(records: &Records, seen: Option<&PauseSeen>, now: u64) -> Opt
             ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
             first_seen_age_minutes: minutes_between(seen.at, now),
             stated_reset: record.is_stated_reset(),
+            agent_logged_out: record.is_agent_logged_out(),
         })
 }
 

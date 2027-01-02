@@ -30,7 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::acted::ActedBy;
-use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
+use bongos_hosted_model::alerts::{
+    AGENT_LOGGED_OUT, Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc,
+};
 use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput, workflow_file};
 use bongos_hosted_model::healing::is_time_limit;
 use bongos_hosted_model::note::{HostedNote, HostedRun};
@@ -826,6 +828,21 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
     let Some(pause) = input.pause_seen else {
         return;
     };
+    if pause.agent_logged_out {
+        if pause.ends_in_minutes > 0 {
+            needs.push(Need::new(
+                NeedKind::DispatchHeld,
+                AGENT_LOGGED_OUT,
+                "The agent token was refused: lane starts are paused; replace the agent token",
+                vec![format!(
+                    "the pause ends in {} minutes, and a new job refused again would renew it",
+                    pause.ends_in_minutes
+                )],
+                "replace the agent token secret, then bongos github clear-pause",
+            ));
+        }
+        return;
+    }
     let limit = input.settings.timing.max_pause_minutes;
     if pause.ends_in_minutes <= 0 || pause.stated_reset || pause.first_seen_age_minutes <= limit {
         return;

@@ -903,6 +903,36 @@ fn dispatch_pause_input_marks_a_stated_reset_and_not_a_default_pause() {
 }
 
 #[test]
+fn dispatch_pause_input_flags_a_logged_out_pause() {
+    let seen = PauseSeen {
+        version: "v1".into(),
+        at: NOW,
+    };
+    let flag = |reason: &str| {
+        let mut records = Records::new();
+        records.insert(
+            RecordKey::Hosted(PAUSE_RECORD.into()),
+            Stored {
+                version: "v1".into(),
+                body: toml::to_string(&PauseRecord {
+                    until: NOW + 3600,
+                    reason: Some(reason.to_string()),
+                    since: Some(NOW),
+                })
+                .unwrap(),
+            },
+        );
+        pause_input(&records, Some(&seen), NOW)
+            .unwrap()
+            .agent_logged_out
+    };
+    assert!(flag(&format!(
+        "{AGENT_LOGGED_OUT_REASON} by run 7 of task t1"
+    )));
+    assert!(!flag("usage limit reached by run 7 of task t1"));
+}
+
+#[test]
 fn dispatch_a_pause_holds_until_it_ends() {
     let forge = forge();
     let store = verified_store(&forge, &["build"]);

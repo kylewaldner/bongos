@@ -1051,19 +1051,7 @@ fn api_outage(result: Option<&Value>, stderr: &str) -> Option<String> {
 /// token expired or revoked.
 pub(crate) fn says_logged_out(text: &str) -> bool {
     let text = text.to_lowercase();
-    let http_401 = [
-        "http 401",
-        "status 401",
-        "error 401",
-        "error: 401",
-        "401 unauthorized",
-    ]
-    .iter()
-    .any(|words| text.contains(words))
-        || (text.contains("401")
-            && ["unauthorized", "authenticat", "invalid token", "api key"]
-                .iter()
-                .any(|word| text.contains(word)));
+    let http_401 = text.lines().any(line_says_401_refused);
     let oauth_dead = text.contains("oauth token")
         && ["expired", "revoked"]
             .iter()
@@ -1074,6 +1062,30 @@ pub(crate) fn says_logged_out(text: &str) -> bool {
         || text.contains("authentication_error")
         || http_401
         || oauth_dead
+}
+
+/// Whether one lowercased line has a standalone `401` (no letter or digit beside it) named as an
+/// HTTP error (`http 401`, `status 401`, `error 401`, `error: 401`, `401 unauthorized`) or
+/// beside an auth word.
+fn line_says_401_refused(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    line.match_indices("401").any(|(at, _)| {
+        let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let after_ok = bytes
+            .get(at + 3)
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric());
+        if !(before_ok && after_ok) {
+            return false;
+        }
+        let head = &line[..at];
+        ["http ", "status ", "error ", "error: "]
+            .iter()
+            .any(|prefix| head.ends_with(prefix))
+            || line[at + 3..].trim_start().starts_with("unauthorized")
+            || ["unauthorized", "authenticat", "invalid token", "api key"]
+                .iter()
+                .any(|word| line.contains(word))
+    })
 }
 
 fn exit_detail(exit: Exit, stderr: &str) -> String {

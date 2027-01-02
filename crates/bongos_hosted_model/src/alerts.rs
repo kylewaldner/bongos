@@ -25,6 +25,8 @@ const MARKER_SUFFIX: &str = " -->";
 const HASH_DIGITS: usize = 16;
 /// The subject of the dispatch hold for a pause longer than its limit.
 pub const PAUSE_OVER_LIMIT: &str = "pause-over-limit";
+/// The subject of the dispatch hold for a pause the agent's refused token caused.
+pub const AGENT_LOGGED_OUT: &str = "agent-logged-out";
 /// The subject of the needs about the verify run.
 pub const VERIFY_SUBJECT: &str = "verify";
 
@@ -136,6 +138,9 @@ impl Need {
             NeedKind::VerifyFailed => format!("Verify failed: {subject}"),
             NeedKind::DispatchHeld if subject == PAUSE_OVER_LIMIT => {
                 "Pause longer than its limit".to_string()
+            }
+            NeedKind::DispatchHeld if subject == AGENT_LOGGED_OUT => {
+                "The agent token was refused: lane starts are paused".to_string()
             }
             NeedKind::DispatchHeld if subject == VERIFY_SUBJECT => {
                 "Dispatch held: verify not passed".to_string()
