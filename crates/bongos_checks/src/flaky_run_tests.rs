@@ -296,10 +296,32 @@ where
 #[allow(clippy::too_many_arguments)]
 fn classify_by<Fut>(
     fx: &Fixture,
+    flags: (bool, bool, bool),
+    hosted: bool,
+    clock: &FakeClock,
+    rerun_by: Option<Instant>,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    stop: &CancelToken,
+    answer: impl FnMut(&Params, &CancelToken) -> Fut,
+) -> (Classified, Vec<(Params, StartedBy)>)
+where
+    Fut: Future<Output = Option<Answer>>,
+{
+    classify_changed(
+        fx, flags, hosted, clock, rerun_by, None, decl, failed, stop, answer,
+    )
+}
+
+/// [`classify_by`] with the branch's changed files.
+#[allow(clippy::too_many_arguments)]
+fn classify_changed<Fut>(
+    fx: &Fixture,
     (enabled, parameterized, slices): (bool, bool, bool),
     hosted: bool,
     clock: &FakeClock,
     rerun_by: Option<Instant>,
+    changed: Option<&[String]>,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
     stop: &CancelToken,
@@ -323,6 +345,7 @@ where
             hosted,
             included: &Included::All,
             rerun_by,
+            changed,
         },
         |params, started_by, stop| {
             asked
@@ -830,6 +853,38 @@ fn a_tree_change_while_rerunning_leaves_the_tests_unclassified() {
     assert_eq!(*verdict_of(&outcome, RETRY), unclassified(TREE_CHANGED));
     assert_eq!(*verdict_of(&outcome, REFUND), unclassified(TREE_CHANGED));
     assert_eq!(asked.len(), 1, "no rerun runs once the tree changed");
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_first_time_test_whose_file_the_branch_changed_is_unclassified() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE, LEDGER]);
+    let changed = vec!["src/billing/invoice.rs".to_string()];
+    let (classified, _) = classify_changed(
+        &fx,
+        (true, false, false),
+        false,
+        &FakeClock::manual(),
+        None,
+        Some(&changed),
+        &decl,
+        &failed,
+        &CancelToken::default(),
+        |params, _| {
+            std::future::ready(if is_base(params) { base_pass() } else { pass() })
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified("test changed by the branch")
+    );
+    assert!(matches!(
+        verdict_of(&outcome, LEDGER),
+        TestVerdict::FirstTime { .. }
+    ));
     assert_eq!(status(&fx, &decl), RowStatus::Failing);
 }
 

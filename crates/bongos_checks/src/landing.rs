@@ -573,6 +573,7 @@ async fn run_landing(
                 hosted: cx.update(|cx| HostedRunner::get(cx)),
                 included: &included,
                 rerun_by: None,
+                changed: None,
             };
             let rerun = |params: Params, started_by: StartedBy, stop: CancelToken| {
                 // A landing has no base branch, so a base rerun has no tree to run on.

@@ -208,6 +208,7 @@ fn run(
         history,
         tip,
         base,
+        changed: None,
     });
     assert_eq!(outcome.pin_commit, "pin");
     outcome.tests.into_iter().map(|t| t.verdict).collect()
@@ -231,6 +232,58 @@ fn outcome_of(verdicts: Vec<TestVerdict>) -> crate::flaky::FlakyOutcome {
             .collect(),
         skipped: None,
     }
+}
+
+#[test]
+fn a_first_time_test_in_the_branch_diff_is_unclassified() {
+    let registry = registry(&[]);
+    let failing = keys(&["billing::invoice::totals", "other::thing::works"]);
+    let policy = FlakyPolicy::PORTABLE;
+    let tip: Tip = failing
+        .iter()
+        .map(|k| (k.clone(), passes(&["t1", "t2", "t3"])))
+        .collect();
+    let base: Base = failing
+        .iter()
+        .map(|k| (k.clone(), Ok(passes(&["b1", "b2", "b3"]))))
+        .collect();
+    let changed = keys(&["crates/x/src/billing/invoice.rs"]);
+    let outcome = classify(ClassifyInput {
+        check: "unit",
+        pin_commit: "pin",
+        failing: &failing,
+        registry: &registry,
+        policy: &policy,
+        history: &BTreeMap::new(),
+        tip: &tip,
+        base: &base,
+        changed: Some(&changed),
+    });
+    assert_eq!(
+        outcome.tests[0].verdict,
+        TestVerdict::Unclassified {
+            why: crate::flaky::CHANGED_BY_BRANCH.to_string()
+        }
+    );
+    assert!(matches!(
+        outcome.tests[1].verdict,
+        TestVerdict::FirstTime { .. }
+    ));
+}
+
+#[test]
+fn changed_by_branch_matches_the_module_file() {
+    use crate::flaky::changed_by_branch;
+    let crate_file = keys(&["crates/x/src/billing/invoice.rs"]);
+    assert!(changed_by_branch("billing::invoice::totals", &crate_file));
+    assert!(changed_by_branch("billing::invoice", &crate_file));
+    assert!(!changed_by_branch("billing::receipt::totals", &crate_file));
+    let tests_file = keys(&["crates/bongos_checks/src/flaky_run_tests.rs"]);
+    assert!(changed_by_branch("flaky_run_tests::foo", &tests_file));
+    assert!(!changed_by_branch("flaky_run::foo", &tests_file));
+    let mod_file = keys(&["src/billing/mod.rs"]);
+    assert!(changed_by_branch("billing::works", &mod_file));
+    assert!(!changed_by_branch("billing::works", &[]));
 }
 
 #[test]
@@ -272,6 +325,7 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
         history: &BTreeMap::new(),
         tip: &tip,
         base: &base,
+        changed: None,
     });
     assert_eq!(
         named.tests[0].signature,

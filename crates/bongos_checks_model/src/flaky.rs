@@ -514,6 +514,52 @@ pub struct ClassifyInput<'a> {
     pub tip: &'a BTreeMap<String, Vec<Rerun>>,
     /// The base reruns per key, or why they could not run (such as the budget).
     pub base: &'a BTreeMap<String, Result<Vec<Rerun>, String>>,
+    /// The branch's changed files, repo-relative; None when unknown.
+    pub changed: Option<&'a [String]>,
+}
+
+/// Why an unregistered failing test is not cleared as a first-time flake.
+pub const CHANGED_BY_BRANCH: &str = "test changed by the branch";
+
+/// Whether the file of the test `key` is among the `changed` paths.
+///
+/// The key is split on spaces, `::`, `.` and `#`. The last segment may be the test function, so
+/// both the segments without it and all of them are tried as the module path; the path matches
+/// when its last segment is the file stem (the directory for `mod`, `lib` and `main`) and the
+/// earlier segments appear in order among the path's components. It errs toward matching.
+pub fn changed_by_branch(key: &str, changed: &[String]) -> bool {
+    let segments: Vec<&str> = key
+        .split(|c| matches!(c, ' ' | ':' | '.' | '#'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return false;
+    }
+    let candidates = [&segments[..segments.len() - 1], &segments[..]];
+    changed.iter().any(|path| {
+        let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if let Some(last) = parts.last_mut() {
+            *last = last.rsplit_once('.').map_or(*last, |(stem, _)| stem);
+        }
+        while parts.len() > 1 && matches!(parts.last(), Some(&"mod" | &"lib" | &"main")) {
+            parts.pop();
+        }
+        let Some(stem) = parts.last() else {
+            return false;
+        };
+        candidates.iter().any(|module| {
+            let Some((last, earlier)) = module.split_last() else {
+                return false;
+            };
+            if last != stem {
+                return false;
+            }
+            let mut rest = parts[..parts.len() - 1].iter();
+            earlier
+                .iter()
+                .all(|segment| rest.any(|part| part == segment))
+        })
+    })
 }
 
 /// What the engine still has to run for one key.
@@ -662,6 +708,11 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
             }
         } else if !all_pass(tip) {
             unclassified(why_not_pass(tip, "tip"))
+        } else if input
+            .changed
+            .is_some_and(|changed| changed_by_branch(key, changed))
+        {
+            unclassified(CHANGED_BY_BRANCH)
         } else {
             match input.base.get(key) {
                 None => unclassified("no base rerun result"),
