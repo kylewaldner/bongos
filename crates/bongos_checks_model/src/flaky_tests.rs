@@ -454,6 +454,7 @@ fn a_tip_failure_failing_at_every_base_rerun_fails_at_base_and_clears() {
         history: &BTreeMap::new(),
         tip: &tip,
         base: &base,
+        changed: None,
     });
     let at_base = TestVerdict::FailsAtBase {
         tip: keys(&["t1"]),
