@@ -394,17 +394,13 @@ async fn run_review(
     // The files the agents would have written in the run's worktree.
     let worktree = scripted
         .engine
-        .lifecycle()
-        .worktree(&run)
-        .unwrap()
-        .path
-        .clone();
+        .read(|view| view.worktree(&run).unwrap().path.clone());
     write_file(&worktree.join("pr-explanation.md"), "# What it does\n");
     write_file(&worktree.join("diagram-draft-pr-structure.json"), DRAFT);
     for _ in 0..100 {
         cx.update(|cx| scripted.step(cx));
         cx.run_until_parked();
-        let status = scripted.engine.lifecycle().status(&run);
+        let status = scripted.engine.read(|view| view.status(&run));
         match status {
             Some(RunStatus::Succeeded) => break,
             Some(RunStatus::WaitingOnYou) => cx.update(|cx| scripted.approve_merge(&run, cx)),
@@ -413,7 +409,7 @@ async fn run_review(
     }
 
     assert_eq!(
-        scripted.engine.lifecycle().status(&run),
+        scripted.engine.read(|view| view.status(&run)),
         Some(RunStatus::Succeeded)
     );
     let titles: Vec<_> = review.read_with(cx, |view, _| {

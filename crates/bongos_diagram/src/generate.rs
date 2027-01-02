@@ -434,7 +434,7 @@ fn start_run(
 
 fn failed_text(run: &str, cx: &App) -> String {
     cx.try_global::<WorkflowEngine>()
-        .and_then(|engine| engine.lifecycle().state(run))
+        .and_then(|engine| engine.read(|view| view.state(run)))
         .and_then(|state| state.ended)
         .and_then(|(_, failure)| failure)
         .map(|failure| failure.detail)
@@ -461,9 +461,9 @@ pub fn on_event(event: &WorkflowEvent, cx: &mut App) {
     };
     let outcome: Result<Diagram, Vec<String>> = match state {
         RunStatus::Succeeded => {
-            let delivered = cx
-                .try_global::<WorkflowEngine>()
-                .and_then(|engine| engine.lifecycle().run_dir(run).and_then(delivered_document));
+            let delivered = cx.try_global::<WorkflowEngine>().and_then(|engine| {
+                engine.read(|view| view.run_dir(run).and_then(delivered_document))
+            });
             if let Some(name) = delivered.as_deref().filter(|name| {
                 name.strip_suffix(".json")
                     .and_then(|stem| {

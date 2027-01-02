@@ -430,10 +430,8 @@ fn clear_refused_on_run_ends(cx: &mut App) {
         let Some(project) = engine.run_project_id(run) else {
             return;
         };
-        let Some(workflow) = engine
-            .lifecycle()
-            .record(run)
-            .map(|record| record.workflow.clone())
+        let Some(workflow) =
+            engine.read(|view| view.record(run).map(|record| record.workflow.clone()))
         else {
             return;
         };
