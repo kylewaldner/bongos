@@ -242,7 +242,7 @@ impl StopFacts {
     }
 
     /// Whether `reason` is an end that heals by itself (a lost runner, the job time limit, a
-    /// cancel, a usage limit, a stall, an overrun, a lost swap). Such ends are never stops;
+    /// cancel, a usage limit). Such ends are never stops;
     /// callers check this first.
     pub fn is_automatic(reason: &str) -> bool {
         is_automatic(reason)
