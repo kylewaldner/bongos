@@ -1,0 +1,46 @@
+[package]
+name = "bongos_hosted_engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_hosted_engine.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_checks.workspace = true
+bongos_engine_host.workspace = true
+bongos_forge.workspace = true
+bongos_hosted.workspace = true
+bongos_hosted_model.workspace = true
+bongos_lanes.workspace = true
+bongos_lanes_model.workspace = true
+bongos_pools.workspace = true
+bongos_project_profile.workspace = true
+bongos_project_repo.workspace = true
+bongos_project_repo_model.workspace = true
+bongos_supervision.workspace = true
+bongos_work_engine.workspace = true
+bongos_workflow.workspace = true
+bongos_workflow_model.workspace = true
+futures.workspace = true
+gpui.workspace = true
+paths.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+smol.workspace = true
+
+[dev-dependencies]
+bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_workflow = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+toml.workspace = true

@@ -89,6 +89,8 @@ pub enum Part {
     Supervision,
     /// The supervision writer, told whether it runs in a window.
     SupervisionWriter,
+    /// The hosted engine: the `github` host command and read mode.
+    HostedEngine,
     EngineHost,
     Authority,
     /// Only a window attaches to or serves a project's host, before its projects open.
@@ -126,6 +128,7 @@ impl Part {
             | Part::Unattended
             | Part::Supervision
             | Part::SupervisionWriter
+            | Part::HostedEngine
             | Part::EngineHost
             | Part::Authority => PartRole::Both,
         }
@@ -158,6 +161,7 @@ impl Part {
             | Part::Unattended
             | Part::Supervision
             | Part::SupervisionWriter
+            | Part::HostedEngine
             | Part::EngineHost
             | Part::Authority => PartGroup::Engines,
         }
@@ -176,6 +180,14 @@ impl Part {
             Part::WorkSeams => &[Part::Work],
             Part::LandingGroup => &[Part::Checks],
             Part::RecordsSink => &[Part::GroupJobs],
+            // The hosted engine serves what the lanes, pools, profile and supervision engines hold.
+            Part::HostedEngine => &[
+                Part::Lanes,
+                Part::Pools,
+                Part::ProjectProfile,
+                Part::Supervision,
+                Part::SupervisionWriter,
+            ],
             _ => &[],
         }
     }
@@ -227,6 +239,7 @@ const WINDOW_ORDER: &[Part] = &[
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
+    Part::HostedEngine,
     Part::EngineHost,
     Part::WorkSeams,
     Part::LandingGroup,
@@ -252,6 +265,7 @@ const HOST_ORDER: &[Part] = &[
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
+    Part::HostedEngine,
     Part::EngineHost,
     Part::NotifyHost,
     Part::CacheFacts,
@@ -567,6 +581,7 @@ impl Bodies {
                 Arc::new(bongos_core::time::SystemClock),
                 cx,
             ),
+            Part::HostedEngine => bongos_hosted_engine::init(cx),
             Part::EngineHost => bongos_engine_host::init(cx),
             Part::Authority => {
                 // The returned context is dropped on purpose: the settings observer `init`
