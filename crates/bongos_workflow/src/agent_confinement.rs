@@ -251,7 +251,9 @@ pub(crate) fn prepare(
     }
     let mut lines = warnings;
     lines.push(note);
-    lines.extend(crate::present::documents_view::readable_line(&job.read_roots));
+    lines.extend(crate::present::documents_view::readable_line(
+        &job.read_roots,
+    ));
     lines.push(format!(
         "writable: {}",
         confinement
