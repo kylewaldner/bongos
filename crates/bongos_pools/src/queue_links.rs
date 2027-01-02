@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use bongos_lanes::GraphFacts;
+use crate::fix_facts::GraphFacts;
 use bongos_lanes_model::{LiveFacts, PickGraph, from_work_tree};
 use bongos_pools_model::links::{TaskFacts, item_name};
 use bongos_pools_model::{
