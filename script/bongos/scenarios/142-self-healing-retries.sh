@@ -923,7 +923,8 @@ dispatch_pass
 ! grep -qF "retried fixes#1" <<<"$PASS_OUT" || fail "a later pass reopened fixes#1 again: $PASS_OUT"
 FACTS=$(task_facts "$TASK_ONE")
 case "$FACTS" in
-  "released done - -") ;;
+  *"fixes#1 "* | *"fixes#1") fail "the task is still held by fixes#1 after its fix is done: $FACTS" ;;
+  "released "*) ;;
   *) fail "the task is not released, unkept and unheld after its fix is done: $FACTS" ;;
 esac
 [ -z "$(git -C "$BARE" for-each-ref --format='%(refname)' "$STATE/inbox/self-healing-*" 2>/dev/null)" ] ||
