@@ -34,11 +34,12 @@ fn the_view_never_shows_what_is_in_the_worktree(cx: &mut TestAppContext) {
     let engine = engine_of(&world, cx);
     let run = start(&engine, &world, "single", cx);
     let (worktree, attempt) = {
-        let lifecycle = engine.lifecycle();
-        (
-            lifecycle.worktree(&run).unwrap().path.clone(),
-            lifecycle.current_attempt_dir(&run).unwrap(),
-        )
+        engine.read(|runs: &RunsView<'_>| {
+            (
+                runs.worktree(&run).unwrap().path.clone(),
+                runs.current_attempt_dir(&run).unwrap(),
+            )
+        })
     };
     fs::write(worktree.join("secret.txt"), MARKER).unwrap();
     fs::write(worktree.join("work.md"), MARKER).unwrap();
@@ -272,7 +273,7 @@ fn a_running_node_shows_the_line_of_its_status_source(cx: &mut TestAppContext) {
     );
 
     // Once the node is no longer running, it shows no line.
-    engine.lifecycle().runtime_mut().cancel(&run).unwrap();
+    engine.test_lifecycle().runtime_mut().cancel(&run).unwrap();
     cx.update(|cx| view.update(cx, |view, cx| view.refresh(cx)));
     let text = cx.update(|cx| view.read(cx).text());
     assert!(!text.contains("running part 2 of 3"), "{text}");
@@ -401,7 +402,7 @@ fn asking_engine(world: &World, node: &Arc<AskingNode>) -> WorkflowEngine {
     let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
     let builtins = BuiltinNodes::default();
     builtins.insert("wait", node.clone());
-    engine.lifecycle().runtime_mut().set_builtins(builtins);
+    engine.test_lifecycle().runtime_mut().set_builtins(builtins);
     engine
 }
 
@@ -414,14 +415,14 @@ fn asking_world() -> World {
 /// Ticks `run` a few times: a cancelled start gate must not come back as a new try.
 fn tick(engine: &WorkflowEngine, cx: &mut TestAppContext) {
     for _ in 0..4 {
-        engine.lifecycle().tick();
+        engine.test_lifecycle().tick();
         cx.update(|cx| engine.publish(cx));
     }
 }
 
 /// The run failed on `post` with `GateCancelled`, never started it and asks nothing more.
 fn assert_cancelled(engine: &WorkflowEngine, run: &str, node: &AskingNode) {
-    let state = engine.lifecycle().state(run).unwrap();
+    let state = engine.read(|runs: &RunsView<'_>| runs.state(run)).unwrap();
     let (end, failure) = state.ended.clone().expect("the run ended");
     assert_eq!(end, EndState::Failed);
     assert_eq!(failure.unwrap().reason, FailureReason::GateCancelled);
@@ -509,7 +510,7 @@ fn the_cancel_gate_verb_is_refused_for_a_peer_without_a_person_and_runs_for_a_wi
     assert_eq!(refused, Err(PERSON_ONLY_REFUSAL.to_string()));
     tick(&engine, cx);
     assert_eq!(engine.start_gates(&run).len(), 1, "the gate is still open");
-    assert_eq!(engine.lifecycle().state(&run).unwrap().ended, None);
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.state(&run)).unwrap().ended, None);
 
     // A window speaks for a person.
     let done = cx.update(|cx| execute(WorkflowVerb::CancelGate, payload(&run), true, cx));
@@ -635,7 +636,7 @@ fn the_buttons_answer_the_ask_through_the_lifecycle(cx: &mut TestAppContext) {
         "{text}"
     );
     assert_eq!(
-        engine.lifecycle().status(&run),
+        engine.read(|runs: &RunsView<'_>| runs.status(&run)),
         Some(RunStatus::WaitingOnYou)
     );
     cx.update(|cx| {
@@ -644,8 +645,8 @@ fn the_buttons_answer_the_ask_through_the_lifecycle(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    assert_eq!(engine.lifecycle().consent_question(&run), None);
-    assert!(engine.lifecycle().consent_grant(&run).is_some());
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)), None);
+    assert!(engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)).is_some());
     // A second window answering finds nothing to answer.
     let other_window = self::view(&engine, &run, cx);
     let second = cx.update(|cx| {
@@ -661,12 +662,12 @@ fn the_buttons_answer_the_ask_through_the_lifecycle(cx: &mut TestAppContext) {
     let (engine, run, view, _world) = asked_run(cx);
     cx.update(|cx| view.update(cx, |view, cx| view.refuse_unsandboxed(cx)))
         .unwrap();
-    assert_eq!(engine.lifecycle().consent_question(&run), None);
-    assert_eq!(engine.lifecycle().consent_grant(&run), None);
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)), None);
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)), None);
     for _ in 0..4 {
-        engine.lifecycle().tick();
+        engine.test_lifecycle().tick();
     }
-    assert_eq!(engine.lifecycle().status(&run), Some(RunStatus::Failed));
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.status(&run)), Some(RunStatus::Failed));
 }
 
 #[gpui::test]
@@ -689,7 +690,7 @@ fn the_unsandboxed_note_shows_only_while_a_grant_is_live(cx: &mut TestAppContext
     .unwrap();
     assert!(shows(cx), "the note shows while the grant is live");
     cx.update(|cx| engine.cancel(&run, cx)).unwrap();
-    assert_eq!(engine.lifecycle().consent_grant(&run), None);
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)), None);
     assert!(!shows(cx), "the grant ended with the run");
 }
 
@@ -736,7 +737,7 @@ fn a_cancel_or_allow_press_in_an_agent_driven_window_is_refused_and_a_person_s_g
         vec![key.clone()],
         "the gate stays open"
     );
-    assert_eq!(engine.lifecycle().state(&run).unwrap().ended, None);
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.state(&run)).unwrap().ended, None);
     let other = cx.add_empty_window();
     other
         .update(|window, cx| {
@@ -757,11 +758,11 @@ fn a_cancel_or_allow_press_in_an_agent_driven_window_is_refused_and_a_person_s_g
     });
     assert_eq!(refused, Err(ALLOW_NEEDS_PERSON.to_string()));
     assert!(
-        engine.lifecycle().consent_question(&run).is_some(),
+        engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)).is_some(),
         "still asked"
     );
     assert_eq!(
-        engine.lifecycle().consent_grant(&run),
+        engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)),
         None,
         "nothing granted"
     );
@@ -772,7 +773,7 @@ fn a_cancel_or_allow_press_in_an_agent_driven_window_is_refused_and_a_person_s_g
             view.update(cx, |view, cx| view.allow_unsandboxed(person, cx))
         })
         .unwrap();
-    assert!(engine.lifecycle().consent_grant(&run).is_some());
+    assert!(engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)).is_some());
 }
 
 /// Dispatches the action named `name` in the window of `cx`.
@@ -838,7 +839,7 @@ async fn gate_commands_in_an_agent_driven_window_are_refused_and_a_person_s_go_t
         assert_eq!(last_toast(cx), refusal, "{name}");
         tick(&engine, cx);
         assert_eq!(engine.start_gates(&run), gates, "{name} decided nothing");
-        assert_eq!(engine.lifecycle().state(&run).unwrap().ended, None);
+        assert_eq!(engine.read(|runs: &RunsView<'_>| runs.state(&run)).unwrap().ended, None);
         assert_eq!(node.starts(), 0, "{name} started nothing");
     }
 
@@ -867,7 +868,7 @@ async fn allowing_without_a_sandbox_in_an_agent_driven_window_is_refused(cx: &mu
     let view = workspace
         .read_with(cx, |workspace, cx| workspace.active_item_as::<RunView>(cx))
         .expect("the run view is in front");
-    assert!(engine.lifecycle().consent_question(&run).is_some());
+    assert!(engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)).is_some());
 
     cx.update(|window, cx| AgentInput::mark(window, cx));
     dispatch_in("workflow::AllowUnsandboxedOnce", cx);
@@ -876,11 +877,11 @@ async fn allowing_without_a_sandbox_in_an_agent_driven_window_is_refused(cx: &mu
     cx.run_until_parked();
     assert_eq!(last_toast(cx), ALLOW_NEEDS_PERSON);
     assert!(
-        engine.lifecycle().consent_question(&run).is_some(),
+        engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)).is_some(),
         "still asked"
     );
     assert_eq!(
-        engine.lifecycle().consent_grant(&run),
+        engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)),
         None,
         "nothing granted"
     );
@@ -889,8 +890,8 @@ async fn allowing_without_a_sandbox_in_an_agent_driven_window_is_refused(cx: &mu
     person_presses_a_key(cx);
     view.update_in(cx, |view, window, cx| view.press_consent(true, window, cx));
     cx.run_until_parked();
-    assert_eq!(engine.lifecycle().consent_question(&run), None);
-    assert!(engine.lifecycle().consent_grant(&run).is_some());
+    assert_eq!(engine.read(|runs: &RunsView<'_>| runs.consent_question(&run)), None);
+    assert!(engine.read(|runs: &RunsView<'_>| runs.consent_grant(&run)).is_some());
 }
 
 #[test]

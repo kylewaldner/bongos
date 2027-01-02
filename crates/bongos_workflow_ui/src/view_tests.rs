@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use bongos_work_model::store::Task;
 use bongos_work_model::{Kind, TaskFile, TodoState};
-use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::{RunsView, WorkflowsSettings};
 use bongos_workflow::engine::{EngineRunner, WorkflowEngine};
 use bongos_workflow::lifecycle::{Lifecycle, RunStatus, StartRequest};
 use bongos_workflow::runtime::fake::FakeRunner;
