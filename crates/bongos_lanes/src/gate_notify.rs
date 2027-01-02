@@ -100,7 +100,7 @@ pub fn observe_gates(cx: &mut App) {
         let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
             return;
         };
-        let gates = match engine.lifecycle().state(run) {
+        let gates = match engine.read(|view| view.state(run)) {
             Some(state) => state.open_gates,
             None => return,
         };

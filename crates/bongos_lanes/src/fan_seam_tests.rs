@@ -423,7 +423,11 @@ fn runtime_of(
     seam: impl FnOnce(&str) -> FanSeam,
 ) -> (Runtime<FakeRunner>, Installed) {
     let mut runtime = Runtime::new(Limits::default(), runner());
-    let installed = slot.install(&mut runtime, conditions, seam);
+    let installed = slot.install(
+        |placement| runtime.set_fan_placement(placement),
+        conditions,
+        seam,
+    );
     let mut spec = run_spec(root);
     spec.definition = parse(text).unwrap();
     runtime.add(spec).unwrap();
@@ -614,7 +618,11 @@ fn with_every_condition_a_spread_places_one_request_and_its_results_finish_the_r
 
     // One seam per engine: a second install keeps the first.
     assert_eq!(
-        slot.install(&mut runtime, &all_present(), |_| world.seam()),
+        slot.install(
+            |placement| runtime.set_fan_placement(placement),
+            &all_present(),
+            |_| world.seam()
+        ),
         Installed::Already
     );
     assert_eq!(world.requests(), vec![id.clone()]);
@@ -787,7 +795,11 @@ fn a_restarted_engine_takes_the_placed_fan_up_again_and_its_results_finish_the_r
     let mut slot = SeamSlot::default();
     let mut reloaded = Runtime::new(Limits::default(), runner());
     assert_eq!(
-        slot.install(&mut reloaded, &all_present(), |_| world.seam()),
+        slot.install(
+            |placement| reloaded.set_fan_placement(placement),
+            &all_present(),
+            |_| world.seam()
+        ),
         Installed::New
     );
     reloaded.load(run_spec(&root)).unwrap();
@@ -828,7 +840,11 @@ fn a_restarted_engine_whose_request_is_gone_runs_the_keys_itself() {
 
     let mut slot = SeamSlot::default();
     let mut reloaded = Runtime::new(Limits::default(), runner());
-    slot.install(&mut reloaded, &all_present(), |_| world.seam());
+    slot.install(
+        |placement| reloaded.set_fan_placement(placement),
+        &all_present(),
+        |_| world.seam(),
+    );
     reloaded.load(run_spec(&root)).unwrap();
     reloaded.bind(RUN, binding(&root));
     settle(&mut reloaded);
@@ -860,7 +876,11 @@ fn a_restarted_engine_whose_request_is_corrupt_runs_the_keys_itself_and_ends_it(
 
     let mut slot = SeamSlot::default();
     let mut reloaded = Runtime::new(Limits::default(), runner());
-    slot.install(&mut reloaded, &all_present(), |_| world.seam());
+    slot.install(
+        |placement| reloaded.set_fan_placement(placement),
+        &all_present(),
+        |_| world.seam(),
+    );
     reloaded.load(run_spec(&root)).unwrap();
     reloaded.bind(RUN, binding(&root));
     settle(&mut reloaded);

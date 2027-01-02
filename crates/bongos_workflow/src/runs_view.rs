@@ -66,6 +66,11 @@ impl<'a> RunsView<'a> {
         self.lifecycle.task_of(run)
     }
 
+    /// Every run this process drives, active or over, in start order.
+    pub fn all_runs(&self) -> Vec<RunId> {
+        self.lifecycle.all_runs()
+    }
+
     /// Every active run, in start order.
     pub fn active_runs(&self) -> Vec<RunId> {
         self.lifecycle.active_runs()
