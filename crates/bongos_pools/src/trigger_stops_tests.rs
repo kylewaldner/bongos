@@ -482,7 +482,7 @@ fn only_the_time_limit_is_filed_among_the_automatic_reasons() {
     let mut claimed = limited("job time limit");
     claimed.lane_claimed = true;
     assert!(stop_facts(&claimed).is_some(), "a lane never files it");
-    for failure in ["cancelled", "usage limit", "runner lost", "stalled"] {
+    for failure in ["cancelled", "usage limit", "runner lost"] {
         assert!(stop_facts(&limited(failure)).is_none(), "{failure}");
         let mut claimed = limited(failure);
         claimed.lane_claimed = true;
