@@ -289,7 +289,7 @@ fn each_agent_try_of_a_heal_run_is_told_once_with_its_tier_and_notes() {
 
     let attempt = TempDir::new().unwrap();
     let fix_key: bongos_workflow_model::NodeKey = "fix#1".parse().unwrap();
-    let try_dir = bongos_workflow::run_view::try_dir(attempt.path(), &fix_key, 1);
+    let try_dir = bongos_workflow::present::run_view::try_dir(attempt.path(), &fix_key, 1);
     std::fs::create_dir_all(&try_dir).unwrap();
     std::fs::write(
         try_dir.join(bongos_workflow::runner_claude::STREAM_FILE),

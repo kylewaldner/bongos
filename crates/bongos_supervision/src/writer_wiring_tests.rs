@@ -437,7 +437,7 @@ fn a_running_try_is_a_node_with_its_process_and_times() {
     let attempt = TempDir::new().unwrap();
     let work: bongos_workflow_model::NodeKey = "work#1".parse().unwrap();
     let gate: bongos_workflow_model::NodeKey = "approve#1".parse().unwrap();
-    let dir = bongos_workflow::run_view::try_dir(attempt.path(), &work, 2);
+    let dir = bongos_workflow::present::run_view::try_dir(attempt.path(), &work, 2);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join(bongos_workflow::runner_claude::STREAM_FILE),

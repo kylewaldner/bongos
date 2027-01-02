@@ -928,8 +928,12 @@ pub fn try_ends(
         .map(|finished| {
             let stream = attempt
                 .map(|dir| {
-                    bongos_workflow::run_view::try_dir(dir, &finished.key, finished.try_number)
-                        .join(bongos_workflow::runner_claude::STREAM_FILE)
+                    bongos_workflow::present::run_view::try_dir(
+                        dir,
+                        &finished.key,
+                        finished.try_number,
+                    )
+                    .join(bongos_workflow::runner_claude::STREAM_FILE)
                 })
                 .and_then(|path| std::fs::read_to_string(path).ok())
                 .map(|text| text.lines().map(str::to_string).collect())

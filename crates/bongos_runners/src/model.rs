@@ -79,7 +79,7 @@ impl RunnersModel {
     ) -> Self {
         let buffer = cx.new(|cx| Buffer::local("", cx));
         let subscriptions = vec![
-            cx.observe_global::<bongos_workflow::status_item::Revision>(|this, cx| {
+            cx.observe_global::<bongos_workflow::present::status_item::Revision>(|this, cx| {
                 this.request_redraw(cx)
             }),
             cx.observe_global::<bongos_lanes::github_host::HostedViews>(|this, cx| {
