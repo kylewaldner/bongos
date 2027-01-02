@@ -1,13 +1,40 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
+use bongos_hosted::checkouts::Repository;
+use bongos_hosted::dispatch::{PassOptions, PassStore, PassWrite, run_pass};
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted::requirements::repo_ref_of_url;
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
+use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes::github_host::{
+    CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, HostedQueues,
+    ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, PassState, PassTriggersRequest,
+    QUEUES_DEFINITIONS_FILE, ambient_actions_options, definitions_text_at, fix_items_of,
+    hosted_explain, hosted_read_async, hosted_settings_read, hosted_settings_shown, hosted_view,
+    in_transaction, item_give_back_hook, job_budget_async, load, pass_holds_hook, pass_queues_hook,
+    pass_triggers_hook, pass_watch_hook, plan_settings_async, publish_hosted_view, stop_sink,
+    stop_triggers, task_facts, triggers_text_at, warm_runs_listed, watch_hosted_settings,
+    watcher_files_at, with_record_results, workflow_repository,
+};
+use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_work_engine::pr_watch;
+use gpui::{App, Task};
+use serde_json::{Value, json};
+use settings::Settings as _;
 
 /// `github dispatch [--report]`: one dispatcher pass. It sets the engine-only secrets from the
 /// hosted settings first (as `github prepare` does), since a dispatcher runs no prepare.
 pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::hosted_support::remote_authority(&repo, cx);
+    let remote = bongos_lanes::hosted_support::remote_authority(&repo, cx);
     let read = repo
         .state()
         .ok_or_else(|| anyhow!("the project's state is not open"))
-        .and_then(|state| state.read(crate::hosted_support::read_pick_state));
+        .and_then(|state| state.read(bongos_lanes::hosted_support::read_pick_state));
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -32,17 +59,17 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
         });
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
         let (mut lanes, mut tree) =
-            crate::hosted_support::load_with_tree(repo.location(), usize::MAX).await?;
+            bongos_lanes::hosted_support::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
         // records carry them to this pass.
         let task_keys: Vec<RecordKey> = lanes
             .graph
             .walk()
-            .filter_map(|task| crate::hosted_support::task_key(&task.id).ok())
+            .filter_map(|task| bongos_lanes::hosted_support::task_key(&task.id).ok())
             .collect();
         match remote.state.read_fresh(&task_keys).await {
             Ok(fresh) => {
-                let results = crate::hosted_support::record_results(
+                let results = bongos_lanes::hosted_support::record_results(
                     task_keys
                         .iter()
                         .filter_map(|key| Some((key, fresh.get(key)?.body.as_str()))),
@@ -220,7 +247,7 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
                 found: merged_found.clone(),
             },
         };
-        let pipelining = cx.update(|cx| crate::hosted_support::pipelining_setting(cx));
+        let pipelining = cx.update(|cx| bongos_lanes::hosted_support::pipelining_setting(cx));
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
@@ -342,9 +369,9 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
         if !merged.is_empty() {
             // On the tasks' remote records too, which the next pass reads them from.
             let waiter =
-                crate::hosted_support::ExecutorWaiter::new(cx.background_executor().clone());
+                bongos_lanes::hosted_support::ExecutorWaiter::new(cx.background_executor().clone());
             for verdict in &merged {
-                let result = crate::hosted_support::ClaimResult {
+                let result = bongos_lanes::hosted_support::ClaimResult {
                     kind: bongos_work_model::ResultKind::Pr,
                     url: Some(verdict.url.clone()),
                     state: Some(verdict.state),
@@ -353,7 +380,7 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
                     }),
                 };
                 let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
-                if let Err(error) = crate::hosted_support::publish_result(
+                if let Err(error) = bongos_lanes::hosted_support::publish_result(
                     remote.state.as_ref(),
                     &task,
                     Some(&result),

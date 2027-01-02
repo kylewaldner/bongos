@@ -470,9 +470,9 @@ impl HealthSeams for HostHealth {
 /// the provider. What it found is written after the pass, through the work store.
 pub struct HostMerged {
     /// Whether `github_lanes.enabled` is on.
-    pub(super) enabled: bool,
-    pub(super) watched: Vec<pr_watch::WatchedPr>,
-    pub(super) found: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
+    pub enabled: bool,
+    pub watched: Vec<pr_watch::WatchedPr>,
+    pub found: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
 }
 
 impl HostMerged {
@@ -504,24 +504,24 @@ impl HostMerged {
 /// The seams of the dispatcher pass: the health step, the fans step, the watchers, the merged
 /// pull requests and the triggers.
 pub struct HostSeams {
-    pub(super) health: HostHealth,
+    pub health: HostHealth,
     /// The fans step's records and code repository refs.
-    pub(super) fans: PassState,
+    pub fans: PassState,
     /// The watchers step, when the supervision crate gave its rules.
-    pub(super) watch: Option<HostWatch>,
-    pub(super) merged: HostMerged,
+    pub watch: Option<HostWatch>,
+    pub merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
-    pub(super) triggers: Option<PassTriggers>,
+    pub triggers: Option<PassTriggers>,
     /// The dead-hold step, when the pools crate gave one.
-    pub(super) holds: Option<Box<dyn PassHolds>>,
+    pub holds: Option<Box<dyn PassHolds>>,
     /// The job budget (`github_lanes.job_budget`): off, the dead-hold step never runs.
-    pub(super) budget: bool,
+    pub budget: bool,
     /// The warm step's view of the code repositories; `None` when the plan has no warm profile.
-    pub(super) warm: Option<HostWarm>,
+    pub warm: Option<HostWarm>,
     /// The changed-file records the pass's plan found stale ([`HostedQueues::stale_changed`]).
-    pub(super) stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// What the waiting fixes wait on ([`HostedQueues::waits`]).
-    pub(super) fix_waits: Arc<std::sync::Mutex<Vec<String>>>,
+    pub fix_waits: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// The warm step's view of the code repositories in a dispatcher pass: the tip of a repository's
