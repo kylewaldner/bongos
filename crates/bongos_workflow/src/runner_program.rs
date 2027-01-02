@@ -83,10 +83,10 @@ use sandbox::{CommandAndArgs, Sandbox, SandboxNetPolicy, SandboxPolicy};
 use serde_json::{Value, json};
 
 use crate::node_env::{NodeEnv, node_env};
-use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
+use crate::process::{NodeProcess, ProcessRecord};
 use crate::runner_claude::{STDERR_TAIL, minutes, read_tail};
 use crate::runtime::Finish;
-use crate::supervisor::{Exit, TryRef, exit_detail};
+use crate::supervisor::{Exit, Supervised, TryEntry, TryRef, TryTable, exit_detail};
 
 /// The shim every program runs under, embedded and written into each try directory.
 pub const SHIM: &str = include_str!("shim.py");
@@ -890,8 +890,25 @@ pub struct ProgramRunner {
     base_env: BTreeMap<String, String>,
     clock: Arc<dyn Clock>,
     probe: SandboxProbe,
-    passes: Vec<(Pass, NodeProcess)>,
+    passes: TryTable<Pass, NodeProcess>,
     sleepers: Vec<Sleeper>,
+}
+
+impl TryEntry for Pass {
+    fn run(&self) -> &str {
+        &self.run
+    }
+
+    fn key(&self) -> &NodeKey {
+        &self.key
+    }
+}
+
+impl Pass {
+    /// Whether the pass ran out of its time at `now`.
+    fn timed_out(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= self.node.caps.max_time
+    }
 }
 
 impl ProgramRunner {
@@ -902,7 +919,7 @@ impl ProgramRunner {
             base_env,
             clock: Arc::new(SystemClock),
             probe: os_sandbox_probe(),
-            passes: Vec::new(),
+            passes: TryTable::new(),
             sleepers: Vec::new(),
         }
     }
@@ -997,7 +1014,7 @@ impl ProgramRunner {
             }
         };
         let record = spawned.process.record();
-        self.passes.push((
+        self.passes.push(
             Pass {
                 run: run.to_string(),
                 key: key.clone(),
@@ -1016,7 +1033,7 @@ impl ProgramRunner {
                 private_git: spawned.private_git,
             },
             spawned.process,
-        ));
+        );
         Ok(record)
     }
 
@@ -1288,41 +1305,18 @@ impl ProgramRunner {
     /// are due.
     pub fn poll(&mut self) -> Vec<Finish> {
         let now = self.clock.now();
-        let mut ended: Vec<(Pass, NodeProcess, Exit)> = Vec::new();
-        let mut index = 0;
-        while index < self.passes.len() {
-            let (pass, process) = &mut self.passes[index];
-            let exited = process.has_exited();
-            let timed_out = now.saturating_duration_since(pass.started) >= pass.node.caps.max_time;
-            let capped = pass.capture.capped.load(Ordering::SeqCst);
-            if !exited && !timed_out && !capped {
-                index += 1;
-                continue;
-            }
-            let (pass, mut process) = self.passes.remove(index);
-            let exit = if exited {
-                match process.child().try_status() {
-                    Ok(Some(status)) => status.code().map_or(Exit::Abnormal, Exit::Code),
-                    _ => Exit::Abnormal,
-                }
-            } else if timed_out {
-                Exit::TimedOut
-            } else {
-                Exit::Abnormal
-            };
-            ended.push((pass, process, exit));
-        }
-        // One shared stop for the passes the runner ended and for exited ones whose group still
+        // One shared stop for the passes the runner ended (out of time, or output capped, which
+        // ends `Abnormal`) and for exited ones that did not exit with a code or whose group still
         // has a live member; a group with no live member is left alone (its id may be reused).
-        let mut stopping: Vec<NodeProcess> = Vec::new();
-        let mut done: Vec<(Pass, Exit)> = Vec::new();
-        for (pass, process, exit) in ended {
-            if !matches!(exit, Exit::Code(_)) || group_alive(process.record().pid) {
-                stopping.push(process);
-            }
-            done.push((pass, exit));
-        }
-        stop_all(&mut stopping);
+        let done: Vec<(Pass, Exit)> = self.passes.poll_with(
+            now,
+            |pass, _, exit| match exit {
+                Exit::TimedOut if !pass.timed_out(now) => (pass, Exit::Abnormal),
+                exit => (pass, exit),
+            },
+            |pass, now| pass.timed_out(now) || pass.capture.capped.load(Ordering::SeqCst),
+            |process, exit| !matches!(exit, Exit::Code(_)) || process.group_alive(),
+        );
         let mut finishes: Vec<Finish> = done
             .into_iter()
             .map(|(pass, exit)| self.finish(pass, exit, now))
@@ -1372,19 +1366,8 @@ impl ProgramRunner {
         };
         self.sleepers
             .retain(|sleeper| !matches(&sleeper.run, &sleeper.key));
-        let (stopped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.passes)
-            .into_iter()
-            .partition(|(pass, _)| matches(&pass.run, &pass.key));
-        self.passes = kept;
-        let mut processes: Vec<NodeProcess> = Vec::new();
-        let mut passes = Vec::new();
-        for (pass, process) in stopped {
-            processes.push(process);
-            passes.push(pass);
-        }
-        stop_all(&mut processes);
         // The process groups are gone: the work of each stopped pass is imported all the same.
-        for mut pass in passes {
+        for mut pass in self.passes.stop(tries) {
             drop(pass.sandbox.take());
             let settled = settle_git(&pass.key, &pass.confinement, pass.private_git.take());
             if let Some(failure) = settled.failure {
@@ -1398,13 +1381,7 @@ impl ProgramRunner {
 
     /// The tries with a process.
     pub fn in_flight(&self) -> Vec<TryRef> {
-        self.passes
-            .iter()
-            .map(|(pass, _)| TryRef {
-                run: pass.run.clone(),
-                key: pass.key.clone(),
-            })
-            .collect()
+        self.passes.in_flight()
     }
 
     /// The polling tries asleep between passes, as `(run, key)`.
