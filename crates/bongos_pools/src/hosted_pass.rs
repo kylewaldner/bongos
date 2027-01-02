@@ -444,7 +444,12 @@ impl PassSweep {
             .items
             .iter()
             .filter(|item| item.item.seq > last)
-            .filter(|item| !consume || (item.holder.is_none() && item.item.is_takeable()))
+            .filter(|item| {
+                !consume
+                    || (item.holder.is_none()
+                        && item.item.is_takeable()
+                        && crate::hosted_retries::may_take(&item.item, self.queues.release()))
+            })
             .map(|item| &item.item)
             .collect();
         after.sort_by_key(|item| item.seq);

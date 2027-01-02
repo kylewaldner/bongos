@@ -408,6 +408,11 @@ impl RemoteQueueStore {
         }
     }
 
+    /// The release this engine runs (none on a dev build).
+    pub fn release(&self) -> Option<&str> {
+        self.release.as_deref()
+    }
+
     /// This store recording `release` as the release an item exhausted under (none: no release,
     /// as on a dev build).
     pub fn with_release(mut self, release: Option<String>) -> RemoteQueueStore {
@@ -845,7 +850,10 @@ impl RemoteQueueStore {
                 .items
                 .iter_mut()
                 .filter(|remote| {
-                    remote.holder.is_none() && remote.item.is_takeable() && eligible(&remote.item)
+                    remote.holder.is_none()
+                        && remote.item.is_takeable()
+                        && crate::hosted_retries::may_take(&remote.item, self.release.as_deref())
+                        && eligible(&remote.item)
                 })
                 .min_by_key(|remote| remote.item.seq)
             else {
@@ -890,7 +898,10 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 let Some(remote) = record.items.iter_mut().find(|remote| {
-                    remote.item.id == id && remote.holder.is_none() && remote.item.is_takeable()
+                    remote.item.id == id
+                        && remote.holder.is_none()
+                        && remote.item.is_takeable()
+                        && crate::hosted_retries::may_take(&remote.item, self.release.as_deref())
                 }) else {
                     return Ok(None);
                 };
