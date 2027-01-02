@@ -75,6 +75,13 @@ impl JobClock for RealClock {
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
+
+    fn epoch_secs(&self) -> Option<u64> {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| since.as_secs())
+    }
 }
 
 struct CliJobHost<'a> {
@@ -240,13 +247,18 @@ impl JobHost for CliJobHost<'_> {
         Self::json(&text).ok()?["pick"].as_str().map(str::to_string)
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError> {
         self.run(Command::Start(json!({
             "until": null,
             "max_jobs": null,
             "within": null,
             "unattended": null,
             "only_kind": kind,
+            "job_deadline": job_deadline,
         })))
         .map_err(|text| {
             // A restore at the host's start holds work back until it is over.

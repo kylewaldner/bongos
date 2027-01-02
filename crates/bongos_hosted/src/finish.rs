@@ -49,7 +49,7 @@
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd, UsageReset};
 
-use crate::dispatch::PauseRecord;
+use crate::dispatch::{DEFAULT_PAUSE_MARKER, PauseRecord};
 
 /// Who runs the give-back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -682,7 +682,7 @@ pub fn give_back(
                 let pause = PauseRecord {
                     until,
                     reason: Some(format!(
-                        "{reason}; no reset time: default pause of {minutes} minutes"
+                        "{reason}; {DEFAULT_PAUSE_MARKER} of {minutes} minutes"
                     )),
                     since: Some(request.now),
                 };

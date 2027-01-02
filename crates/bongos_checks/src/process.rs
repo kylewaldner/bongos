@@ -128,6 +128,9 @@ impl Default for PartConfinement {
     }
 }
 
+/// `BONGOS_JOB_DEADLINE`: the hard cut of the hosted job a check runs in.
+pub const JOB_DEADLINE_VAR: &str = "BONGOS_JOB_DEADLINE";
+
 /// Everything one part needs.
 pub struct PartSpec {
     pub decl: CheckDecl,
@@ -148,6 +151,9 @@ pub struct PartSpec {
     /// is its standard output); `None` merges it into the output.
     pub stderr: Option<PathBuf>,
     pub env: EnvBase,
+    /// The hard cut of the hosted job this engine runs in, in seconds since the Unix epoch
+    /// (`BONGOS_JOB_DEADLINE`); `None` outside a hosted job.
+    pub job_deadline: Option<u64>,
     /// The output file; the result and params files go beside it.
     pub output: PathBuf,
     /// `BONGOS_CHECK_EVIDENCE`, when the run wrote one.
@@ -242,7 +248,10 @@ pub fn part_env(
 
 fn is_own_variable(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        name.starts_with(CHECK_PREFIX) || name == SCOPE_RESULT_VAR || name == CHANGED_FILES_VAR
+        name.starts_with(CHECK_PREFIX)
+            || name == SCOPE_RESULT_VAR
+            || name == CHANGED_FILES_VAR
+            || name == JOB_DEADLINE_VAR
     })
 }
 
@@ -427,6 +436,9 @@ fn check_vars(
     }
     if let Some(evidence) = &spec.evidence {
         vars.push(("BONGOS_CHECK_EVIDENCE", evidence.clone().into_os_string()));
+    }
+    if let Some(deadline) = spec.job_deadline {
+        vars.push((JOB_DEADLINE_VAR, OsString::from(deadline.to_string())));
     }
     vars.into_iter()
         .map(|(name, value)| (name.to_string(), value))

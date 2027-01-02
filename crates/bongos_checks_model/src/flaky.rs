@@ -265,8 +265,12 @@ pub enum TestVerdict {
     KnownNotRerun,
     /// Not registered; passed at the tip and at the base commit (record ids).
     FirstTime { tip: Vec<String>, base: Vec<String> },
-    /// A tip rerun failed on this test; the id of that record.
+    /// A tip rerun failed on this test and a base rerun passed (or none ran); the id of the
+    /// failed tip record.
     Regression { rerun: String },
+    /// Failed at every tip rerun and every base rerun (each base record naming the test), so
+    /// not this branch's regression; the record ids.
+    FailsAtBase { tip: Vec<String>, base: Vec<String> },
     /// Mixed, inconclusive, or the base budget was reached.
     Unclassified { why: String },
     /// Past the first-time cap, or over the rate threshold.
@@ -291,7 +295,8 @@ pub struct FlakyOutcome {
 }
 
 impl FlakyOutcome {
-    /// True when every key of `failing` has a Known, KnownNotRerun or FirstTime outcome.
+    /// True when every key of `failing` has a Known, KnownNotRerun, FirstTime or FailsAtBase
+    /// outcome.
     pub fn clears(&self, failing: &[String]) -> bool {
         failing.iter().all(|key| {
             self.tests.iter().any(|test| {
@@ -301,6 +306,7 @@ impl FlakyOutcome {
                         TestVerdict::Known { .. }
                             | TestVerdict::KnownNotRerun
                             | TestVerdict::FirstTime { .. }
+                            | TestVerdict::FailsAtBase { .. }
                     )
             })
         })
@@ -341,7 +347,8 @@ impl FlakyOutcome {
         let rerun = count(|v| matches!(v, TestVerdict::Known { .. }));
         let first = count(|v| matches!(v, TestVerdict::FirstTime { .. }));
         let not_rerun = count(|v| matches!(v, TestVerdict::KnownNotRerun));
-        let total = rerun + first + not_rerun;
+        let at_base = count(|v| matches!(v, TestVerdict::FailsAtBase { .. }));
+        let total = rerun + first + not_rerun + at_base;
         if total == 0 {
             return String::new();
         }
@@ -349,6 +356,7 @@ impl FlakyOutcome {
             (rerun, "rerun and passed"),
             (first, first_time),
             (not_rerun, "not rerun"),
+            (at_base, "fails at base"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -514,6 +522,53 @@ pub struct ClassifyInput<'a> {
     pub tip: &'a BTreeMap<String, Vec<Rerun>>,
     /// The base reruns per key, or why they could not run (such as the budget).
     pub base: &'a BTreeMap<String, Result<Vec<Rerun>, String>>,
+    /// The branch's changed files, repo-relative; None when unknown.
+    pub changed: Option<&'a [String]>,
+}
+
+/// Why an unregistered failing test is not cleared as a first-time flake.
+pub const CHANGED_BY_BRANCH: &str = "test changed by the branch";
+
+/// Whether the file of the test `key` is among the `changed` paths.
+///
+/// The key is split on spaces, `::`, `.` and `#`. The trailing segments may be an inline module
+/// and the test function, so every prefix of the segments is tried as the module path; the path matches
+/// when its last segment is the file stem (the directory for `mod`, `lib` and `main`) and the
+/// earlier segments appear in order among the path's components. It errs toward matching.
+pub fn changed_by_branch(key: &str, changed: &[String]) -> bool {
+    let segments: Vec<&str> = key
+        .split(|c| matches!(c, ' ' | ':' | '.' | '#'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return false;
+    }
+    // Every prefix may be the module path: the rest is an inline module and the test function.
+    let candidates: Vec<&[&str]> = (1..=segments.len()).map(|n| &segments[..n]).collect();
+    changed.iter().any(|path| {
+        let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if let Some(last) = parts.last_mut() {
+            *last = last.rsplit_once('.').map_or(*last, |(stem, _)| stem);
+        }
+        while parts.len() > 1 && matches!(parts.last(), Some(&"mod" | &"lib" | &"main")) {
+            parts.pop();
+        }
+        let Some(stem) = parts.last() else {
+            return false;
+        };
+        candidates.iter().any(|module| {
+            let Some((last, earlier)) = module.split_last() else {
+                return false;
+            };
+            if last != stem {
+                return false;
+            }
+            let mut rest = parts[..parts.len() - 1].iter();
+            earlier
+                .iter()
+                .all(|segment| rest.any(|part| part == segment))
+        })
+    })
 }
 
 /// What the engine still has to run for one key.
@@ -521,7 +576,8 @@ pub struct ClassifyInput<'a> {
 pub struct RerunPlan {
     /// Tip reruns still to run.
     pub tip: u32,
-    /// Base reruns still to run; only once the tip reruns are complete and all passed.
+    /// Base reruns still to run: once the tip reruns are complete and all passed, or once a tip
+    /// rerun failed.
     pub base: u32,
 }
 
@@ -570,7 +626,12 @@ fn unregistered_count(registry: &Registry, check: &str, failing: &[String]) -> u
 }
 
 fn remaining(wanted: u32, done: &[Rerun]) -> u32 {
-    if done.iter().any(|rerun| rerun.result != RerunResult::Pass) {
+    remaining_while(wanted, done, RerunResult::Pass)
+}
+
+/// The reruns left of `wanted` while every one `done` so far had the result `keep`.
+fn remaining_while(wanted: u32, done: &[Rerun], keep: RerunResult) -> u32 {
+    if done.iter().any(|rerun| rerun.result != keep) {
         return 0;
     }
     wanted.saturating_sub(done.len() as u32)
@@ -578,7 +639,10 @@ fn remaining(wanted: u32, done: &[Rerun]) -> u32 {
 
 /// The reruns still needed per failing key, from the same rules as [`classify`]: a test already
 /// decided (a rerun that did not pass, a registered test that is not rerun or is over the
-/// threshold, an unregistered test when more than `first_time_cap` of them failed) needs no more.
+/// threshold, an unregistered test when more than `first_time_cap` of them failed) needs no more
+/// tip reruns. A test whose tip rerun failed is rerun at the base until a base rerun does not
+/// fail, whether registered or not; a test not in the registry whose tip reruns all passed is
+/// rerun at the base, within the cap, until a base rerun does not pass.
 pub fn plan_reruns(input: &PlanInput) -> BTreeMap<String, RerunPlan> {
     let policy = input.policy;
     let over_cap = unregistered_count(input.registry, input.check, input.failing)
@@ -595,7 +659,13 @@ pub fn plan_reruns(input: &PlanInput) -> BTreeMap<String, RerunPlan> {
             let tip_passed = plan.tip == 0
                 && !tip.is_empty()
                 && tip.iter().all(|r| r.result == RerunResult::Pass);
-            if !registered && !over_cap && tip_passed {
+            if tip.iter().any(|r| r.result == RerunResult::Fail) {
+                plan.base = remaining_while(
+                    policy.base_reruns,
+                    input.base.get(key).unwrap_or(&none),
+                    RerunResult::Fail,
+                );
+            } else if !registered && !over_cap && tip_passed {
                 plan.base = remaining(policy.base_reruns, input.base.get(key).unwrap_or(&none));
             }
         }
@@ -647,8 +717,24 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
         } else if registered && !policy.rerun_registered {
             TestVerdict::KnownNotRerun
         } else if let Some(failed) = tip.iter().find(|r| r.result == RerunResult::Fail) {
-            TestVerdict::Regression {
+            let regression = TestVerdict::Regression {
                 rerun: failed.id.clone(),
+            };
+            match input.base.get(key) {
+                None => regression,
+                Some(Err(why)) => unclassified(why.clone()),
+                Some(Ok(base)) if base.iter().any(|r| r.result == RerunResult::Pass) => regression,
+                Some(Ok(base))
+                    if !base.is_empty() && base.iter().all(|r| r.result == RerunResult::Fail) =>
+                {
+                    TestVerdict::FailsAtBase {
+                        tip: ids(tip),
+                        base: ids(base),
+                    }
+                }
+                Some(Ok(base)) => {
+                    unclassified(format!("failed at the tip, {}", why_not_pass(base, "base")))
+                }
             }
         } else if registered {
             if all_pass(tip) {
@@ -662,6 +748,11 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
             }
         } else if !all_pass(tip) {
             unclassified(why_not_pass(tip, "tip"))
+        } else if input
+            .changed
+            .is_some_and(|changed| changed_by_branch(key, changed))
+        {
+            unclassified(CHANGED_BY_BRANCH)
         } else {
             match input.base.get(key) {
                 None => unclassified("no base rerun result"),

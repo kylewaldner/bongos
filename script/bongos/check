@@ -81,6 +81,8 @@ run_check icons "$here/check-icons"
 
 run_check "fake notion self-test" python3 "$here/fixtures/fake_notion_test.py"
 
+run_check "require_space self-test" python3 "$here/fixtures/lib_space_test.py"
+
 run_check "github allowlist self-test" python3 "$here/fixtures/github_allowlist_test.py"
 
 no_github() {

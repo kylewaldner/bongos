@@ -399,6 +399,8 @@ struct LandingPlan {
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
     stop: CancelToken,
+    /// [`crate::process::JobDeadline`] when the check started.
+    job_deadline: Option<u64>,
 }
 
 impl ChecksEngine {
@@ -472,6 +474,7 @@ impl ChecksEngine {
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
+            job_deadline: self.job_deadline,
         };
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;
@@ -556,7 +559,7 @@ async fn run_landing(
         Ok(record) => record,
         Err(error) => return CheckOutcome::no_verdict(format!("the check run: {error:#}")),
     };
-    // The flaky registry clears a landing's registered flakes as it clears a task gate's.
+    // Clears registered flakes as a task gate does; a landing has no base branch (no base tree).
     if plan.settings.flaky_registry {
         let included = included_of(&output_dir, &record);
         if record.verdict == Verdict::Fail {
@@ -573,9 +576,9 @@ async fn run_landing(
                 hosted: cx.update(|cx| HostedRunner::get(cx)),
                 included: &included,
                 rerun_by: None,
+                changed: None,
             };
             let rerun = |params: Params, started_by: StartedBy, stop: CancelToken| {
-                // A landing has no base branch, so a base rerun has no tree to run on.
                 let run = (params.tree != Some(TreeKind::Base)).then(|| {
                     let settings = TaskChecksSettings {
                         no_verdict_reruns: 0,
@@ -676,6 +679,7 @@ fn landing_run(
         git: TaskGit::of(&plan.project),
         base_branch: None,
         env: EnvBase::Own,
+        job_deadline: plan.job_deadline,
         output_dir: plan.output_dir.clone(),
         evidence: None,
         params,

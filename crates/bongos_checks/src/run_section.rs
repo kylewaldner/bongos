@@ -133,6 +133,11 @@ fn line(node: &str, record: &EvidenceRecord, decls: &[CheckDecl]) -> String {
             let note = match &test.verdict {
                 TestVerdict::Known { .. } | TestVerdict::KnownNotRerun => "known",
                 TestVerdict::FirstTime { .. } => "first time",
+                TestVerdict::FailsAtBase { .. } => {
+                    flaky_keys.push(&test.key);
+                    line.push_str(&format!("; fails at base: {}", test.key));
+                    continue;
+                }
                 _ => continue,
             };
             flaky_keys.push(&test.key);
