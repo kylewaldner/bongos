@@ -152,6 +152,81 @@ class EngineLayersTest(unittest.TestCase):
         self.assertPasses({OUTSIDE: "for k in PASSED_ENV {}\nfn node_envs() {}\nfn apply_env_edits_all() {}\n"})
 
 
+W = "crates/bongos_workflow/src/"
+
+
+class PresentImportTest(unittest.TestCase):
+    assertFails = EngineLayersTest.assertFails
+    assertPasses = EngineLayersTest.assertPasses
+
+    def test_test_file_passes(self):
+        self.assertPasses({W + "lifecycle_tests.rs": "use crate::present::runs_panel;\n"})
+        self.assertPasses({W + "engine_tests.rs": "use crate::present::runs_panel;\n"})
+
+    def test_lifecycle_directory_file_fails(self):
+        self.assertFails({W + "lifecycle/reads.rs": "use crate::present::runs_panel;\n"}, f"{W}lifecycle/reads.rs:1: rule (d)")
+
+    def test_each_pattern_in_each_engine_file_fails(self):
+        patterns = [
+            "use present::x;", "use crate::run_view::A;", "use crate::runs_panel::A;",
+            "use crate::documents_view::A;", "use crate::summary::A;", "use crate::gates::A;",
+            "use crate::status_item::A;",
+        ]
+        names = ["runtime.rs", "runtime_x.rs", "lifecycle.rs", "engine.rs", "engine_run.rs", "supervisor.rs",
+                 "node_env.rs", "runtime/a.rs", "lifecycle/deep/a.rs", "engine_parts/a.rs"]
+        for pattern in patterns:
+            for name in names:
+                with self.subTest(pattern=pattern, name=name):
+                    self.assertFails({W + name: f"fn f() {{}}\n{pattern}\n"}, f"{W}{name}:2: rule (d)")
+
+    def test_other_files_pass(self):
+        for name in ["present.rs", "judge.rs", "present/summary.rs", "supervisors.rs"]:
+            with self.subTest(name=name):
+                self.assertPasses({W + name: "use crate::present::runs_panel;\nuse crate::summary::A;\n"})
+
+    def test_outside_workflow_crate_passes(self):
+        self.assertPasses({"crates/bongos_x/src/engine.rs": "use crate::present::a;\n"})
+
+    def test_cfg_test_declared_file_under_lifecycle_passes(self):
+        self.assertPasses({
+            W + "lifecycle.rs": "#[cfg(test)]\nmod reads;\n",
+            W + "lifecycle/reads.rs": "use crate::present::runs_panel;\n",
+        })
+
+    def test_comment_and_lookalike_pass(self):
+        self.assertPasses({W + "engine.rs": "// use crate::present::x;\nuse crate::summary_x::A;\nuse crate::gates_all::B;\n"})
+
+
+class PrivateReexportTest(unittest.TestCase):
+    assertFails = EngineLayersTest.assertFails
+    assertPasses = EngineLayersTest.assertPasses
+
+    def test_ungated_reexport_fails(self):
+        self.assertFails({LIB: "pub use crate::runtime::Runtime;\n"}, f"{LIB}:1: rule (e)")
+        self.assertFails({LIB: "pub use crate::lifecycle::Lifecycle;\n"}, "rule (e)")
+
+    def test_multi_name_and_multi_line_fail(self):
+        self.assertFails({LIB: "pub use crate::lifecycle::{Lifecycle, Other};\n"}, "rule (e)")
+        self.assertFails({LIB: "fn f() {}\npub use crate::a::{\n    Other,\n    Runtime,\n};\n"}, f"{LIB}:2: rule (e)")
+
+    def test_gated_reexport_passes(self):
+        self.assertPasses({LIB: "#[cfg(test)]\npub use crate::runtime::Runtime;\n"})
+        self.assertPasses({LIB: '#[cfg(any(test, feature = "test-support"))]\npub use crate::runtime::Runtime;\n'})
+        self.assertPasses({LIB: "#[cfg(test)]\n#[allow(unused)]\npub use crate::a::{\n    Lifecycle,\n};\n"})
+
+    def test_gate_does_not_carry_over(self):
+        self.assertFails({LIB: "#[cfg(test)]\npub use crate::a::B;\npub use crate::runtime::Runtime;\n"}, f"{LIB}:3: rule (e)")
+
+    def test_not_test_cfg_fails(self):
+        self.assertFails({LIB: '#[cfg(feature = "x")]\npub use crate::runtime::Runtime;\n'}, "rule (e)")
+
+    def test_crate_visible_and_lookalikes_pass(self):
+        self.assertPasses({LIB: "pub(crate) use crate::runtime::Runtime;\n"})
+        self.assertPasses({LIB: "pub use crate::runtime::Runtimes;\npub use crate::a::SharedLifecycle;\n"})
+        self.assertPasses({LIB: "use crate::runtime::Runtime;\n"})
+        self.assertPasses({LIB: "pub use runtime::{ProcessOutput, RunFacts};\n"})
+
+
 class RealTreeTest(unittest.TestCase):
     def test_repository_is_clean(self):
         done = subprocess.run([sys.executable, "-B", GUARD, "--root", REPO], capture_output=True, text=True)

@@ -162,6 +162,10 @@ run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
 
 run_check "hosted seam" python3 "$here/hosted-seam-check"
 
+run_check "engine layers self-test" python3 "$here/fixtures/engine_layers_check_test.py"
+
+run_check "engine layers" python3 "$here/engine-layers-check"
+
 run_check "retired code self-test" python3 "$here/fixtures/retired_code_test.py"
 
 # Claude is the one agent runtime: no Codex variants or runner, and no empty exported placeholder in a bongos crate.
