@@ -538,7 +538,7 @@ fn an_ending_run_is_held_never_interrupted_and_reoffered_at_load() {
     assert_eq!(loaded.ending, Some(Some("c-1".to_string())));
     assert!(loaded.interrupted.is_empty());
     assert_eq!(
-        crate::gates::reasons(&loaded),
+        crate::present::gates::reasons(&loaded),
         [crate::graph_edits::RUN_END_LANDING]
     );
 
