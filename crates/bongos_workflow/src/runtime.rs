@@ -270,6 +270,10 @@ pub struct RunSetup {
     /// The token grants of the run's project, read when the node this binding is handed to
     /// started ([`Runtime::token_grants_for`]); off for a binding not handed to a node start.
     pub token_grants: TokenGrants,
+    /// The hard cut of the hosted job this engine runs in, in seconds since the Unix epoch, set
+    /// when the node this binding is handed to started ([`Runtime::set_job_deadline`]): its nodes
+    /// get it as `BONGOS_JOB_DEADLINE`. `None` outside a hosted job.
+    pub job_deadline: Option<u64>,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -339,9 +343,10 @@ impl RunSetup {
 
     /// The edits every node of the run gets, in order: the run's own, less any that names one of
     /// bongos's own `BONGOS_*` variables, then for a lane run `BONGOS_LANE`, `BONGOS_LANE_KIND`
-    /// and one `BONGOS_LANE_DIR_<NAME>` per named directory. So no edit changes a `BONGOS_*`
-    /// variable and a run with no lane has none of the lane's. Empty for a run with no lane and
-    /// no edit.
+    /// and one `BONGOS_LANE_DIR_<NAME>` per named directory, then in a hosted job
+    /// `BONGOS_JOB_DEADLINE`. So no edit changes a `BONGOS_*` variable, a run with no lane has
+    /// none of the lane's and a run outside a hosted job has no deadline. Empty for a run with no
+    /// lane, no deadline and no edit.
     pub fn env_edits(&self) -> Vec<EnvEdit> {
         let mut edits: Vec<EnvEdit> = self
             .env
@@ -365,6 +370,12 @@ impl RunSetup {
                     dir.to_string_lossy().into_owned(),
                 ));
             }
+        }
+        if let Some(deadline) = self.job_deadline {
+            edits.push(EnvEdit::Set {
+                name: "BONGOS_JOB_DEADLINE".to_string(),
+                value: deadline.to_string(),
+            });
         }
         edits
     }
@@ -1035,6 +1046,9 @@ pub struct Runtime<R: Runner> {
     /// each give-back ([`Runtime::given_back`]) and cancels the run, so a give-back end waits for
     /// that cancel. Off, a run reaching a give-back end ends itself.
     give_back_consumer: bool,
+    /// The hard cut of the hosted job this engine runs in, in seconds since the Unix epoch
+    /// ([`Runtime::set_job_deadline`]); `None` outside a hosted job.
+    job_deadline: Option<u64>,
     /// The spreads whose placement answered [`Placed::Wait`]: not offered again until the next
     /// tick, by run and fan.
     spread_waits: BTreeSet<(String, NodeKey)>,
@@ -1155,6 +1169,7 @@ impl<R: Runner> Runtime<R> {
             to_adopt: Vec::new(),
             given_back: BTreeMap::new(),
             give_back_consumer: false,
+            job_deadline: None,
             spread_waits: BTreeSet::new(),
             spread_waiting: BTreeSet::new(),
             #[cfg(test)]
@@ -1310,6 +1325,12 @@ impl<R: Runner> Runtime<R> {
     /// run reaching a give-back end ends itself, as that cancel would end it.
     pub fn set_give_back_consumer(&mut self, on: bool) {
         self.give_back_consumer = on;
+    }
+
+    /// Sets the hard cut of the hosted job this engine runs in, in seconds since the Unix epoch:
+    /// every node started from now on gets it as `BONGOS_JOB_DEADLINE`. `None` clears it.
+    pub fn set_job_deadline(&mut self, deadline: Option<u64>) {
+        self.job_deadline = deadline;
     }
 
     /// How the gate about to open on `key` of run `index` closes (a matching rule, else the
@@ -3712,12 +3733,15 @@ impl<R: Runner> Runtime<R> {
         // Every node start reads the grants afresh, so the nodes of one run may differ; its
         // binding is handed on with them.
         let token_grants = self.token_grants_for(&self.runs[index].id);
+        let job_deadline = self.job_deadline;
         let wiring = &*self.wiring;
         let run = &mut self.runs[index];
-        let node_binding = match token_grants {
-            TokenGrants::Off => None,
-            grants => run.binding.clone().map(|mut binding| {
+        // The hosted job's deadline is handed on the same way.
+        let node_binding = match (token_grants, job_deadline) {
+            (TokenGrants::Off, None) => None,
+            (grants, job_deadline) => run.binding.clone().map(|mut binding| {
                 binding.setup.token_grants = grants;
+                binding.setup.job_deadline = job_deadline;
                 binding
             }),
         };

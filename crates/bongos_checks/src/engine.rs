@@ -297,6 +297,8 @@ struct Plan {
     env: Option<Vec<(String, String)>>,
     /// [`PreparedRun::rerun_by`].
     rerun_by: Option<Instant>,
+    /// [`crate::process::JobDeadline`] when the run was planned.
+    job_deadline: Option<u64>,
 }
 
 impl Plan {
@@ -967,6 +969,7 @@ impl ChecksEngine {
             file_flaky: true,
             env: None,
             rerun_by: None,
+            job_deadline: crate::process::JobDeadline::get(cx),
         };
         Ok(self.launch(plan, cx))
     }
@@ -1370,6 +1373,7 @@ impl ChecksEngine {
             file_flaky,
             env,
             rerun_by,
+            job_deadline: crate::process::JobDeadline::get(cx),
         })
     }
 
@@ -2229,6 +2233,7 @@ fn check_run(
         git: TaskGit::of_task(&task),
         base_branch: task.base_branch.clone(),
         env: run_env(plan, first.env),
+        job_deadline: plan.job_deadline,
         output_dir: task.output_dir.clone(),
         evidence: leftovers.evidence.clone(),
         params: plan.request.params.clone(),
@@ -2298,6 +2303,7 @@ mod for_rerun_tests {
             env: plan.env.clone(),
             rerun_by: plan.rerun_by,
             protected: plan.protected.clone(),
+            job_deadline: plan.job_deadline,
         }
     }
 
