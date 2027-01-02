@@ -4982,6 +4982,333 @@ mod person_releases {
     }
 }
 
+mod heal_owner {
+    use super::*;
+    use crate::remote_claims::{
+        HaltedRelease, HandBack, HealEnd, Healer, end_heal, release_halted, take_for_heal,
+    };
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+
+    /// The injected time of every take.
+    const AT: UnixSeconds = 1_800_000_000;
+
+    async fn take_on(
+        remote: &FakeRemote,
+        id: &str,
+        item: &str,
+        run: &str,
+    ) -> Result<bool, StateError> {
+        let waiter = InstantWaiter::default();
+        take_for_heal(remote, &task(id), item, run, "tip-1", AT, policy(), &waiter).await
+    }
+
+    async fn end_on(
+        remote: &FakeRemote,
+        id: &str,
+        item: &str,
+        run: &str,
+        outcome: HealEnd,
+    ) -> Result<bool, StateError> {
+        let waiter = InstantWaiter::default();
+        end_heal(remote, &task(id), item, run, outcome, policy(), &waiter).await
+    }
+
+    fn healer(item: &str, run: &str) -> Option<Healer> {
+        Some(Healer {
+            item: item.to_string(),
+            run: run.to_string(),
+            tip: "tip-1".to_string(),
+            at: AT,
+        })
+    }
+
+    #[gpui::test]
+    async fn heal_take_needs_halted_held_record(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let held = held_halted(&remote, "t1", Some("fixes#1"));
+        let unheld = held_halted(&remote, "t2", None);
+        let other = held_halted(&remote, "t3", Some("fixes#2"));
+        let mut stopped = held_halted(&remote, "t4", Some("fixes#1"));
+        stopped.state = Some(OwnerState::Stopped);
+        remote.put(tkey("t4"), toml::to_string(&stopped).unwrap());
+        let owned = TaskClaim {
+            state: Some(OwnerState::Halted),
+            note: held.note.clone(),
+            ..TaskClaim::owned(&engine(), &build(1))
+        };
+        remote.put(tkey("t5"), toml::to_string(&owned).unwrap());
+        let swaps = remote.swap_count();
+
+        for id in ["t2", "t3", "t4", "t5", "absent"] {
+            assert_eq!(
+                take_on(&remote, id, "fixes#1", "r1").await,
+                Ok(false),
+                "{id}"
+            );
+        }
+        assert_eq!(remote.swap_count(), swaps, "a refused take writes nothing");
+        assert_eq!(task_claim(&remote, "t2"), Some(unheld));
+        assert_eq!(task_claim(&remote, "t3"), Some(other));
+        assert_eq!(task_claim(&remote, "t4"), Some(stopped));
+        assert_eq!(task_claim(&remote, "t5"), Some(owned));
+        assert_eq!(task_claim(&remote, "absent"), None);
+
+        let read = remote.snapshot(&[tkey("t1")]);
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r1").await, Ok(true));
+        let swapped = remote.swaps.lock().last().cloned().unwrap();
+        assert_eq!(swapped.len(), 1, "only the task's ref is written");
+        assert_eq!(swapped[0].expected, read.version(&tkey("t1")));
+        let taken = task_claim(&remote, "t1").unwrap();
+        assert_eq!(
+            taken,
+            TaskClaim {
+                healer: healer("fixes#1", "r1"),
+                ..held
+            },
+            "only the healer is added"
+        );
+    }
+
+    #[gpui::test]
+    async fn second_heal_take_is_refused(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", Some("fixes#1"));
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r1").await, Ok(true));
+        let first = task_claim(&remote, "t1").unwrap();
+
+        // Another item's take is refused, even once the hold names it, while fixes#1 heals.
+        assert_eq!(take_on(&remote, "t1", "fixes#2", "r9").await, Ok(false));
+        let moved = TaskClaim {
+            note: first.note.clone().map(|note| HostedNote {
+                held_by: Some("fixes#2".to_string()),
+                ..note
+            }),
+            ..first.clone()
+        };
+        remote.put(tkey("t1"), toml::to_string(&moved).unwrap());
+        assert_eq!(take_on(&remote, "t1", "fixes#2", "r9").await, Ok(false));
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r1")
+        );
+        remote.put(tkey("t1"), toml::to_string(&first).unwrap());
+
+        // The same item's retake (its first run was lost) names the new run.
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r2").await, Ok(true));
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r2")
+        );
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r1", HealEnd::Keep).await,
+            Ok(false),
+            "the lost run's end no longer applies"
+        );
+    }
+
+    #[gpui::test]
+    async fn own_claim_skips_a_healed_task(_cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", Some("fixes#1"));
+        // With no healer, a halted task is skipped by a hosted lane only, as before.
+        let halted = held_halted(&remote, "t2", None);
+        assert_eq!(halted.healer, None);
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r1").await, Ok(true));
+        let before = task_claim(&remote, "t1");
+        let swaps = remote.swap_count();
+
+        for request in [request(1, &["t1"]), hosted(1, &["t1"], "r1")] {
+            let outcome = claim_on(&remote, &request).await;
+            let ClaimOutcome::Idle { skipped, reason } = &outcome else {
+                panic!("a healed task was claimed: {outcome:?}");
+            };
+            assert_eq!(
+                skipped[0].skip,
+                Skip::Healing {
+                    item: "fixes#1".to_string()
+                }
+            );
+            assert_eq!(skipped[0].holder(), None);
+            assert!(reason.to_string().contains("fixes#1"), "{reason}");
+        }
+        assert_eq!(remote.swap_count(), swaps, "nothing is written");
+        assert_eq!(task_claim(&remote, "t1"), before);
+
+        let outcome = claim_on(&remote, &request(2, &["t2"])).await;
+        assert!(
+            matches!(&outcome, ClaimOutcome::Claimed { task: taken, .. } if taken == &task("t2")),
+            "a record with no healer claims as today: {outcome:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn hand_back_keeps_attempts(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        for id in ["t1", "t2", "t3"] {
+            held_halted(&remote, id, Some("fixes#1"));
+            assert_eq!(take_on(&remote, id, "fixes#1", "r1").await, Ok(true));
+        }
+        let before = task_claim(&remote, "t1").unwrap();
+        let hand_back = HealEnd::HandBack {
+            node: Some("review".to_string()),
+            base_spent: false,
+        };
+
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r2", hand_back.clone()).await,
+            Ok(false),
+            "another run's end is refused"
+        );
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r1", hand_back.clone()).await,
+            Ok(true)
+        );
+        let handed = task_claim(&remote, "t1").unwrap();
+        assert_eq!(
+            (handed.state, handed.lane.clone()),
+            (None, None),
+            "released"
+        );
+        assert_eq!(handed.healer, None);
+        let note = handed.note.clone().unwrap();
+        assert_eq!((note.held_by, note.attempts), (None, 2), "tries kept");
+        assert_eq!(
+            handed.hand_back,
+            Some(HandBack {
+                item: "fixes#1".to_string(),
+                node: Some("review".to_string()),
+                base_spent: false,
+            })
+        );
+        assert_eq!(handed.result, before.result, "the result is kept");
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r1", hand_back).await,
+            Ok(false),
+            "a second end finds the healer gone"
+        );
+
+        assert_eq!(
+            end_on(&remote, "t2", "fixes#1", "r1", HealEnd::Release).await,
+            Ok(true)
+        );
+        let released = task_claim(&remote, "t2").unwrap();
+        assert_eq!(
+            (released.state, released.healer, released.hand_back),
+            (None, None, None)
+        );
+        let note = released.note.unwrap();
+        assert_eq!((note.held_by, note.attempts), (None, 2), "tries kept");
+
+        assert_eq!(
+            end_on(&remote, "t3", "fixes#1", "r1", HealEnd::Keep).await,
+            Ok(true)
+        );
+        let kept_record = task_claim(&remote, "t3").unwrap();
+        assert_eq!(
+            kept_record,
+            TaskClaim {
+                healer: None,
+                ..before
+            },
+            "kept halted and held for the item's next attempt"
+        );
+        assert_eq!(take_on(&remote, "t3", "fixes#1", "r2").await, Ok(true));
+    }
+
+    #[gpui::test]
+    async fn person_release_clears_healer(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        // Closing the item releases the held task (the settled path) and clears the healer.
+        held_halted(&remote, "t1", Some("fixes#1"));
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r1").await, Ok(true));
+        assert_eq!(release_held_on(&remote, "t1", "fixes#1").await, Ok(true));
+        assert_eq!(task_claim(&remote, "t1").unwrap().healer, None);
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r1", HealEnd::Release).await,
+            Ok(false),
+            "the fix's end finds the healer gone"
+        );
+
+        // A person's release of a halted task with a healer left behind clears it.
+        let left = TaskClaim {
+            healer: healer("fixes#1", "r1"),
+            ..held_halted(&remote, "t2", None)
+        };
+        remote.put(tkey("t2"), toml::to_string(&left).unwrap());
+        let acted = ActedBy {
+            actor: Actor::Job {
+                run: "run-9".to_string(),
+            },
+            at: AT,
+            reason: "done by hand".to_string(),
+        };
+        assert_eq!(
+            release_halted(&*remote, &task("t2"), acted).await,
+            Ok(HaltedRelease::Released)
+        );
+        let released = task_claim(&remote, "t2").unwrap();
+        assert_eq!((released.state, released.healer), (None, None));
+        assert_eq!(
+            end_on(&remote, "t2", "fixes#1", "r1", HealEnd::Keep).await,
+            Ok(false)
+        );
+    }
+
+    #[gpui::test]
+    async fn lost_swap_takes_once(_cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", Some("fixes#1"));
+
+        // A swap the remote does not answer takes nothing.
+        *remote.unreachable.lock() = true;
+        assert!(matches!(
+            take_on(&remote, "t1", "fixes#1", "r1").await,
+            Err(StateError::RemoteUnreachable(_))
+        ));
+        assert_eq!(task_claim(&remote, "t1"), Some(before.clone()));
+        *remote.unreachable.lock() = false;
+
+        // A swap lost to contention reads again and writes the healer once.
+        let read = remote.snapshot(&[tkey("t1")]);
+        let swaps = remote.swap_count();
+        *remote.contend.lock() = 1;
+        assert_eq!(take_on(&remote, "t1", "fixes#1", "r1").await, Ok(true));
+        let tries = remote.swaps.lock()[swaps..].to_vec();
+        assert_eq!(tries.len(), 2, "one lost swap, then one that landed");
+        for swap in &tries {
+            assert_eq!(swap.len(), 1);
+            assert_eq!(swap[0].expected, read.version(&tkey("t1")));
+        }
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r1")
+        );
+
+        // The fix's take lands between a lane's read and its swap: the lane reads again and
+        // skips the task, so only the fix holds it.
+        let released = TaskClaim {
+            healer: None,
+            ..before
+        };
+        remote.put(tkey("t1"), toml::to_string(&released).unwrap());
+        *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
+            let taken = futures::executor::block_on(take_on(remote, "t1", "fixes#1", "r2"));
+            assert_eq!(taken, Ok(true));
+        }));
+        let outcome = claim_on(&remote, &request(1, &["t1"])).await;
+        let ClaimOutcome::Idle { skipped, .. } = &outcome else {
+            panic!("the lane took a task the fix holds: {outcome:?}");
+        };
+        assert!(matches!(skipped[0].skip, Skip::Healing { .. }));
+        let record = task_claim(&remote, "t1").unwrap();
+        assert_eq!(record.lane, None);
+        assert_eq!(record.healer, healer("fixes#1", "r2"));
+        assert_eq!(lane_claim(&remote, &engine(), &build(1)), None);
+    }
+}
+
 // Work-ahead records: a leaf worked ahead of its parent is claimed by its own record, with the
 // lane's ref, and never by a task ref.
 

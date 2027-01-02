@@ -34,6 +34,7 @@ mod declare;
 pub mod flaky_queue;
 mod goals;
 mod guards;
+pub mod heal_owner;
 pub mod hooks;
 mod hooks_system;
 pub mod host_commands;
