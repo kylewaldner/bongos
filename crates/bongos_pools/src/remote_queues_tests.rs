@@ -2638,3 +2638,92 @@ async fn prune_settled_with_nothing_due_writes_nothing(_cx: &mut TestAppContext)
 
     assert_eq!(record(&remote).unwrap(), before);
 }
+
+#[gpui::test]
+async fn prune_settled_keeps_a_done_item_a_kept_item_is_linked_to(_cx: &mut TestAppContext) {
+    for before in [false, true] {
+        let remote = Arc::new(FakeRemote::default());
+        let clock = Clock::new();
+        let desk = store(&remote, "desk", &clock);
+        put_settled(&desk, &clock, "old-done", ItemState::Done, None, 9 * DAY).await;
+        put_settled(&desk, &clock, "other-done", ItemState::Done, None, 9 * DAY).await;
+        put_settled(&desk, &clock, "waiting", ItemState::Open, None, 0).await;
+        desk.change_items(QUEUE, "linking", |items| {
+            let stamp = items[2].pushed.clone();
+            let link = bongos_pools_model::Link {
+                kind: bongos_pools_model::LinkKind::Item,
+                id: "old-done".to_string(),
+                name: "old".to_string(),
+                started: false,
+                stopped: true,
+                added: stamp,
+            };
+            let item = &mut items[2];
+            if before {
+                item.before.push(link);
+            } else {
+                item.after.push(link);
+            }
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 1);
+
+        assert_eq!(ids(&remote), ["old-done", "waiting"], "before: {before}");
+    }
+}
+
+#[gpui::test]
+async fn prune_settled_keeps_a_needs_you_marked_done_item(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "marked", ItemState::Done, None, 9 * DAY).await;
+    put_settled(&desk, &clock, "plain", ItemState::Done, None, 9 * DAY).await;
+    desk.change(QUEUE, "marking", |record| {
+        record.needs_you.push("marked".to_string());
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 1);
+
+    assert_eq!(ids(&remote), ["marked"]);
+}
+
+#[gpui::test]
+async fn prune_settled_keeps_a_held_done_item(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "held", ItemState::Done, None, 9 * DAY).await;
+    put_settled(&desk, &clock, "free", ItemState::Done, None, 9 * DAY).await;
+    desk.change(QUEUE, "holding", |record| {
+        record.items[0].holder = Some(desk.engine().clone());
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 1);
+
+    assert_eq!(ids(&remote), ["held"]);
+}
+
+#[gpui::test]
+async fn prune_settled_removes_only_items_settled_more_than_the_keep_time_ago(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "exact", ItemState::Done, None, 7 * DAY).await;
+    put_settled(&desk, &clock, "over", ItemState::Done, None, 7 * DAY + 1).await;
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 1);
+
+    assert_eq!(ids(&remote), ["exact"]);
+}

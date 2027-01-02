@@ -276,7 +276,7 @@ pub(crate) fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
 pub const SETTLED_KEEP_SECONDS: u64 = 7 * 24 * 3600;
 
 /// For each item of `record`, in order, whether it is due for removal at `now`: done or closed,
-/// not held, ended (a stamp that parses) at least `keep_seconds` ago, and not owed a needs-you
+/// not held, ended (a stamp that parses) more than `keep_seconds` ago, and not owed a needs-you
 /// item. Only whole settled repair chains go: an item that is the subject of a kept item, or whose
 /// chain root is kept, stays.
 fn prunable(record: &QueueRecord, now: UnixSeconds, keep_seconds: u64) -> Vec<bool> {
@@ -292,7 +292,7 @@ fn prunable(record: &QueueRecord, now: UnixSeconds, keep_seconds: u64) -> Vec<bo
                     .ended
                     .as_ref()
                     .and_then(|ended| crate::triggers::parse_stamp(&ended.at))
-                    .is_some_and(|at| at.timestamp() <= cutoff)
+                    .is_some_and(|at| at.timestamp() < cutoff)
                 && !record.needs_you.contains(&item.id)
         })
         .collect();
@@ -314,7 +314,16 @@ fn prunable(record: &QueueRecord, now: UnixSeconds, keep_seconds: u64) -> Vec<bo
                         == Some(&item.id)
             });
             let root_kept = root_index(record, item).is_some_and(|root| !due[root]);
-            if subject_of_kept || root_kept {
+            let linked_by_kept = record.items.iter().enumerate().any(|(other, remote)| {
+                !due[other]
+                    && remote
+                        .item
+                        .after
+                        .iter()
+                        .chain(&remote.item.before)
+                        .any(|link| link.kind == LinkKind::Item && link.id == item.id)
+            });
+            if subject_of_kept || root_kept || linked_by_kept {
                 due[index] = false;
                 changed = true;
             }
@@ -1251,7 +1260,7 @@ impl RemoteQueueStore {
         Ok(deleted)
     }
 
-    /// Removes from `queue` the settled items that ended at least `keep_seconds` ago, and
+    /// Removes from `queue` the settled items that ended more than `keep_seconds` ago, and
     /// answers how many it removed ([`prunable`] says which): nothing is written when none is
     /// due. The tasks the removed fixes still hold are released first.
     pub async fn prune_settled(&self, queue: &str, keep_seconds: u64) -> Result<usize> {
@@ -1272,9 +1281,16 @@ impl RemoteQueueStore {
             return Ok(0);
         }
         self.release_held_of(&due).await;
+        let released: std::collections::HashSet<String> =
+            due.iter().map(|item| item.id.clone()).collect();
         let pruned = self
             .change(queue, "pruning", |record| {
-                let drop = prunable(record, now, keep_seconds);
+                // Only what the first read released: a later read may find more due.
+                let drop: Vec<bool> = prunable(record, now, keep_seconds)
+                    .into_iter()
+                    .zip(&record.items)
+                    .map(|(prune, remote)| prune && released.contains(&remote.item.id))
+                    .collect();
                 let count = drop.iter().filter(|prune| **prune).count();
                 let mut flags = drop.into_iter();
                 record.items.retain(|_| !flags.next().unwrap_or(false));
