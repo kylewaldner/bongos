@@ -38,6 +38,10 @@ pub struct PoolsStopSink {
     /// The hosted setting `approvals.unattended`: a question with no default is then not
     /// person-only.
     unattended_approvals: bool,
+    /// `SelfHealing::branch_fix_on()`: a fix continues on the task branch a stop left behind.
+    branch_fix: bool,
+    /// The hosted setting `self_healing.evidence_value_kib`: the most KiB of `failing_output`.
+    evidence_value_kib: u32,
 }
 
 impl PoolsStopSink {
@@ -48,6 +52,8 @@ impl PoolsStopSink {
             queues: queues.with_stops_kept(kept),
             queue: queue.into(),
             unattended_approvals: false,
+            branch_fix: false,
+            evidence_value_kib: SelfHealing::default().evidence_value_kib,
         }
     }
 
@@ -55,6 +61,32 @@ impl PoolsStopSink {
     pub fn with_unattended_approvals(mut self, unattended_approvals: bool) -> PoolsStopSink {
         self.unattended_approvals = unattended_approvals;
         self
+    }
+
+    /// The same sink, told whether fixes continue on task branches (`branch_fix_on()`) and how
+    /// many KiB of a stop's failing output its item keeps (`evidence_value_kib`).
+    pub fn with_branch_fix(mut self, branch_fix: bool, evidence_value_kib: u32) -> PoolsStopSink {
+        self.branch_fix = branch_fix;
+        self.evidence_value_kib = evidence_value_kib;
+        self
+    }
+
+    /// The sink `settings` make for `queue` over `queues`.
+    fn of_settings(
+        queues: Queues,
+        queue: &str,
+        settings: &SelfHealing,
+        unattended_approvals: bool,
+    ) -> PoolsStopSink {
+        PoolsStopSink::new(queues, queue, settings.stops_kept)
+            .with_unattended_approvals(unattended_approvals)
+            .with_branch_fix(settings.branch_fix_on(), settings.evidence_value_kib)
+    }
+
+    /// The branch rule: fixes continue on task branches, and the queues are on a remote
+    /// authority (a local store or a project of local lanes only files as before).
+    fn branch_rule(&self) -> bool {
+        self.branch_fix && self.queues.remote_engine().is_some()
     }
 
     /// The sink of the settings `settings`: `None` while self-healing is off or names no queue.
@@ -67,10 +99,12 @@ impl PoolsStopSink {
             return None;
         }
         let queue = settings.queue.as_deref()?;
-        Some(
-            PoolsStopSink::new(queues, queue, settings.stops_kept)
-                .with_unattended_approvals(unattended_approvals),
-        )
+        Some(PoolsStopSink::of_settings(
+            queues,
+            queue,
+            settings,
+            unattended_approvals,
+        ))
     }
 
     /// The fields of the item a stop is filed as (D3): those the stop knows.
@@ -93,6 +127,52 @@ impl PoolsStopSink {
             fields.insert("failing_tests".to_string(), tests);
         }
         fields.insert(DEDUPE_FIELD.to_string(), stop.signature());
+        fields
+    }
+
+    /// The fields of the item this sink files `stop` as: [`PoolsStopSink::fields`] and, under the
+    /// branch rule, the stop's task branch (`branch`, `snapshot`, `node`) and its `failing_output`
+    /// cut to `evidence_value_kib` KiB, each only when the queue declares it (so a fix queue
+    /// declared before these fields still takes the stop).
+    fn fields_of(&self, stop: &StopFacts) -> BTreeMap<String, String> {
+        let mut fields = Self::fields(stop);
+        if !self.branch_rule() {
+            return fields;
+        }
+        for (name, value) in Self::branch_fields(stop, self.evidence_value_kib) {
+            if self.queues.declares_field(&self.queue, &name) {
+                fields.insert(name, value);
+            }
+        }
+        fields
+    }
+
+    /// The branch fields of `stop`, with `failing_output` cut to `evidence_value_kib` KiB.
+    pub(crate) fn branch_fields(
+        stop: &StopFacts,
+        evidence_value_kib: u32,
+    ) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        if let Some(branch) = &stop.extra.branch {
+            for (name, value) in [
+                ("branch", Some(branch.branch.as_str())),
+                ("snapshot", branch.snapshot.as_deref()),
+                ("node", branch.node.as_deref()),
+            ] {
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
+                    fields.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+        if let Some(output) = stop.extra.failing_output.as_deref() {
+            let bound = usize::try_from(evidence_value_kib)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(1024);
+            fields.insert(
+                "failing_output".to_string(),
+                cut_on_char(output, bound).to_string(),
+            );
+        }
         fields
     }
 
@@ -165,14 +245,20 @@ impl PoolsStopSink {
                 stop_scope(facts.as_ref(), stop.task.as_deref(), graph_open),
             );
         }
+        let branch = if self.branch_rule() {
+            stop.extra.branch.as_ref()
+        } else {
+            None
+        };
         let seed = HealSeed {
             depth: STOP_DEPTH,
             person,
+            branch,
         };
         self.queues
             .push_shared_bidding(
                 &self.queue,
-                Self::fields(stop),
+                self.fields_of(stop),
                 None,
                 links,
                 FILED_BY,
@@ -194,6 +280,18 @@ impl PoolsStopSink {
             stops,
         }
     }
+}
+
+/// The longest start of `text` of at most `bound` bytes that ends on a char boundary.
+fn cut_on_char(text: &str, bound: usize) -> &str {
+    if text.len() <= bound {
+        return text;
+    }
+    let mut end = bound;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Blocks until the stop is filed, so a caller must not invoke it on the UI thread when the queue
@@ -270,8 +368,8 @@ impl PoolsHealBudget {
         };
         let queues = self.queues()?;
         let engine = heal_engine(&queues);
-        let sink = PoolsStopSink::new(queues, queue, self.settings.stops_kept)
-            .with_unattended_approvals(self.unattended_approvals);
+        let sink =
+            PoolsStopSink::of_settings(queues, &queue, &self.settings, self.unattended_approvals);
         let run = format!("heal-{}", bongos_work_model::new_id());
         let bid = HealBid {
             engine: &engine,

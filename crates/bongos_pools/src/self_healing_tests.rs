@@ -9,7 +9,9 @@ use bongos_hosted_model::SelfHealing;
 use bongos_hosted_model::healing::{
     Filed, HealBegin, HealBudget, HealClaim, HealthStop, StopFacts, StopSink, StopSource,
 };
-use bongos_pools_model::{ClaimBy, Item, ItemState, LinkKind, QUEUES_NAMESPACE, seq_key};
+use bongos_pools_model::{
+    ClaimBy, Item, ItemState, LinkKind, QUEUES_NAMESPACE, TaskBranch, seq_key,
+};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::authority::RetryPolicy;
 use gpui::TestAppContext;
@@ -451,6 +453,17 @@ fn remote_queues(
     name: &str,
     clock_of: &Clock,
 ) -> Queues {
+    remote_queues_over(bench_writer, remote, name, clock_of, FIXES)
+}
+
+/// [`remote_queues`] with the queues `text` declares.
+fn remote_queues_over(
+    bench_writer: &Arc<StateWriter>,
+    remote: &Arc<FakeRemote>,
+    name: &str,
+    clock_of: &Clock,
+    text: &str,
+) -> Queues {
     let clock_of = clock_of.clone();
     let store = Arc::new(RemoteQueueStore::new(
         engine(name),
@@ -462,7 +475,7 @@ fn remote_queues(
     ));
     let queues = RemoteQueues::default();
     queues.set("p", Some(store));
-    local_queues(bench_writer, FIXES).with_remote(queues.get("p"))
+    local_queues(bench_writer, text).with_remote(queues.get("p"))
 }
 
 fn record(remote: &FakeRemote) -> QueueRecord {
@@ -1004,4 +1017,238 @@ async fn two_engines_never_both_get_the_last_heal(cx: &mut TestAppContext) {
     assert!(record.items[0].holder.is_none());
     assert_eq!(record.items[0].item.state, ItemState::Open);
     assert!(record.items[0].item.claim.is_none());
+}
+
+/// [`FIXES`] that also declares the fields of a stop's task branch.
+fn branch_fixes() -> String {
+    FIXES.replace(
+        "failing_tests = { type = \"text\", optional = true } }",
+        "failing_tests = { type = \"text\", optional = true }, branch = { type = \"text\", optional = true }, snapshot = { type = \"text\", optional = true }, node = { type = \"text\", optional = true }, failing_output = { type = \"text\", optional = true } }",
+    )
+}
+
+/// The settings of a sink over `fixes` with fixes on task branches, keeping 1 KiB of output.
+fn branch_on() -> SelfHealing {
+    let mut settings = SelfHealing::on_for_tests("fixes").with_branch_fix();
+    settings.evidence_value_kib = 1;
+    settings
+}
+
+/// The task branch a run of `t1` left behind, at `snapshot`.
+fn task_branch(run: &str, snapshot: &str, discarded: Option<&str>) -> TaskBranch {
+    TaskBranch {
+        task: "t1".to_string(),
+        branch: "task/t1".to_string(),
+        base: Some("main".to_string()),
+        tip: format!("tip-{snapshot}"),
+        snapshot: Some(snapshot.to_string()),
+        node: Some("checks".to_string()),
+        run: run.to_string(),
+        discarded: discarded.map(str::to_string),
+    }
+}
+
+/// Output of 1601 bytes whose byte 1024 falls inside a two-byte char.
+fn long_output() -> String {
+    format!("a{}", "é".repeat(800))
+}
+
+/// A stop of `t1` that left `branch` behind, with [`long_output`] as its failing output.
+fn branch_stop(run: &str, branch: Option<TaskBranch>) -> StopFacts {
+    let mut facts = stop(run, Some("t1"), "build failed");
+    facts.extra.branch = branch;
+    facts.extra.failing_output = Some(long_output());
+    facts
+}
+
+/// A sink of `settings` over a remote authority `remote` seen from the engine `name`.
+fn remote_sink(
+    writer: &Arc<StateWriter>,
+    remote: &Arc<FakeRemote>,
+    name: &str,
+    clock_of: &Clock,
+    settings: &SelfHealing,
+) -> PoolsStopSink {
+    let queues = remote_queues_over(writer, remote, name, clock_of, &branch_fixes());
+    PoolsStopSink::from_settings(queues, settings, false).expect("self-healing is on")
+}
+
+/// The one item of the remote fix queue.
+fn remote_item(remote: &FakeRemote) -> Item {
+    let record = record(remote);
+    assert_eq!(record.items.len(), 1);
+    record.items[0].item.clone()
+}
+
+// Under the branch rule a stop that left a task branch files a new item holding the stop's
+// branch record, in the swap that files it, and the branch fields beside the others.
+#[gpui::test]
+async fn branch_stop_files_branch_record(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let sink = remote_sink(&bench.writer, &remote, "desk", &clock_of, &branch_on());
+    let branch = task_branch("run-1", "snap-1", None);
+
+    let filed = sink
+        .file_stop(&branch_stop("run-1", Some(branch.clone())))
+        .await
+        .unwrap();
+
+    assert!(filed.new);
+    let item = remote_item(&remote);
+    assert_eq!(item.healing.as_ref().unwrap().branch, Some(branch));
+    assert_eq!(item.fields["branch"], "task/t1");
+    assert_eq!(item.fields["snapshot"], "snap-1");
+    assert_eq!(item.fields["node"], "checks");
+    let output = &item.fields["failing_output"];
+    assert_eq!(output.len(), 1023, "cut to 1 KiB on a char boundary");
+    assert!(long_output().starts_with(output.as_str()));
+    assert!(
+        items(&bench.writer).is_empty(),
+        "nothing went to the local store"
+    );
+}
+
+// Stops of one signature fold into one item, and the branch record is the newest stop's: its
+// snapshot replaces the older one and its empty `discarded` clears the older reason. A stop with
+// no branch keeps the record. Of two racing filers the one whose swap applies last wins.
+#[gpui::test]
+async fn fold_keeps_newest_snapshot(cx: &mut TestAppContext) {
+    let desk_bench = bench();
+    let laptop_bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let desk = remote_sink(&desk_bench.writer, &remote, "desk", &clock_of, &branch_on());
+    let laptop = Arc::new(remote_sink(
+        &laptop_bench.writer,
+        &remote,
+        "laptop",
+        &clock_of,
+        &branch_on(),
+    ));
+
+    let first = task_branch("run-1", "snap-1", Some("the checks failed"));
+    desk.file_stop(&branch_stop("run-1", Some(first)))
+        .await
+        .unwrap();
+    let second = task_branch("run-2", "snap-2", None);
+    let folded = desk
+        .file_stop(&branch_stop("run-2", Some(second.clone())))
+        .await
+        .unwrap();
+
+    assert!(!folded.new, "the second stop folded");
+    let item = remote_item(&remote);
+    let healing = item.healing.as_ref().unwrap();
+    assert_eq!(healing.count, 2);
+    assert_eq!(healing.branch, Some(second.clone()));
+    assert_eq!(healing.branch.as_ref().unwrap().discarded, None);
+    assert_eq!(item.fields["snapshot"], "snap-2");
+
+    let mut plain = branch_stop("run-3", None);
+    plain.extra.failing_output = None;
+    desk.file_stop(&plain).await.unwrap();
+    let item = remote_item(&remote);
+    assert_eq!(item.healing.as_ref().unwrap().count, 3);
+    assert_eq!(item.healing.as_ref().unwrap().branch, Some(second));
+    assert_eq!(item.fields["snapshot"], "snap-2");
+
+    // The laptop reads first, but its swap is held until the desk's has landed: it is applied
+    // last, so its snapshot is the newest.
+    let open = remote.gate_next_swap(&cx.background_executor);
+    let racing = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        async move {
+            let late = task_branch("run-laptop", "snap-laptop", None);
+            laptop
+                .file_stop(&branch_stop("run-laptop", Some(late)))
+                .await
+        }
+    });
+    cx.run_until_parked();
+    desk.file_stop(&branch_stop(
+        "run-desk",
+        Some(task_branch("run-desk", "snap-desk", None)),
+    ))
+    .await
+    .unwrap();
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!racing.await.unwrap().new);
+
+    assert_eq!(remote.lost_swaps(), 1);
+    let item = remote_item(&remote);
+    let healing = item.healing.as_ref().unwrap();
+    assert_eq!(healing.count, 5);
+    assert_eq!(
+        healing.branch,
+        Some(task_branch("run-laptop", "snap-laptop", None))
+    );
+    assert_eq!(item.fields["snapshot"], "snap-laptop");
+}
+
+// With branch fixes off, or with the queues in a local store, the same stop files an item with no
+// branch record and the fields of today.
+#[gpui::test]
+async fn off_or_local_files_as_today(_cx: &mut TestAppContext) {
+    let facts = branch_stop("run-1", Some(task_branch("run-1", "snap-1", None)));
+    let today = PoolsStopSink::fields(&facts);
+    assert!(!today.contains_key("branch"));
+    assert!(!today.contains_key("failing_output"));
+
+    let remote_bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let mut off = branch_on();
+    off.branch_fix = false;
+    let sink = remote_sink(&remote_bench.writer, &remote, "desk", &clock_of, &off);
+    assert!(sink.file_stop(&facts).await.unwrap().new);
+    let item = remote_item(&remote);
+    assert_eq!(item.healing.as_ref().unwrap().branch, None);
+    assert_eq!(item.fields, today);
+
+    let local_bench = bench();
+    let text = branch_fixes();
+    let local = PoolsStopSink::from_settings(
+        local_queues(&local_bench.writer, &text),
+        &branch_on(),
+        false,
+    )
+    .unwrap();
+    assert!(local.file_stop(&facts).await.unwrap().new);
+    let stored = items(&local_bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].healing.as_ref().unwrap().branch, None);
+    assert_eq!(stored[0].fields, today);
+}
+
+// Under the rule the fields `bongos queue list` shows of the item hold the branch, the snapshot,
+// the node and the failing output; a queue that does not declare them still takes the stop.
+#[gpui::test]
+async fn queue_list_fields_show_branch(_cx: &mut TestAppContext) {
+    let desk_bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let sink = remote_sink(&desk_bench.writer, &remote, "desk", &clock_of, &branch_on());
+    let facts = branch_stop("run-1", Some(task_branch("run-1", "snap-1", None)));
+    sink.file_stop(&facts).await.unwrap();
+
+    let item = remote_item(&remote);
+    let listed: Vec<&str> = item.fields.keys().map(String::as_str).collect();
+    for name in crate::queues::BRANCH_FIELDS {
+        assert!(listed.contains(&name), "{name} is listed: {listed:?}");
+    }
+    let mut expected = PoolsStopSink::fields(&facts);
+    expected.extend(PoolsStopSink::branch_fields(&facts, 1));
+    assert_eq!(item.fields, expected);
+
+    let bare_bench = bench();
+    let bare_remote = Arc::new(FakeRemote::default());
+    let queues = remote_queues(&bare_bench.writer, &bare_remote, "desk", &clock_of);
+    let bare = PoolsStopSink::from_settings(queues, &branch_on(), false).unwrap();
+    bare.file_stop(&facts).await.unwrap();
+    let item = remote_item(&bare_remote);
+    assert_eq!(item.fields, PoolsStopSink::fields(&facts));
+    assert!(item.healing.as_ref().unwrap().branch.is_some());
 }

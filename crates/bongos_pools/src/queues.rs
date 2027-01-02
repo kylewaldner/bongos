@@ -56,9 +56,9 @@ use bongos_pools_model::{
     AttemptFacts, AttemptKind, Claim, ClaimBy, Ended, EnvironmentEnd, ExhaustReason,
     ExhaustedAction, Failure, FixWait, Item, ItemParts, ItemRefusal, ItemScrub, ItemStanding,
     ItemState, LinkKind, LostClass, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp,
-    UnattendedFrom, check_fields, classify, item_inputs, item_prefix, lane_fields, oldest_takeable,
-    parse_pulls, parse_pulls_entry, parse_queues, queue_unattended, scrub_item_parts, secret_field,
-    seq_key,
+    TaskBranch, UnattendedFrom, check_fields, classify, item_inputs, item_prefix, lane_fields,
+    oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues, queue_unattended,
+    scrub_item_parts, secret_field, seq_key,
 };
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
@@ -1477,6 +1477,10 @@ pub(crate) struct Dedupe<'a> {
 pub struct HealSeed<'a> {
     pub depth: u32,
     pub person: Option<&'a str>,
+    /// The task branch the stop's run left behind, when the fix continues on it: a new item
+    /// starts with it, and an item the stop folds into has its branch record replaced by it, in
+    /// the same write that files the stop. `None` leaves an item's branch record as it is.
+    pub branch: Option<&'a TaskBranch>,
 }
 
 /// A heal that begins with the push filing its stop: in the same write the item's `heals` count
@@ -1587,12 +1591,33 @@ impl Dedupe<'_> {
     /// first ([`add_links`]), so a self-link, a cycle or a state that takes no links is judged on
     /// the item folded into. A stop only a person can answer marks the item it folds into as
     /// the person's, so no pull or heal takes it any more; a plain stop never clears that mark.
+    /// A stop that carries a task branch replaces the item's branch record (the newest stop's
+    /// snapshot wins); one that carries none leaves it.
     pub(crate) fn add_stop(&self, into: &mut Item, fields: &BTreeMap<String, String>, at: &str) {
         bongos_pools_model::fold(into, fields, (&[], &[]), at, self.kept);
         if let Some(why) = self.seed.and_then(|seed| seed.person) {
             let healing = into.healing.get_or_insert_with(Default::default);
             if healing.person.is_none() {
                 healing.person = Some(why.to_string());
+            }
+        }
+        self.add_branch(into, Some(fields));
+    }
+
+    /// Puts the seed's task branch, when it has one, on `into`'s healing record and, when the
+    /// push's `fields` are given, makes `into`'s [`BRANCH_FIELDS`] those of the push, so the
+    /// listed fields show the branch record the item holds.
+    fn add_branch(&self, into: &mut Item, fields: Option<&BTreeMap<String, String>>) {
+        let Some(branch) = self.seed.and_then(|seed| seed.branch) else {
+            return;
+        };
+        into.healing.get_or_insert_with(Default::default).branch = Some(branch.clone());
+        if let Some(fields) = fields {
+            for name in BRANCH_FIELDS {
+                match fields.get(name) {
+                    Some(value) => into.fields.insert(name.to_string(), value.clone()),
+                    None => into.fields.remove(name),
+                };
             }
         }
     }
@@ -1615,8 +1640,13 @@ impl Dedupe<'_> {
             healing.depth = seed.depth;
             healing.person = seed.person.map(str::to_string);
         }
+        self.add_branch(pushed, None);
     }
 }
+
+/// The item fields that come with a stop's task branch: replaced together with the item's branch
+/// record when a stop carrying a branch folds into it.
+pub const BRANCH_FIELDS: [&str; 4] = ["branch", "snapshot", "node", "failing_output"];
 
 /// `fields` with every value scrubbed; the names stay.
 pub(crate) fn scrub_fields(
@@ -2188,6 +2218,14 @@ impl Queues {
         links: &Links,
     ) -> Result<(), PushRefused> {
         self.checked_decl(queue, fields, links).map(|_| ())
+    }
+
+    /// Whether `queue` is declared with an item field named `field`.
+    pub fn declares_field(&self, queue: &str, field: &str) -> bool {
+        self.parts
+            .book
+            .queue(&self.parts.project, queue)
+            .is_some_and(|decl| decl.item.iter().any(|declared| declared.name == field))
     }
 
     /// The field `queue` de-duplicates on: `Err` when the queue is not declared, `Ok(None)` when it
