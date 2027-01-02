@@ -2721,7 +2721,7 @@ pub(crate) fn begin_evidence(
         return Err(outcome.text());
     }
     let mut input = evidence_input(source);
-    input.created = decider.stamp(now);
+    input.created = decider.stamp(&source.last.run, now);
     let record = build_evidence(&input, scrub, healing.evidence_max_kib);
     match decider.begin(now, Some(&record), force) {
         EvidenceBegin::Skip(outcome) => Err(outcome.text()),

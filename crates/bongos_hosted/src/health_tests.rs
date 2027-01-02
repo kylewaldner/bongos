@@ -2334,7 +2334,7 @@ fn an_evidence_path_outside_the_evidence_records_is_never_deleted() {
             "fixes#1 done hosted/verify hosted/evidence tasks/t1 evidence-r1\n",
         )
         .put(hosted("verify"), "passed = true\n")
-        .put(evidence("r1"), &evidence_body(Some(60)))
+        .put(evidence("r1"), "evidence of r1")
         .0;
     let mut fake = healing_fake(&read);
     healing_pass().run(&mut fake, &read);
@@ -2975,14 +2975,9 @@ fn healing_deletes_an_unnamed_evidence_record_older_than_the_limit_and_keeps_a_r
 
     let report = healing_pass().run(&mut fake, &read);
 
-    assert_eq!(
-        fake.writes(),
-        vec![
-            delete_line(&evidence("bare")),
-            delete_line(&evidence("old"))
-        ]
-    );
+    assert_eq!(fake.writes(), vec![delete_line(&evidence("old"))]);
     assert!(fake.records.contains_key(&evidence("new")));
+    assert!(fake.records.contains_key(&evidence("bare")));
     assert!(
         has(&report, "deleted hosted/evidence-old: older than the limit"),
         "{report:?}"
@@ -3036,6 +3031,47 @@ fn healing_deletes_the_oldest_evidence_records_beyond_the_newest_kept() {
         .collect();
     assert_eq!(fake.writes(), deleted);
     assert_eq!(fake.records.len(), read.len() - extra);
+    assert!(
+        has(
+            &report,
+            "deleted hosted/evidence-r0000: beyond the newest 200"
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn healing_keeps_an_undated_evidence_record_no_item_names_while_under_the_cap() {
+    let read = sweep_read("", &[("bare", None), ("new", Some(60))]);
+    let mut fake = healing_fake(&read);
+
+    healing_pass().run(&mut fake, &read);
+
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+}
+
+#[test]
+fn healing_deletes_undated_evidence_records_first_when_over_the_cap() {
+    let extra = 3;
+    let total = crate::evidence::EVIDENCE_KEPT + extra;
+    let runs: Vec<String> = (0..total).map(|n| format!("r{n:04}")).collect();
+    // The first `extra` records are undated; the rest are recent and dated.
+    let records: Vec<(&str, Option<u64>)> = runs
+        .iter()
+        .enumerate()
+        .map(|(n, run)| (run.as_str(), (n >= extra).then_some(60 + n as u64)))
+        .collect();
+    let read = sweep_read("", &records);
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    let deleted: Vec<String> = runs[..extra]
+        .iter()
+        .map(|run| delete_line(&evidence(run)))
+        .collect();
+    assert_eq!(fake.writes(), deleted);
     assert!(
         has(
             &report,
