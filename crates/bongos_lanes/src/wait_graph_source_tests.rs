@@ -391,12 +391,14 @@ fn a_fix_hold_runs_first_and_an_exhausted_one_needs_a_person() {
     let live = only(WaitReason::Fix {
         fix: "fixes#3".to_string(),
         exhausted: false,
+        note: None,
     });
     assert_eq!(live.to, running("the fix runs first"));
     assert_eq!(live.kind, EdgeKind::Prerequisite);
     let exhausted = only(WaitReason::Fix {
         fix: "fixes#3".to_string(),
         exhausted: true,
+        note: None,
     });
     assert_eq!(exhausted.to, person("close or requeue fix fixes#3"));
 }

@@ -129,6 +129,8 @@ pub(crate) struct FakeEngine {
     pub(crate) limits: RefCell<BTreeMap<String, u32>>,
     /// The failure each failed run recorded.
     failures: RefCell<BTreeMap<String, String>>,
+    /// What each failed run tells of its attempt ([`FakeEngine::set_facts`]).
+    facts: RefCell<BTreeMap<String, bongos_pools_model::AttemptFacts>>,
     observers: RefCell<Vec<Rc<Observer>>>,
     /// While set, every cancel is refused.
     pub(crate) refuse_cancel: std::cell::Cell<bool>,
@@ -180,6 +182,10 @@ impl JobEngine for FakeEngine {
 
     fn run_failure(&self, run: &str) -> Option<String> {
         self.failures.borrow().get(run).cloned()
+    }
+
+    fn run_attempt_facts(&self, run: &str) -> Option<bongos_pools_model::AttemptFacts> {
+        self.facts.borrow().get(run).cloned()
     }
 
     fn observe(&self, f: Observer, _cx: &mut App) {
@@ -243,6 +249,11 @@ impl FakeEngine {
                 .borrow_mut()
                 .insert(run.to_string(), failure.to_string());
         }
+    }
+
+    /// Run `run`'s attempt facts are `facts` from now on.
+    pub(crate) fn set_facts(&self, run: &str, facts: bongos_pools_model::AttemptFacts) {
+        self.facts.borrow_mut().insert(run.to_string(), facts);
     }
 
     /// Every job start asked for, in order.

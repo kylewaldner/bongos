@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
@@ -168,6 +168,8 @@ struct Fake {
     reports_limits: bool,
     /// Every fix-queue item given back: queue, seq, holder, run id and why, in order.
     items_given_back: Vec<(String, u64, String, String, String)>,
+    /// The `now` of every retry sweep, in order.
+    sweeps: Vec<u64>,
 }
 
 /// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
@@ -446,6 +448,21 @@ impl HealthSeams for Fake {
             .collect())
     }
 
+    fn live_evidence(&mut self, _queue: &str, body: &str) -> Option<BTreeSet<String>> {
+        Some(
+            body.lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let _name = words.next()?;
+                    let state = words.next()?;
+                    (!["done", "closed"].contains(&state)).then_some(words)
+                })
+                .flatten()
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
     fn give_back_item(
         &mut self,
         queue: &str,
@@ -463,6 +480,11 @@ impl HealthSeams for Fake {
             why.to_string(),
         ));
         Ok(true)
+    }
+
+    fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, WriteError> {
+        self.sweeps.push(now);
+        Ok(Vec::new())
     }
 
     /// As the store's release: one swap of a record kept halted and held by `item`.
@@ -2434,6 +2456,29 @@ fn a_halt_fires_the_triggers_once_after_its_cede_self_healing_on_or_off() {
 }
 
 #[test]
+fn the_retry_sweep_runs_once_in_a_pass() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.run(&mut fake, &read);
+    assert_eq!(fake.sweeps, vec![NOW]);
+}
+
+#[test]
+fn the_retry_sweep_does_not_run_under_report() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = Fake::new(&read);
+    let mut pass = Pass::new(true);
+    pass.report_only = true;
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.run(&mut fake, &read);
+    assert!(fake.sweeps.is_empty());
+}
+
+#[test]
 fn a_halt_fires_nothing_with_health_actions_off_or_under_report() {
     for report_only in [false, true] {
         let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
@@ -2929,4 +2974,168 @@ fn a_give_back_of_the_top_level_tasks_claim_touches_no_work_ahead_record() {
         fake.log
     );
     assert_eq!(report.gave_back.len(), 1, "{report:?}");
+}
+
+// The sweep of old and surplus evidence records no live fix item names.
+
+/// An evidence record body made `age` seconds before [`NOW`]; `None` has no `created` field.
+fn evidence_body(age: Option<u64>) -> String {
+    match age {
+        Some(age) => format!("created = {}\nrun = \"x\"\n", NOW - age),
+        None => "run = \"x\"\n".to_string(),
+    }
+}
+
+fn sweep_read(queue: &str, evidence_records: &[(&str, Option<u64>)]) -> Records {
+    let mut read = Read::default()
+        .put(task("free"), "")
+        .put(queue_key(), queue);
+    for (run, age) in evidence_records {
+        read = read.put(evidence(run), &evidence_body(*age));
+    }
+    read.0
+}
+
+const OLD: u64 = crate::evidence::EVIDENCE_MAX_AGE_SECS + 1;
+
+#[test]
+fn healing_deletes_an_unnamed_evidence_record_older_than_the_limit_and_keeps_a_recent_one() {
+    let read = sweep_read("", &[("old", Some(OLD)), ("new", Some(60)), ("bare", None)]);
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.writes(), vec![delete_line(&evidence("old"))]);
+    assert!(fake.records.contains_key(&evidence("new")));
+    assert!(fake.records.contains_key(&evidence("bare")));
+    assert!(
+        has(&report, "deleted hosted/evidence-old: older than the limit"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn healing_keeps_an_old_evidence_record_a_live_item_names() {
+    let read = sweep_read(
+        "fixes#1 open hosted/evidence-a\nfixes#2 claimed hosted/evidence-b\nfixes#3 exhausted hosted/evidence-c\nfixes#4 done hosted/evidence-d\n",
+        &[
+            ("a", Some(OLD)),
+            ("b", Some(OLD)),
+            ("c", None),
+            ("d", Some(OLD)),
+            ("e", Some(OLD)),
+        ],
+    );
+    let mut fake = healing_fake(&read);
+
+    healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec![delete_line(&evidence("d")), delete_line(&evidence("e"))]
+    );
+    for kept in ["a", "b", "c"] {
+        assert!(fake.records.contains_key(&evidence(kept)), "{kept}");
+    }
+}
+
+#[test]
+fn healing_deletes_the_oldest_evidence_records_beyond_the_newest_kept() {
+    let extra = 5;
+    let total = crate::evidence::EVIDENCE_KEPT + extra;
+    let runs: Vec<String> = (0..total).map(|n| format!("r{n:04}")).collect();
+    // `r0000` is the oldest, a minute apart.
+    let records: Vec<(&str, Option<u64>)> = runs
+        .iter()
+        .enumerate()
+        .map(|(n, run)| (run.as_str(), Some(60 + (total - n) as u64 * 60)))
+        .collect();
+    let read = sweep_read("", &records);
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    let deleted: Vec<String> = runs[..extra]
+        .iter()
+        .map(|run| delete_line(&evidence(run)))
+        .collect();
+    assert_eq!(fake.writes(), deleted);
+    assert_eq!(fake.records.len(), read.len() - extra);
+    assert!(
+        has(
+            &report,
+            "deleted hosted/evidence-r0000: beyond the newest 200"
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn healing_keeps_an_undated_evidence_record_no_item_names_while_under_the_cap() {
+    let read = sweep_read("", &[("bare", None), ("new", Some(60))]);
+    let mut fake = healing_fake(&read);
+
+    healing_pass().run(&mut fake, &read);
+
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+}
+
+#[test]
+fn healing_deletes_undated_evidence_records_first_when_over_the_cap() {
+    let extra = 3;
+    let total = crate::evidence::EVIDENCE_KEPT + extra;
+    let runs: Vec<String> = (0..total).map(|n| format!("r{n:04}")).collect();
+    // The first `extra` records are undated; the rest are recent and dated.
+    let records: Vec<(&str, Option<u64>)> = runs
+        .iter()
+        .enumerate()
+        .map(|(n, run)| (run.as_str(), (n >= extra).then_some(60 + n as u64)))
+        .collect();
+    let read = sweep_read("", &records);
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    let deleted: Vec<String> = runs[..extra]
+        .iter()
+        .map(|run| delete_line(&evidence(run)))
+        .collect();
+    assert_eq!(fake.writes(), deleted);
+    assert!(
+        has(
+            &report,
+            "deleted hosted/evidence-r0000: beyond the newest 200"
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn healing_report_only_says_it_would_delete_old_evidence_and_deletes_nothing() {
+    let read = sweep_read("", &[("old", Some(OLD))]);
+    let mut fake = healing_fake(&read);
+    let mut pass = healing_pass();
+    pass.report_only = true;
+
+    let report = pass.run(&mut fake, &read);
+
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+    assert!(
+        has(&report, "would delete hosted/evidence-old"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn healing_with_no_queue_record_deletes_no_evidence() {
+    let mut read = sweep_read("", &[("old", Some(OLD))]);
+    read.remove(&queue_key());
+    let mut fake = healing_fake(&read);
+
+    healing_pass().run(&mut fake, &read);
+
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
 }

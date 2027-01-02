@@ -2109,6 +2109,20 @@ pub async fn release_held(
     Ok(written)
 }
 
+/// Whether the task record `body` is kept halted with its note held by the fix item `item`: the
+/// record [`release_held`] would write. A body that does not parse is not.
+pub fn halted_held_by(body: &str, item: &str) -> bool {
+    toml::from_str::<TaskClaim>(body).is_ok_and(|claim| {
+        claim
+            .kept()
+            .is_some_and(|kept| kept.state == OwnerState::Halted)
+            && claim
+                .note
+                .as_ref()
+                .is_some_and(|note| note.held_by.as_deref() == Some(item))
+    })
+}
+
 /// Whether `task`'s record is one nobody owns, kept halted and held by no fix item: what a lane
 /// that halted and was stopped leaves when it released its claim before the job's give-back read
 /// it (a fresh read).
