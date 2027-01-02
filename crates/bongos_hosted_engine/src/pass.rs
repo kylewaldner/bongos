@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::plan::load;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
 use bongos_hosted::checkouts::Repository;
@@ -15,10 +16,10 @@ use bongos_lanes::github_host::{
     ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, PassState, PassTriggersRequest,
     QUEUES_DEFINITIONS_FILE, ambient_actions_options, definitions_text_at, fix_items_of,
     hosted_explain, hosted_read_async, hosted_settings_read, hosted_settings_shown, in_transaction,
-    item_give_back_hook, job_budget_async, load, pass_holds_hook, pass_queues_hook,
-    pass_triggers_hook, pass_watch_hook, plan_settings_async, publish_hosted_view, stop_sink,
-    stop_triggers, task_facts, triggers_text_at, watch_hosted_settings, watcher_files_at,
-    with_record_results, workflow_repository,
+    item_give_back_hook, job_budget_async, pass_holds_hook, pass_queues_hook, pass_triggers_hook,
+    pass_watch_hook, plan_settings_async, publish_hosted_view, stop_sink, stop_triggers,
+    task_facts, triggers_text_at, watch_hosted_settings, watcher_files_at, with_record_results,
+    workflow_repository,
 };
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
