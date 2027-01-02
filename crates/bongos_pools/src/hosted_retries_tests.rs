@@ -540,3 +540,442 @@ async fn retry_on_definitions_off_starts_no_definitions_round(_cx: &mut TestAppC
     assert_eq!(record(&remote), before);
     assert_eq!(remote.swaps(), 0, "nothing written");
 }
+
+async fn sweep_now(
+    remote: &Arc<FakeRemote>,
+    definitions: &DefinitionsAt,
+    settings: &SelfHealing,
+    own_release: Option<&str>,
+    now: u64,
+) -> Vec<String> {
+    sweep(
+        &dispatcher(remote, "dispatcher"),
+        Some(definitions),
+        settings,
+        own_release,
+        now,
+    )
+    .await
+    .unwrap()
+}
+
+/// Unix seconds of the scheduled round after `rounds` rounds, for a chain that ended at `at`, as
+/// the exhaustion writes it.
+fn due(settings: &SelfHealing, rounds: u32, at: u64) -> u64 {
+    let minutes = bongos_pools_model::retry::delay(
+        u64::from(settings.retry_first_delay_minutes),
+        u64::from(settings.retry_factor),
+        rounds,
+    );
+    at + minutes * 60
+}
+
+/// Exhausts the root again under `under` at `at`, writing its record as the exhaustion does: the
+/// next scheduled round while rounds are left (a park only while both change switches are off),
+/// and spent when no round of either kind is left.
+fn exhaust_again(remote: &FakeRemote, settings: &SelfHealing, under: Under, park: bool, at: u64) {
+    let mut after = record(remote);
+    let root = after
+        .items
+        .iter_mut()
+        .find(|remote| remote.item.id == "root")
+        .unwrap();
+    root.item.state = ItemState::Exhausted;
+    root.item.attempts = 3;
+    let retry = root.item.healing.as_mut().unwrap().retry.as_mut().unwrap();
+    retry.under = Some(under);
+    let changes = settings.retry_on_release || settings.retry_on_definitions;
+    let scheduled = (!park || !changes) && retry.rounds < settings.retry_rounds;
+    retry.next_at = scheduled.then(|| due(settings, retry.rounds, at));
+    let change_left = changes && retry.change_rounds < settings.change_rounds;
+    retry.spent = retry.next_at.is_none() && !change_left;
+    remote.put(queue_key(QUEUE).unwrap(), &toml::to_string(&after).unwrap());
+}
+
+/// A root exhausted under [`OLD`] at [`NOW`] with no round run yet, its first scheduled round
+/// due as `settings` schedule it.
+fn first_exhausted(settings: &SelfHealing) -> QueueRecord {
+    chain(Retry {
+        under: Some(under(OLD)),
+        next_at: Some(due(settings, 0, NOW)),
+        ..Retry::default()
+    })
+}
+
+fn at_stamp(now: u64) -> String {
+    crate::triggers::stamp(&chrono::DateTime::<Utc>::from_timestamp(now as i64, 0).unwrap())
+}
+
+#[gpui::test]
+async fn a_root_retries_at_each_delay_and_stops_after_the_last_scheduled_round(
+    _cx: &mut TestAppContext,
+) {
+    let settings = settings();
+    assert_eq!(settings.retry_rounds, 4);
+    let remote = remote_with(&first_exhausted(&settings));
+    let mut next = due(&settings, 0, NOW);
+    for round in 1..=settings.retry_rounds {
+        let swaps = remote.swaps();
+        assert!(
+            sweep_now(&remote, &definitions(), &settings, Some(OLD), next - 1)
+                .await
+                .is_empty(),
+            "round {round} waits for its time"
+        );
+        assert_eq!(remote.swaps(), swaps, "nothing written before the time");
+
+        let lines = sweep_now(&remote, &definitions(), &settings, Some(OLD), next).await;
+        assert_eq!(
+            lines,
+            [format!("retried fixes#1 after scheduled round {round}")]
+        );
+        let after = record(&remote);
+        let root = found(&after, "root");
+        assert_eq!((root.state, root.attempts), (ItemState::Open, 0));
+        let retry = retry_of(&after);
+        assert_eq!(retry.rounds, round);
+        assert_eq!(
+            retry.change_rounds, 0,
+            "a scheduled round is no change round"
+        );
+        assert_eq!(retry.next_at, None);
+        assert!(!retry.spent);
+        assert_eq!(retry.round_release.as_deref(), Some(OLD));
+        assert_eq!(
+            retry.retried,
+            Some(Retried::Schedule {
+                round,
+                at: at_stamp(next),
+            })
+        );
+        if round == 1 {
+            let repair = found(&after, "repair");
+            assert_eq!(repair.state, ItemState::Closed);
+            assert_eq!(
+                repair.ended.unwrap().why,
+                "superseded by the round after scheduled round 1"
+            );
+        }
+
+        // The round runs a while and exhausts again; the next round waits the next delay.
+        let ended = next + 600;
+        exhaust_again(&remote, &settings, under(OLD), false, ended);
+        if round < settings.retry_rounds {
+            next = due(&settings, round, ended);
+            assert_eq!(retry_of(&record(&remote)).next_at, Some(next));
+        }
+    }
+    let after = record(&remote);
+    assert_eq!(retry_of(&after).next_at, None, "every scheduled round ran");
+    let swaps = remote.swaps();
+    assert!(
+        sweep_now(
+            &remote,
+            &definitions(),
+            &settings,
+            Some(OLD),
+            next + 10_000_000
+        )
+        .await
+        .is_empty()
+    );
+    assert_eq!(record(&remote), after);
+    assert_eq!(remote.swaps(), swaps, "nothing written");
+}
+
+#[gpui::test]
+async fn a_round_that_exhausts_again_waits_the_next_delay(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let remote = remote_with(&first_exhausted(&settings));
+    let first = due(&settings, 0, NOW);
+    assert_eq!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .len(),
+        1
+    );
+    exhaust_again(&remote, &settings, under(OLD), false, first);
+    let second = due(&settings, 1, first);
+    assert_eq!(
+        second - first,
+        2 * (first - NOW),
+        "the delay grows by the factor"
+    );
+
+    // Neither the old time again nor just before the new one starts a round.
+    for now in [first, first + (first - NOW), second - 1] {
+        assert!(
+            sweep_now(&remote, &definitions(), &settings, Some(OLD), now)
+                .await
+                .is_empty(),
+            "{now}"
+        );
+    }
+    assert_eq!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), second).await,
+        ["retried fixes#1 after scheduled round 2"]
+    );
+    assert_eq!(retry_of(&record(&remote)).rounds, 2);
+}
+
+#[gpui::test]
+async fn the_same_next_at_never_starts_two_rounds(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let first = due(&settings, 0, NOW);
+
+    // Two sweeps at the same time: the second finds the root open.
+    let remote = remote_with(&first_exhausted(&settings));
+    assert_eq!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .len(),
+        1
+    );
+    let after = record(&remote);
+    assert!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .is_empty()
+    );
+    assert_eq!(record(&remote), after);
+
+    // Another dispatcher starts the round between this one's read and its swap.
+    let remote = remote_with(&first_exhausted(&settings));
+    let other = Arc::new(dispatcher(&remote, "other"));
+    remote.before_next_swap({
+        let other = other.clone();
+        let settings = settings.clone();
+        move || {
+            let lines = futures::FutureExt::now_or_never(sweep(
+                &other,
+                Some(&definitions()),
+                &settings,
+                Some(OLD),
+                first,
+            ))
+            .expect("the remote answers at once")
+            .unwrap();
+            assert_eq!(lines.len(), 1);
+        }
+    });
+    assert!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .is_empty()
+    );
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(retry_of(&record(&remote)).rounds, 1, "one round counted");
+
+    // The record changed only its schedule since the read (a stale read): the re-check sees
+    // another next_at and starts nothing.
+    let remote = remote_with(&first_exhausted(&settings));
+    let later = {
+        let mut later = first_exhausted(&settings);
+        later.items[0]
+            .item
+            .healing
+            .as_mut()
+            .unwrap()
+            .retry
+            .as_mut()
+            .unwrap()
+            .next_at = Some(first + 60);
+        later
+    };
+    remote.before_next_swap({
+        let remote = remote.clone();
+        let later = later.clone();
+        move || remote.put(queue_key(QUEUE).unwrap(), &toml::to_string(&later).unwrap())
+    });
+    assert!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .is_empty()
+    );
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(record(&remote), later, "nothing started");
+}
+
+#[gpui::test]
+async fn no_scheduled_rounds_or_no_next_at_never_schedules(_cx: &mut TestAppContext) {
+    let none = SelfHealing {
+        retry_rounds: 0,
+        ..settings()
+    };
+    let before = chain(Retry {
+        under: Some(under(OLD)),
+        next_at: Some(NOW),
+        ..Retry::default()
+    });
+    let spent = SelfHealing {
+        retry_rounds: 1,
+        ..settings()
+    };
+    let ran = chain(Retry {
+        under: Some(under(OLD)),
+        rounds: 1,
+        next_at: Some(NOW),
+        ..Retry::default()
+    });
+    let unscheduled = chain(Retry {
+        under: Some(under(OLD)),
+        ..Retry::default()
+    });
+    for (settings, before) in [(none, before), (spent, ran), (settings(), unscheduled)] {
+        let remote = remote_with(&before);
+        assert!(
+            sweep_now(
+                &remote,
+                &definitions(),
+                &settings,
+                Some(OLD),
+                NOW + 10_000_000
+            )
+            .await
+            .is_empty()
+        );
+        assert_eq!(record(&remote), before);
+        assert_eq!(remote.swaps(), 0, "nothing written");
+    }
+}
+
+/// A chain parked by a diagnosis of the engine, exhausted under [`OLD`] at [`NOW`] as `settings`
+/// schedule a park.
+fn parked_chain(settings: &SelfHealing) -> Arc<FakeRemote> {
+    let remote = remote_with(&chain(Retry {
+        reason: bongos_pools_model::ExhaustReason::Diagnosis {
+            target: bongos_pools_model::Target::Engine,
+            filed: None,
+        },
+        ..Retry::default()
+    }));
+    exhaust_again(&remote, settings, under(OLD), true, NOW);
+    remote
+}
+
+#[gpui::test]
+async fn a_parked_root_rounds_at_its_next_at_only_while_both_change_switches_are_off(
+    _cx: &mut TestAppContext,
+) {
+    let off = SelfHealing {
+        retry_on_release: false,
+        retry_on_definitions: false,
+        ..settings()
+    };
+    let remote = parked_chain(&off);
+    let next = due(&off, 0, NOW);
+    assert_eq!(retry_of(&record(&remote)).next_at, Some(next));
+    assert!(
+        sweep_now(&remote, &changed(), &off, Some(NEW), next - 1)
+            .await
+            .is_empty(),
+        "a change starts nothing with both switches off"
+    );
+    assert_eq!(
+        sweep_now(&remote, &changed(), &off, Some(NEW), next).await,
+        ["retried fixes#1 after scheduled round 1"]
+    );
+
+    let release_only = SelfHealing {
+        retry_on_definitions: false,
+        ..settings()
+    };
+    let definitions_only = SelfHealing {
+        retry_on_release: false,
+        ..settings()
+    };
+    for (settings, line) in [
+        (release_only, "retried fixes#1 after release 0.44.0"),
+        (
+            definitions_only,
+            "retried fixes#1 after definitions 5eed5ee",
+        ),
+    ] {
+        let remote = parked_chain(&settings);
+        let before = record(&remote);
+        assert_eq!(
+            retry_of(&before).next_at,
+            None,
+            "the park waits for a change"
+        );
+        assert!(
+            sweep_now(
+                &remote,
+                &definitions(),
+                &settings,
+                Some(OLD),
+                NOW + 10_000_000
+            )
+            .await
+            .is_empty()
+        );
+        assert_eq!(record(&remote), before);
+        assert_eq!(
+            sweep_now(&remote, &changed(), &settings, Some(NEW), NOW + 10_000_000).await,
+            [line]
+        );
+    }
+}
+
+#[gpui::test]
+async fn fifty_passes_start_at_most_the_scheduled_and_change_rounds(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let remote = remote_with(&first_exhausted(&settings));
+    let mut now = NOW;
+    let mut started = 0;
+    for pass in 0..50u32 {
+        // Every pass runs a newer release at a new tree, so a change is always there to round on.
+        now += 100_000;
+        let release = format!("0.{}.0", 44 + pass);
+        let definitions = DefinitionsAt {
+            commit: format!("c{pass:015}"),
+            tree: format!("7{pass:015}"),
+        };
+        let lines = sweep_now(&remote, &definitions, &settings, Some(&release), now).await;
+        assert!(lines.len() <= 1, "one round per sweep: {lines:?}");
+        if !lines.is_empty() {
+            started += 1;
+            exhaust_again(
+                &remote,
+                &settings,
+                Under {
+                    release: Some(release),
+                    commit: Some(definitions.commit),
+                    tree: Some(definitions.tree),
+                },
+                false,
+                now + 600,
+            );
+        }
+    }
+    assert_eq!(started, settings.retry_rounds + settings.change_rounds);
+    let retry = retry_of(&record(&remote));
+    assert_eq!(
+        (retry.rounds, retry.change_rounds),
+        (settings.retry_rounds, settings.change_rounds)
+    );
+    assert!(retry.spent);
+}
+
+#[gpui::test]
+async fn a_failed_swap_leaves_next_at_so_the_next_pass_rounds(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let before = first_exhausted(&settings);
+    let remote = remote_with(&before);
+    let first = due(&settings, 0, NOW);
+    remote.before_next_swap({
+        let remote = remote.clone();
+        move || remote.set_unreachable(true)
+    });
+    assert!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first)
+            .await
+            .is_empty()
+    );
+    remote.set_unreachable(false);
+    assert_eq!(record(&remote), before, "the schedule is left");
+    assert_eq!(
+        sweep_now(&remote, &definitions(), &settings, Some(OLD), first + 60).await,
+        ["retried fixes#1 after scheduled round 1"]
+    );
+}
