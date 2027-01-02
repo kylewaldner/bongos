@@ -19,8 +19,8 @@ use crate::consent::Grant;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
 use crate::dispatch_agent::node_worktree;
 use crate::lifecycle::definition_copy_dir;
+use crate::present::run_view::try_dir;
 use crate::process::ProcessRecord;
-use crate::run_view::try_dir;
 use crate::runner_program::{
     Clock, Interpreter, PollPlan, ProgramCaps, ProgramNode, ProgramRunner, SandboxProbe,
 };
@@ -92,7 +92,7 @@ pub(crate) fn program_settings_in(
     let mut scope = crate::task_link::prompt_scope(inputs);
     crate::dispatch_agent::add_results(&mut scope, state, attempt_dir);
     if let Some(run_dir) = run_dir {
-        crate::documents_view::add_run_view_to_scope(&mut scope, run_dir);
+        crate::present::documents_view::add_run_view_to_scope(&mut scope, run_dir);
     }
     expand_with(with, &scope, false).unwrap_or_else(|_| with.clone())
 }
@@ -317,7 +317,7 @@ impl NodeKind for ProgramNodes {
             // The lane's named directories are the only ones a program writes besides its tree and
             // scratch.
             declared_dirs: binding.setup.writable_dirs(),
-            read_roots: crate::documents_view::run_read_roots(&binding.run_dir),
+            read_roots: crate::present::documents_view::run_read_roots(&binding.run_dir),
             tree_access: tree_access(binding),
             tree_git,
             host_git,
