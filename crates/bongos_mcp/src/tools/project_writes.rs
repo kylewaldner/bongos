@@ -53,8 +53,7 @@ pub trait ProjectWriter {
 impl ProjectWriter for WorkflowEngine {
     fn worktree(&self, run: &str, node: &NodeKey) -> Result<PathBuf, String> {
         let binding = self
-            .lifecycle()
-            .binding(run)
+            .read(|view| view.binding(run))
             .ok_or_else(|| format!("{run} is not a loaded run"))?;
         let Some((fan, index)) = node.branch.last().filter(|_| !binding.setup.branchless()) else {
             return Ok(binding.worktree.path);

@@ -154,7 +154,7 @@ async fn graph_rebalance_starts_the_project_rebalancer_on_a_snapshot_of_master(
             .await
             .unwrap();
         assert_eq!(outcome.workflow, "rebalance");
-        let lifecycle = engine.lifecycle();
+        let lifecycle = engine.test_lifecycle();
         let record = lifecycle.record(&outcome.run_id).unwrap();
         assert_eq!(record.started_by, started_by);
         assert_eq!(

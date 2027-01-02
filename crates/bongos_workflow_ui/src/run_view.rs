@@ -840,7 +840,7 @@ pub fn focus_run(
     let Some(engine) = WorkflowEngine::ensure(cx) else {
         return;
     };
-    let known = engine.lifecycle().shown(id).is_some();
+    let known = engine.read(|view| view.shown(id).is_some());
     if known {
         show(engine, id.to_string(), workspace, window, cx);
     } else {
@@ -889,10 +889,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
         show(engine, run, workspace, window, cx);
     });
     on_run::<workflow::OpenRunWorktree>(workspace, |engine, run, workspace, window, cx| {
-        let path = engine
-            .lifecycle()
-            .shown(&run)
-            .map(|run| run.worktree().path.clone());
+        let path = engine.read(|view| view.shown(&run).map(|run| run.worktree().path.clone()));
         match path {
             Some(path) => open_worktree(path, window, cx),
             None => show_toast(workspace, "The run has no worktree".to_string(), cx),
@@ -971,15 +968,14 @@ fn show_tool_policy(
         return;
     }
     let (definition, attempt, state) = {
-        let lifecycle = engine.lifecycle();
-        match lifecycle.shown(&run) {
+        engine.read(|view| match view.shown(&run) {
             Some(shown) => (
                 shown.definition().cloned(),
                 Some(shown.attempt_dir()),
                 Some(shown.into_state()),
             ),
             None => (None, None, None),
-        }
+        })
     };
     let (Some(definition), Some(state), Some(attempt)) = (definition, state, attempt) else {
         show_toast(workspace, no_such_run(&run), cx);
@@ -1000,14 +996,13 @@ fn show_diff(
     cx: &mut Context<Workspace>,
 ) {
     let (worktree, task_branch) = {
-        let lifecycle = engine.lifecycle();
-        match lifecycle.shown(&run) {
+        engine.read(|view| match view.shown(&run) {
             Some(shown) => (
                 Some(shown.worktree().clone()),
                 shown.task_checkout().branch.clone(),
             ),
             None => (None, None),
-        }
+        })
     };
     let (Some(worktree), Some(task_branch)) = (worktree, task_branch) else {
         show_toast(

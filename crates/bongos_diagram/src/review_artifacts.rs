@@ -130,7 +130,7 @@ pub fn convert_draft(
 ) -> Result<(), Vec<String>> {
     let ran = cx
         .try_global::<WorkflowEngine>()
-        .and_then(|engine| engine.lifecycle().state(run))
+        .and_then(|engine| engine.read(|view| view.state(run)))
         .is_some_and(|state| {
             state
                 .finished
@@ -164,7 +164,7 @@ fn on_event(event: &WorkflowEvent, cx: &mut App) {
     }
     let Some(workflow) = cx
         .try_global::<WorkflowEngine>()
-        .and_then(|engine| engine.lifecycle().record(run).map(|r| r.workflow.clone()))
+        .and_then(|engine| engine.read(|view| view.record(run).map(|r| r.workflow.clone())))
     else {
         return;
     };

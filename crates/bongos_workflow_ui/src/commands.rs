@@ -655,10 +655,10 @@ fn judge_halted_run(in_view: Option<&str>, task_id: Option<&str>, cx: &mut App) 
         Some(run) => run.to_string(),
         None => engine.active_run_id(task_id?)?,
     };
-    let halted = engine
-        .lifecycle()
-        .shown(&run)
-        .is_some_and(|run| run.state().judge_halt().is_some());
+    let halted = engine.read(|view| {
+        view.shown(&run)
+            .is_some_and(|run| run.state().judge_halt().is_some())
+    });
     halted.then_some(run)
 }
 
