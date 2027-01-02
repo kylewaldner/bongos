@@ -10,7 +10,7 @@ use gpui::{App, BorrowAppContext as _, Task, TestAppContext};
 
 use super::task_link_tests::{auto_runner, linked};
 use super::*;
-use crate::runs_panel::RunRow;
+use crate::present::runs_panel::RunRow;
 use crate::start_preflight::{ProjectId, StartPreflight, StartPreflights};
 
 const REFUSAL: &str = "drive 'fast' is not mounted\nprobe nightly failed\ntool cargo is missing";
@@ -177,10 +177,14 @@ fn the_row_and_the_view_of_a_refused_run_say_why(cx: &mut TestAppContext) {
     assert_eq!(row.status_text(), summary);
     assert!(row.text().starts_with(summary));
 
-    let data =
-        crate::run_view::RunData::of(&linked.engine, &run, Limits::default().session_limit())
-            .unwrap();
-    let text = crate::run_view::Snapshot::build(&data, None).text(crate::run_view::Mode::List);
+    let data = crate::present::run_view::RunData::of(
+        &linked.engine,
+        &run,
+        Limits::default().session_limit(),
+    )
+    .unwrap();
+    let text = crate::present::run_view::Snapshot::build(&data, None)
+        .text(crate::present::run_view::Mode::List);
     assert!(text.contains(summary), "{text}");
     for problem in REFUSAL.lines() {
         assert!(text.contains(&format!("problem: {problem}")), "{text}");
@@ -292,7 +296,7 @@ fn a_headless_start_takes_the_unattended_flag_and_prints_the_summary_line_first(
         crate::SummaryChoices::register(
             crate::remote::UNATTENDED_CHOICE,
             |preview, _| {
-                Some(crate::summary::StartChoice {
+                Some(crate::present::summary::StartChoice {
                     label: "unattended".to_string(),
                     value: preview.toggled.unwrap_or(true),
                     source_text: match preview.toggled {
