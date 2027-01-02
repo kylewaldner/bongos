@@ -20,9 +20,11 @@ use crate::PlanSettings;
 use crate::job_setup::{preflight, prepare};
 use crate::job_verbs::pick_under_budget;
 use crate::plan::{load_at, plan_from_files};
-use crate::test_support::hosted::{GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project};
+use crate::test_support::hosted::{
+    GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project, set_runner_preflight,
+};
 use crate::view::hosted_view;
-use bongos_lanes::github_host::{RunnerPreflight, publish_hosted_view, set_runner_preflight};
+use bongos_lanes::github_host::publish_hosted_view;
 
 #[gpui::test]
 async fn preflight_and_prepare_refuse_under_local_authority(cx: &mut TestAppContext) {
@@ -48,12 +50,12 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
 
     // One that passes, for this project.
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let passes: RunnerPreflight = {
+    let passes = {
         let seen = seen.clone();
-        Rc::new(move |project, _| {
+        move |project: &str, _: &mut gpui::App| {
             seen.borrow_mut().push(project.to_string());
             Task::ready(Ok(()))
-        })
+        }
     };
     cx.update(|cx| set_runner_preflight(passes, cx));
     let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
@@ -61,8 +63,7 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
     assert_eq!(*seen.borrow(), ["project-1"]);
 
     // One that fails: its problems are the error.
-    let fails: RunnerPreflight =
-        Rc::new(|_, _| Task::ready(Err("gh is not installed".to_string())));
+    let fails = |_: &str, _: &mut gpui::App| Task::ready(Err("gh is not installed".to_string()));
     cx.update(|cx| set_runner_preflight(fails, cx));
     let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
     assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
