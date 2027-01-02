@@ -7,6 +7,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use bongos_workflow_model::definition::{AgentKind, NodeKind as DefinitionKind};
 use bongos_workflow_model::unsandboxed::{self, Mode};
@@ -16,12 +17,12 @@ use crate::agent_confinement::AgentConfinementSettings;
 use crate::dispatch_agent::AgentNodes;
 use crate::dispatch_program::ProgramNodes;
 use crate::lifecycle::agent_of;
-use crate::process::{NodeProcess, ProcessRecord, stop_all};
+use crate::process::{NodeProcess, ProcessRecord};
 use crate::reports::Deletions;
 use crate::runner_claude::{AgentDefaults, ClaudeCli};
 use crate::runner_program::{Interpreter, ProgramSettings};
 use crate::runtime::{Finish, NodeStart, ProcessOutput, ProcessRequest, RunBinding, Runner};
-use crate::supervisor::TryRef;
+use crate::supervisor::{TryEntry, TryRef, TryTable};
 use crate::worktrees::{self, Git, GitError, RunWorktree, branch_worktree_path};
 use bongos_workflow_model::scheduler::Branch;
 
@@ -178,7 +179,7 @@ pub struct AppRunner {
     /// The git that merges fan-out branches at their joins.
     git: Git,
     /// The verification processes running ([`Runner::start_process`]).
-    processes: Vec<ProcessTry>,
+    processes: TryTable<ProcessTry, NodeProcess>,
 }
 
 /// A verification process running, its output going to `output` in the attempt directory.
@@ -186,8 +187,17 @@ struct ProcessTry {
     run: String,
     key: NodeKey,
     try_number: u32,
-    process: NodeProcess,
     output: PathBuf,
+}
+
+impl TryEntry for ProcessTry {
+    fn run(&self) -> &str {
+        &self.run
+    }
+
+    fn key(&self) -> &NodeKey {
+        &self.key
+    }
 }
 
 /// The most of a verification process's output its result keeps: the end of it.
@@ -200,7 +210,7 @@ impl Default for AppRunner {
             bindings: BTreeMap::new(),
             inputs: RunnerInputs::default(),
             git: Git::new("git"),
-            processes: Vec::new(),
+            processes: TryTable::new(),
         }
     }
 }
@@ -254,8 +264,8 @@ impl AppRunner {
     /// at the next poll without waiting on time.
     #[cfg(test)]
     pub(crate) fn wait_processes(&mut self) {
-        for process in &mut self.processes {
-            futures::executor::block_on(process.process.child().status()).ok();
+        for process in self.processes.processes_mut() {
+            futures::executor::block_on(process.child().status()).ok();
         }
     }
 
@@ -482,28 +492,36 @@ impl Runner for AppRunner {
                 )
             })?;
         let record = process.record();
-        self.processes.push(ProcessTry {
-            run: run.to_string(),
-            key: key.clone(),
-            try_number,
+        self.processes.push(
+            ProcessTry {
+                run: run.to_string(),
+                key: key.clone(),
+                try_number,
+                output,
+            },
             process,
-            output,
-        });
+        );
         Ok(record)
     }
 
     fn poll(&mut self) -> Vec<Finish> {
         let mut finishes: Vec<Finish> = self.kinds.wired().flat_map(|kind| kind.poll()).collect();
-        let mut running = Vec::new();
-        for mut done in std::mem::take(&mut self.processes) {
-            let status = match done.process.child().try_status() {
-                Ok(None) => {
-                    running.push(done);
-                    continue;
-                }
-                Ok(Some(status)) => Ok(status.code()),
-                Err(error) => Err(error),
-            };
+        // No timeout, and no stop: a verification process ends on its own, and the table leaves
+        // its group alone.
+        let ended = self.processes.poll_with(
+            Instant::now(),
+            |done, mut process, _| {
+                // The status of an exited child is kept, so this reads what the table saw.
+                let status = process
+                    .child()
+                    .try_status()
+                    .map(|status| status.and_then(|status| status.code()));
+                (done, status)
+            },
+            |_, _| false,
+            |_, _| false,
+        );
+        for (done, status) in ended {
             let outcome = status
                 .map_err(|error| {
                     Failure::new(
@@ -530,7 +548,6 @@ impl Runner for AppRunner {
                 ..Finish::ok(done.run, done.key, done.try_number, serde_json::Value::Null)
             });
         }
-        self.processes = running;
         finishes
     }
 
@@ -538,20 +555,7 @@ impl Runner for AppRunner {
         for kind in self.kinds.wired() {
             kind.stop(tries);
         }
-        let (mut stopped, running): (Vec<ProcessTry>, Vec<ProcessTry>) =
-            std::mem::take(&mut self.processes)
-                .into_iter()
-                .partition(|process| {
-                    tries
-                        .iter()
-                        .any(|t| t.run == process.run && t.key == process.key)
-                });
-        self.processes = running;
-        if !stopped.is_empty() {
-            let mut processes: Vec<NodeProcess> =
-                stopped.drain(..).map(|process| process.process).collect();
-            stop_all(&mut processes);
-        }
+        self.processes.stop(tries);
     }
 
     fn merge_branch(&mut self, run: &str, join: &str, branch: &Branch) -> Result<String, Failure> {
