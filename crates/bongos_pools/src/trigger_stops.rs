@@ -131,8 +131,15 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
     let mut extra = bongos_hosted_model::healing::StopExtra::default();
     // The trigger is part of the cause: two triggers failing alike are two items.
     extra.run_name = Some(failed.trigger.clone());
-    extra.subject = Some(subject);
-    if !failed.tests.is_empty() {
+    if failed.tests.is_empty() {
+        extra.subject = Some(subject);
+    } else {
+        // The failing tests are part of the cause: a different red test set is a different item.
+        // Sorted, so the same set in another order is the same item, then capped like the item.
+        let mut sorted = failed.tests.clone();
+        sorted.sort();
+        let (signed, _) = cap_tests(&sorted);
+        extra.subject = Some(format!("{subject}:tests:{}", signed.join("\n")));
         (extra.tests, extra.tests_more) = cap_tests(&failed.tests);
     }
     Some(StopFacts {
