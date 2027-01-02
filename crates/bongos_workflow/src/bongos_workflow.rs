@@ -64,6 +64,7 @@ pub mod run_view;
 pub mod runner_claude;
 pub mod runner_program;
 pub mod runs_panel;
+pub mod runs_view;
 pub mod runtime;
 mod sandbox_switch;
 #[cfg(any(test, feature = "test-support"))]
@@ -123,6 +124,7 @@ pub use remote::{
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 pub use run_sections::{RunSection, RunSectionSource, RunSections};
+pub use runs_view::RunsView;
 pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::{WorkflowsSettings, record_fields_limit};
 pub use start_preflight::{
@@ -256,6 +258,8 @@ mod runner_claude_tests;
 mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runs_panel_tests;
+#[cfg(test)]
+mod runs_view_tests;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
