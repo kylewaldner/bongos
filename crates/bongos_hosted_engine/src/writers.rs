@@ -1,4 +1,24 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail};
+use bongos_hosted::evidence::{
+    Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
+    build as build_evidence, evidence_name,
+};
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted::progress::{
+    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress,
+};
+use bongos_lanes::github_host::{
+    LastRunRead, hosted_read_async, hosted_settings_shown, in_transaction, process_scrub,
+    run_reporting,
+};
+use bongos_lanes_model::Progress;
+use bongos_project_repo::ProjectRepo;
+use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
+use gpui::{App, AppContext as _, Task};
+use serde_json::{Value, json};
 
 /// The lane kind of a hosted engine id, `hosted-<kind>-<slot>`.
 pub fn kind_of_engine(engine: &str) -> Option<String> {
@@ -11,12 +31,12 @@ pub fn kind_of_engine(engine: &str) -> Option<String> {
 pub type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
 
 /// The writer of this engine's lane progress; one engine, one lane, one writer per process.
-pub(super) fn process_writer() -> Arc<SharedWriter> {
+pub(crate) fn process_writer() -> Arc<SharedWriter> {
     static WRITER: std::sync::OnceLock<Arc<SharedWriter>> = std::sync::OnceLock::new();
     WRITER.get_or_init(Arc::default).clone()
 }
 
-pub(super) fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<ProgressWriter>> {
+pub(crate) fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<ProgressWriter>> {
     writer
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -59,7 +79,7 @@ impl Drop for InFlight {
     }
 }
 
-pub(super) fn end_write(writer: &SharedWriter, now: u64, progress: Progress, result: &WriteResult) {
+pub(crate) fn end_write(writer: &SharedWriter, now: u64, progress: Progress, result: &WriteResult) {
     if let Some(writer) = locked(writer).as_mut() {
         writer.finish(now, progress, result);
     }
@@ -89,13 +109,13 @@ pub fn begin_write(
 }
 
 /// What the store did with a progress write, as the writer counts it.
-pub(super) fn write_result(
-    written: Result<crate::hosted_support::ProgressWrite, impl std::fmt::Display>,
+pub(crate) fn write_result(
+    written: Result<bongos_lanes::hosted_support::ProgressWrite, impl std::fmt::Display>,
 ) -> WriteResult {
     match written {
-        Ok(crate::hosted_support::ProgressWrite::Written) => WriteResult::Written,
-        Ok(crate::hosted_support::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
-        Ok(crate::hosted_support::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+        Ok(bongos_lanes::hosted_support::ProgressWrite::Written) => WriteResult::Written,
+        Ok(bongos_lanes::hosted_support::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+        Ok(bongos_lanes::hosted_support::ProgressWrite::NoClaim) => WriteResult::NoClaim,
         Err(error) => {
             log::warn!("github: the progress write was dropped: {error}");
             WriteResult::Failed(error.to_string())
@@ -106,7 +126,7 @@ pub(super) fn write_result(
 /// Runs the write `write` of the progress `flight` stands for and ends it with what it did.
 pub async fn run_write<E: std::fmt::Display>(
     flight: InFlight,
-    write: impl std::future::Future<Output = Result<crate::hosted_support::ProgressWrite, E>>,
+    write: impl std::future::Future<Output = Result<bongos_lanes::hosted_support::ProgressWrite, E>>,
 ) {
     let result = write_result(write.await);
     flight.finish(unix_now(), &result);
@@ -117,11 +137,11 @@ pub async fn run_write<E: std::fmt::Display>(
 /// the background, and is skipped (never queued) while the write budget is spent; this answers at
 /// once with what it decided, so the driver's tick never waits for the remote.
 pub fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::hosted_support::remote_authority(&repo, cx);
+    let remote = bongos_lanes::hosted_support::remote_authority(&repo, cx);
     let project = repo.location().id.clone();
     let local_state = repo
         .state()
-        .map(|state| state.read(crate::hosted_support::read_pick_state));
+        .map(|state| state.read(bongos_lanes::hosted_support::read_pick_state));
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
@@ -151,16 +171,18 @@ pub fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<
             _ => (None, None),
         };
         let observed = job_run.and_then(|run| {
-            cx.update(|cx| crate::hosted_support::observe_hosted_progress(&project, &run, cx))
+            cx.update(|cx| {
+                bongos_lanes::hosted_support::observe_hosted_progress(&project, &run, cx)
+            })
         });
         let current = match observed {
-            Some(crate::hosted_support::Observed {
+            Some(bongos_lanes::hosted_support::Observed {
                 mut input,
                 branch,
                 run,
             }) => {
                 if let Some(branch) = branch {
-                    input.branch_tip = crate::hosted_support::branch_tip(
+                    input.branch_tip = bongos_lanes::hosted_support::branch_tip(
                         repo.git(),
                         &repo.location().repository,
                         &branch,
@@ -169,7 +191,7 @@ pub fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<
                 }
                 let mut progress = build_progress(&input);
                 // The fans the run placed in hosted jobs, as the placement last saw them.
-                progress.fans = cx.update(|cx| crate::hosted_support::fans_of(&run, cx));
+                progress.fans = cx.update(|cx| bongos_lanes::hosted_support::fans_of(&run, cx));
                 progress.work_ahead = work_ahead;
                 Some(progress)
             }
@@ -190,7 +212,7 @@ pub fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<
             let progress = flight.progress();
             run_write(
                 flight,
-                crate::hosted_support::write_progress(
+                bongos_lanes::hosted_support::write_progress(
                     remote.state.as_ref(),
                     &remote.engine,
                     &lane,
@@ -331,7 +353,7 @@ pub fn process_evidence_writer() -> Arc<SharedEvidence> {
     WRITER.get_or_init(Arc::default).clone()
 }
 
-pub(super) fn locked_evidence(
+pub(crate) fn locked_evidence(
     writer: &SharedEvidence,
 ) -> std::sync::MutexGuard<'_, Option<EvidenceWriter>> {
     writer
@@ -374,7 +396,7 @@ impl Drop for EvidenceFlight {
     }
 }
 
-pub(super) fn end_evidence(writer: &SharedEvidence, record: String, result: &WriteResult) {
+pub(crate) fn end_evidence(writer: &SharedEvidence, record: String, result: &WriteResult) {
     if let Some(writer) = locked_evidence(writer).as_mut() {
         writer.finish(record, result);
     }
@@ -515,13 +537,14 @@ pub fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<R
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let Some(remote) = cx.update(|cx| crate::hosted_support::remote_authority(&repo, cx))?
+        let Some(remote) =
+            cx.update(|cx| bongos_lanes::hosted_support::remote_authority(&repo, cx))?
         else {
             return Ok(json!({ "message": "no shared state: no evidence to write" }));
         };
         let local_state = repo
             .state()
-            .map(|state| state.read(crate::hosted_support::read_pick_state));
+            .map(|state| state.read(bongos_lanes::hosted_support::read_pick_state));
         let scrub = match process_scrub() {
             Ok(scrub) => scrub,
             Err(text) => return Ok(json!({ "message": text })),
@@ -553,7 +576,7 @@ pub fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<R
             Err(text) => return Ok(json!({ "message": text })),
         };
         cx.background_spawn(async move {
-            let waiter = crate::hosted_support::ExecutorWaiter::new(executor);
+            let waiter = bongos_lanes::hosted_support::ExecutorWaiter::new(executor);
             let result = write_evidence(
                 remote.state.as_ref(),
                 &flight.run,
