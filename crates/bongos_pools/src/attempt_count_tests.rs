@@ -35,7 +35,7 @@ const HOLDER: &str = "hosted-build-1";
 const RUN: &str = "6502";
 
 /// The repair rule over `fixes` with retries on (`retries`) or off.
-fn rule(retries: bool) -> RepairRule {
+pub(crate) fn rule(retries: bool) -> RepairRule {
     let settings = SelfHealing::on_for_tests(QUEUE);
     let settings = if retries {
         settings.with_retries()
@@ -252,7 +252,7 @@ fn put_trigger_claimed(writer: &StateWriter, attempts: u32) {
 
 /// Settles, as a trigger run's end does, the item claimed for [`RUN`] with `facts`, following
 /// `rule` on a `remote` project or a local one; the item settled.
-fn settle(facts: Option<AttemptFacts>, rule: Option<&RepairRule>, remote: bool) -> Item {
+pub(crate) fn settle(facts: Option<AttemptFacts>, rule: Option<&RepairRule>, remote: bool) -> Item {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     put_trigger_claimed(&bench.writer, 1);
     let end = TriggerRunEnd::Cancelled {

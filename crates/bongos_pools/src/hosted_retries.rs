@@ -28,15 +28,284 @@
 //! counts the round. A lost swap decides again on the new read, so of two passes only one starts
 //! the round; a read or swap that fails opens nothing and the next pass decides again. Tasks the
 //! chain holds stay held until the root is done.
+//!
+//! A root a diagnosis parked (its reason `Diagnosis` with nothing `filed` yet) that starts no
+//! round is filed ([`file_diagnosis`]): a diagnosis of the definitions into the fix queue, one of
+//! the engine into `engine_queue` (none set: nothing is filed, the recorded target shows what it
+//! blamed). The push and the `filed` mark are two swaps; a crash between them leaves `filed`
+//! empty, and the next pass files again and folds into the same item by its dedupe value. A
+//! queue that is not declared, declares no dedupe field or refuses the fields files nothing: the
+//! refusal is shown on the root as a note and `filed` stays empty.
+
+use std::collections::BTreeMap;
 
 use anyhow::Result;
 use bongos_hosted_model::{DefinitionsAt, SelfHealing};
-use bongos_pools_model::{Ended, ItemState, ReleaseVersion, Retried, Under};
+use bongos_pools_model::{
+    DIAGNOSIS_DEFINITIONS, DIAGNOSIS_ENGINE, Ended, ExhaustReason, ItemState, QueueDecl,
+    ReleaseVersion, Retried, Target, Under,
+};
 use chrono::{DateTime, Utc};
 
-use crate::queues::{REPAIR_BY, reopen};
+use crate::queues::{Dedupe, REPAIR_BY, reopen};
 use crate::remote_queues::{QueueRecord, RemoteQueueStore, root_index};
 use crate::triggers::stamp;
+
+/// The refusal of a diagnosis queue that declares no dedupe field.
+pub const DEDUPE_REQUIRED: &str = "a diagnosis queue must declare dedupe";
+
+/// Why a diagnosis was not filed: the queue is not declared, declares no dedupe field or refuses
+/// the fields. Shown on the parked root; nothing is pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosisRefusal(pub String);
+
+impl std::fmt::Display for DiagnosisRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DiagnosisRefusal {}
+
+/// What a parked root's diagnosis files: the root's id and what the diagnosis blamed.
+#[derive(Clone, Copy, Debug)]
+pub struct DiagnosisFacts<'a> {
+    pub subject: &'a str,
+    pub target: Target,
+}
+
+/// What a filed diagnosis came to: the item written (`queue#seq`), and whether the push folded
+/// into a live item with the same dedupe value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filed {
+    pub name: String,
+    pub folded: bool,
+}
+
+/// The word for `target` in a diagnosis item's fields and dedupe value.
+fn target_word(target: Target) -> &'static str {
+    match target {
+        Target::Engine => "engine",
+        Target::Definitions => "definitions",
+    }
+}
+
+/// The fields a diagnosis of `facts` files into `decl`: `target`, `reason` (the declared
+/// diagnosis name), `subject` (the root's id) and, in the field `decl` dedupes on,
+/// `diagnosis-<root id>-<target>`. A refusal when `decl` declares no dedupe field or its fields
+/// refuse these.
+fn diagnosis_fields(
+    decl: &QueueDecl,
+    facts: &DiagnosisFacts<'_>,
+) -> Result<BTreeMap<String, String>, DiagnosisRefusal> {
+    let Some(dedupe) = decl.dedupe.as_deref() else {
+        return Err(DiagnosisRefusal(DEDUPE_REQUIRED.to_string()));
+    };
+    let target = target_word(facts.target);
+    let reason = match facts.target {
+        Target::Engine => DIAGNOSIS_ENGINE,
+        Target::Definitions => DIAGNOSIS_DEFINITIONS,
+    };
+    let mut fields = BTreeMap::from([
+        ("target".to_string(), target.to_string()),
+        ("reason".to_string(), reason.to_string()),
+        ("subject".to_string(), facts.subject.to_string()),
+    ]);
+    fields.insert(
+        dedupe.to_string(),
+        format!("diagnosis-{}-{target}", facts.subject),
+    );
+    // No field of a diagnosis is a task, so no task is ever looked up.
+    bongos_pools_model::check_fields(decl, &fields, |_| false).map_err(DiagnosisRefusal)?;
+    Ok(fields)
+}
+
+/// Files the diagnosis of `facts` into the queue `decl` declares, in `store`'s own swap: a plain
+/// item (no seed, no heal, no repair chain, no retry record, so a diagnosis never files one of
+/// its own) that folds by its dedupe value into a live item filed before, keeping `kept` stops.
+/// A [`DiagnosisRefusal`] when the queue declares no dedupe field or refuses the fields, with
+/// nothing pushed; another error when the swap failed.
+pub async fn file_diagnosis(
+    store: &RemoteQueueStore,
+    decl: &QueueDecl,
+    facts: &DiagnosisFacts<'_>,
+    kept: usize,
+) -> Result<Filed> {
+    let fields = diagnosis_fields(decl, facts)?;
+    let dedupe = Dedupe {
+        decl,
+        kept,
+        seed: None,
+        heal: None,
+    };
+    let pushed = store
+        .enqueue_folding(
+            &decl.name,
+            &bongos_work_model::new_id(),
+            fields,
+            None,
+            REPAIR_BY,
+            Some(dedupe),
+            |_, _, _| Ok(()),
+        )
+        .await?;
+    Ok(Filed {
+        name: bongos_pools_model::links::item_name(&pushed.item),
+        folded: pushed.folded,
+    })
+}
+
+/// A parked root whose diagnosis is not filed yet, as the sweep read it.
+#[derive(Clone, Debug)]
+struct Unfiled {
+    id: String,
+    seq: u64,
+    name: String,
+    target: Target,
+}
+
+/// The root at `index` as a parked root still to file: exhausted by a diagnosis with nothing
+/// `filed`. `None` for any other item.
+fn unfiled_root(record: &QueueRecord, index: usize) -> Option<Unfiled> {
+    let item = &record.items[index].item;
+    let retry = item.healing.as_ref()?.retry.as_ref()?;
+    let ExhaustReason::Diagnosis {
+        target,
+        filed: None,
+    } = retry.reason
+    else {
+        return None;
+    };
+    exhausted_root(record, index)?;
+    Some(Unfiled {
+        id: item.id.clone(),
+        seq: item.seq,
+        name: bongos_pools_model::links::item_name(item),
+        target,
+    })
+}
+
+/// The index of `root` in `record` while it is still parked with nothing filed.
+fn still_unfiled(record: &QueueRecord, root: &Unfiled) -> Option<usize> {
+    let index = record
+        .items
+        .iter()
+        .position(|remote| remote.item.id == root.id && remote.item.seq == root.seq)?;
+    unfiled_root(record, index)
+        .filter(|now| now.target == root.target)
+        .map(|_| index)
+}
+
+/// Writes `filed` on `root` of `queue` in one swap, while it is still parked with nothing filed;
+/// whether it wrote (a second filer that wrote first leaves nothing to write).
+async fn mark_filed(
+    store: &RemoteQueueStore,
+    queue: &str,
+    root: &Unfiled,
+    filed: &str,
+) -> Result<bool> {
+    let written = store
+        .change(queue, "recording the filed diagnosis in", |record| {
+            let Some(index) = still_unfiled(record, root) else {
+                return Ok(None);
+            };
+            let retry = record.items[index]
+                .item
+                .healing
+                .as_mut()
+                .and_then(|healing| healing.retry.as_mut());
+            if let Some(retry) = retry {
+                retry.reason = ExhaustReason::Diagnosis {
+                    target: root.target,
+                    filed: Some(filed.to_string()),
+                };
+            }
+            Ok(Some(()))
+        })
+        .await?;
+    Ok(written.is_some())
+}
+
+/// Shows `refusal` on `root` of `queue` as a note, in one swap, while it is still parked with
+/// nothing filed and its latest note does not say it already; whether it wrote.
+async fn show_refusal(
+    store: &RemoteQueueStore,
+    queue: &str,
+    root: &Unfiled,
+    refusal: &DiagnosisRefusal,
+    at: &str,
+) -> Result<bool> {
+    let text = format!("the diagnosis was not filed: {refusal}");
+    let written = store
+        .change(queue, "showing a diagnosis refusal in", |record| {
+            let Some(index) = still_unfiled(record, root) else {
+                return Ok(None);
+            };
+            let item = &mut record.items[index].item;
+            if item.link_notes.last().is_some_and(|note| note.text == text) {
+                return Ok(None);
+            }
+            item.push_note(text.clone(), at);
+            Ok(Some(()))
+        })
+        .await?;
+    Ok(written.is_some())
+}
+
+/// Files the diagnosis of `root`, parked in the fix queue `queue`, and records what it filed; the
+/// note line it made, if any. A definitions diagnosis files into `queue`, an engine one into
+/// `settings.engine_queue` (none set: nothing). A refusal is shown on the root; a failed swap is
+/// logged and leaves `filed` empty for the next pass.
+async fn file_root(
+    store: &RemoteQueueStore,
+    decls: &[QueueDecl],
+    settings: &SelfHealing,
+    queue: &str,
+    root: &Unfiled,
+    at: &str,
+) -> Option<String> {
+    let into = match root.target {
+        Target::Definitions => queue,
+        Target::Engine => settings.engine_queue.as_deref()?,
+    };
+    let facts = DiagnosisFacts {
+        subject: &root.id,
+        target: root.target,
+    };
+    let kept = usize::try_from(settings.stops_kept).unwrap_or(usize::MAX);
+    let filed = match decls.iter().find(|decl| decl.name == into) {
+        Some(decl) => file_diagnosis(store, decl, &facts, kept).await,
+        None => Err(DiagnosisRefusal(format!("queue {into} is not declared")).into()),
+    };
+    let outcome = match filed {
+        Ok(filed) => match mark_filed(store, queue, root, &filed.name).await {
+            Ok(true) => Ok(Some(format!(
+                "filed the diagnosis of {} as {}",
+                root.name, filed.name
+            ))),
+            Ok(false) => Ok(None),
+            Err(error) => Err(error),
+        },
+        Err(error) => match error.downcast::<DiagnosisRefusal>() {
+            Ok(refusal) => match show_refusal(store, queue, root, &refusal, at).await {
+                Ok(true) => Ok(Some(format!(
+                    "the diagnosis of {} was not filed: {refusal}",
+                    root.name
+                ))),
+                Ok(false) => Ok(None),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        },
+    };
+    outcome.unwrap_or_else(|error| {
+        log::warn!(
+            "queues: the diagnosis of {} was not filed ({error:#}); the next pass files it",
+            root.name
+        );
+        None
+    })
+}
 
 /// An exhausted root as the sweep read it: which item, and the record a round re-checks.
 #[derive(Clone, Debug)]
@@ -357,11 +626,13 @@ async fn start_round(
 /// Sweeps the retry records of self-healing's fix queue in `store` at `now` (Unix seconds), for
 /// an engine running `own_release` (none on a dev build) at the pass's `definitions`, under
 /// `settings`; the note lines of the rounds it started (`retried <item> after release 0.44.0`,
-/// `retried <item> after scheduled round 2`).
+/// `retried <item> after scheduled round 2`), then of the diagnoses it filed or was refused
+/// (into the queues `decls` declares) for parked roots that started no round.
 /// Nothing while retries are off. An error when the record could not be read or filled in; a
-/// round whose swap fails is logged and left for the next pass.
+/// round or filing whose swap fails is logged and left for the next pass.
 pub async fn sweep(
     store: &RemoteQueueStore,
+    decls: &[QueueDecl],
     definitions: Option<&DefinitionsAt>,
     settings: &SelfHealing,
     own_release: Option<&str>,
@@ -374,14 +645,17 @@ pub async fn sweep(
         return Ok(Vec::new());
     };
     let mut seen: Vec<Seen> = Vec::new();
+    let mut unfiled: Vec<Unfiled> = Vec::new();
     store
         .change(queue, "filling in the retry records of", |record| {
             seen.clear();
+            unfiled.clear();
             let mut filled = false;
             for index in 0..record.items.len() {
                 let Some(root) = exhausted_root(record, index) else {
                     continue;
                 };
+                unfiled.extend(unfiled_root(record, index));
                 let under = record.items[index]
                     .item
                     .healing
@@ -404,6 +678,7 @@ pub async fn sweep(
             .unwrap_or_default(),
     );
     let mut lines = Vec::new();
+    let mut started: Vec<(String, u64)> = Vec::new();
     for root in &seen {
         let Some(round) = release_round(settings, own_release, definitions, root, &at)
             .or_else(|| definitions_round(settings, own_release, definitions, root, &at))
@@ -412,13 +687,22 @@ pub async fn sweep(
             continue;
         };
         match start_round(store, queue, root, &round, settings.change_rounds, &at).await {
-            Ok(true) => lines.push(format!("retried {} after {}", root.name, round.words())),
+            Ok(true) => {
+                started.push((root.id.clone(), root.seq));
+                lines.push(format!("retried {} after {}", root.name, round.words()));
+            }
             Ok(false) => {}
             Err(error) => log::warn!(
                 "queues: the retry round of {} was not started ({error:#}); the next pass decides again",
                 root.name
             ),
         }
+    }
+    for root in &unfiled {
+        if started.contains(&(root.id.clone(), root.seq)) {
+            continue;
+        }
+        lines.extend(file_root(store, decls, settings, queue, root, &at).await);
     }
     Ok(lines)
 }

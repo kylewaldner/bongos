@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use bongos_hosted_model::{DefinitionsAt, SelfHealing};
 use bongos_pools_model::{
-    ClaimBy, Healing, Item, ItemState, Link, LinkKind, Retried, Retry, Stamp, Under,
+    AttemptFacts, ClaimBy, DIAGNOSIS_DEFINITIONS, ExhaustReason, Healing, Item, ItemState, Link,
+    LinkKind, QueueDecl, Retried, Retry, Stamp, Target, Under,
 };
 use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
+use bongos_workflow_model::FailureReason;
 use chrono::Utc;
 use gpui::TestAppContext;
 
@@ -183,6 +185,7 @@ async fn sweep_with(
 ) -> Vec<String> {
     sweep(
         &dispatcher(remote, "dispatcher"),
+        &decls(),
         Some(&definitions()),
         settings,
         own_release,
@@ -359,6 +362,7 @@ async fn a_lost_swap_or_a_failed_read_reopens_the_root_exactly_once(_cx: &mut Te
     remote.set_unreachable(true);
     let failed = sweep(
         &dispatcher(&remote, "dispatcher"),
+        &decls(),
         Some(&definitions()),
         &settings(),
         Some(NEW),
@@ -376,6 +380,7 @@ async fn a_lost_swap_or_a_failed_read_reopens_the_root_exactly_once(_cx: &mut Te
         move || {
             let lines = futures::FutureExt::now_or_never(sweep(
                 &other,
+                &decls(),
                 Some(&definitions()),
                 &settings(),
                 Some(NEW),
@@ -578,6 +583,7 @@ async fn sweep_at(
 ) -> Vec<String> {
     sweep(
         &dispatcher(remote, "dispatcher"),
+        &decls(),
         Some(definitions),
         settings,
         own_release,
@@ -715,6 +721,7 @@ async fn sweep_now(
 ) -> Vec<String> {
     sweep(
         &dispatcher(remote, "dispatcher"),
+        &decls(),
         Some(definitions),
         settings,
         own_release,
@@ -913,6 +920,7 @@ async fn the_same_next_at_never_starts_two_rounds(_cx: &mut TestAppContext) {
         move || {
             let lines = futures::FutureExt::now_or_never(sweep(
                 &other,
+                &decls(),
                 Some(&definitions()),
                 &settings,
                 Some(OLD),
@@ -1142,5 +1150,411 @@ async fn a_failed_swap_leaves_next_at_so_the_next_pass_rounds(_cx: &mut TestAppC
     assert_eq!(
         sweep_now(&remote, &definitions(), &settings, Some(OLD), first + 60).await,
         ["retried fixes#1 after scheduled round 1"]
+    );
+}
+
+/// The item fields a diagnosis queue declares.
+const DIAGNOSIS_FIELDS: &str = "item = { target = { type = \"text\" }, reason = { type = \"text\" }, subject = { type = \"text\" }, signature = { type = \"text\" } }";
+
+/// The queue an engine diagnosis files into, when set.
+const ENGINE_QUEUE: &str = "engine";
+
+fn queues(text: &str) -> Vec<QueueDecl> {
+    bongos_pools_model::parse_queues(&format!("schema = 1\n{text}"))
+        .unwrap()
+        .decls
+}
+
+/// The fix queue and [`ENGINE_QUEUE`], both taking a diagnosis and folding on its `signature`.
+fn decls() -> Vec<QueueDecl> {
+    queues(&format!(
+        "[[queue]]\nname = \"{QUEUE}\"\n{DIAGNOSIS_FIELDS}\ndedupe = \"signature\"\n\
+         [[queue]]\nname = \"{ENGINE_QUEUE}\"\n{DIAGNOSIS_FIELDS}\ndedupe = \"signature\"\n"
+    ))
+}
+
+/// A chain whose root a diagnosis blaming `target` parked, exhausted under [`OLD`] at [`NOW`]
+/// as `settings` schedule a park, with nothing filed yet.
+fn parked_on(target: Target, settings: &SelfHealing) -> Arc<FakeRemote> {
+    let remote = remote_with(&chain(Retry {
+        reason: ExhaustReason::Diagnosis {
+            target,
+            filed: None,
+        },
+        ..Retry::default()
+    }));
+    exhaust_again(&remote, settings, under(OLD), true, NOW);
+    remote
+}
+
+async fn sweep_decls(
+    remote: &Arc<FakeRemote>,
+    decls: &[QueueDecl],
+    settings: &SelfHealing,
+) -> Vec<String> {
+    sweep(
+        &dispatcher(remote, "dispatcher"),
+        decls,
+        Some(&definitions()),
+        settings,
+        Some(OLD),
+        NOW,
+    )
+    .await
+    .unwrap()
+}
+
+/// The items of the record of `queue`, none when it has no record.
+fn items_of(remote: &FakeRemote, queue: &str) -> Vec<Item> {
+    remote
+        .body(&queue_key(queue).unwrap())
+        .map(|body| toml::from_str::<QueueRecord>(&body).unwrap())
+        .map(|record| record.items.into_iter().map(|remote| remote.item).collect())
+        .unwrap_or_default()
+}
+
+/// The items of `queue` a diagnosis filed (the ones with a `subject` field).
+fn filed_in(remote: &FakeRemote, queue: &str) -> Vec<Item> {
+    items_of(remote, queue)
+        .into_iter()
+        .filter(|item| item.fields.contains_key("subject"))
+        .collect()
+}
+
+fn reason_of(remote: &FakeRemote) -> ExhaustReason {
+    retry_of(&record(remote)).reason
+}
+
+/// Asserts `item` is the plain item a diagnosis of the root blaming `target` files.
+fn assert_plain_diagnosis(item: &Item, target: &str) {
+    assert_eq!(
+        item.fields,
+        BTreeMap::from([
+            ("target".to_string(), target.to_string()),
+            ("reason".to_string(), format!("diagnosis-{target}")),
+            ("subject".to_string(), "root".to_string()),
+            ("signature".to_string(), format!("diagnosis-root-{target}")),
+        ])
+    );
+    assert_eq!((item.state, item.attempts), (ItemState::Open, 0));
+    assert!(item.before.is_empty() && item.after.is_empty());
+    let healing = item.healing.as_ref().unwrap();
+    assert_eq!(healing.subject, None, "no repair chain");
+    assert_eq!(healing.retry, None, "no retry record");
+    assert_eq!(
+        (healing.depth, healing.person.as_ref()),
+        (0, None),
+        "no seed"
+    );
+    assert_eq!(healing.heals, 0, "no heal");
+}
+
+#[gpui::test]
+async fn a_definitions_diagnosis_uses_no_attempt_parks_and_files_one_plain_item(
+    _cx: &mut TestAppContext,
+) {
+    // The run that declares the diagnosis uses no attempt and parks the item.
+    let settled = crate::attempt_count_tests::settle(
+        Some(AttemptFacts {
+            reason: FailureReason::ProgramDeclared,
+            detail: "it ended".to_string(),
+            declared: Some(DIAGNOSIS_DEFINITIONS.to_string()),
+            changed: None,
+        }),
+        Some(&crate::attempt_count_tests::rule(true)),
+        true,
+    );
+    assert_eq!((settled.state, settled.attempts), (ItemState::Exhausted, 1));
+    let reason = settled.healing.unwrap().retry.unwrap().reason;
+    assert_eq!(
+        reason,
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: None,
+        }
+    );
+
+    let settings = settings();
+    let remote = parked_on(Target::Definitions, &settings);
+    let text = found(&record(&remote), "root").retry_text(&Utc, 4).unwrap();
+    assert!(
+        text.contains("waits for a new release or definitions"),
+        "the park waits for a change: {text}"
+    );
+
+    let lines = sweep_decls(&remote, &decls(), &settings).await;
+
+    assert_eq!(lines, ["filed the diagnosis of fixes#1 as fixes#3"]);
+    let filed = filed_in(&remote, QUEUE);
+    assert_eq!(filed.len(), 1, "exactly one item");
+    assert_plain_diagnosis(&filed[0], "definitions");
+    let root = found(&record(&remote), "root");
+    assert_eq!((root.state, root.attempts), (ItemState::Exhausted, 3));
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: Some("fixes#3".to_string()),
+        }
+    );
+    assert!(
+        filed_in(&remote, ENGINE_QUEUE).is_empty(),
+        "nothing in the engine queue"
+    );
+
+    // Filed once: the next pass writes nothing.
+    let swaps = remote.swaps();
+    assert!(sweep_decls(&remote, &decls(), &settings).await.is_empty());
+    assert_eq!(remote.swaps(), swaps, "nothing written");
+    assert_eq!(filed_in(&remote, QUEUE).len(), 1);
+}
+
+#[gpui::test]
+async fn an_engine_diagnosis_with_no_engine_queue_files_nothing_and_shows_the_target(
+    _cx: &mut TestAppContext,
+) {
+    let settings = settings();
+    assert_eq!(settings.engine_queue, None);
+    let remote = parked_on(Target::Engine, &settings);
+    let before = record(&remote);
+
+    assert!(sweep_decls(&remote, &decls(), &settings).await.is_empty());
+
+    assert_eq!(record(&remote), before, "nothing filed or written");
+    assert_eq!(remote.swaps(), 0);
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Engine,
+            filed: None,
+        },
+        "the target stays recorded"
+    );
+    assert!(remote.body(&queue_key(ENGINE_QUEUE).unwrap()).is_none());
+
+    // With an engine queue set, the same root files there.
+    let with_queue = SelfHealing {
+        engine_queue: Some(ENGINE_QUEUE.to_string()),
+        ..settings
+    };
+    assert_eq!(
+        sweep_decls(&remote, &decls(), &with_queue).await,
+        ["filed the diagnosis of fixes#1 as engine#1"]
+    );
+    let filed = filed_in(&remote, ENGINE_QUEUE);
+    assert_eq!(filed.len(), 1);
+    assert_plain_diagnosis(&filed[0], "engine");
+    assert!(filed_in(&remote, QUEUE).is_empty());
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Engine,
+            filed: Some("engine#1".to_string()),
+        }
+    );
+}
+
+#[gpui::test]
+async fn an_undeclared_queue_or_one_without_dedupe_is_refused_and_leaves_filed_empty(
+    _cx: &mut TestAppContext,
+) {
+    let settings = settings();
+    let engine_settings = SelfHealing {
+        engine_queue: Some(ENGINE_QUEUE.to_string()),
+        ..settings.clone()
+    };
+    let no_dedupe = queues(&format!(
+        "[[queue]]\nname = \"{QUEUE}\"\n{DIAGNOSIS_FIELDS}\n"
+    ));
+    let no_subject = queues(&format!(
+        "[[queue]]\nname = \"{QUEUE}\"\nitem = {{ target = {{ type = \"text\" }}, reason = {{ type = \"text\" }}, signature = {{ type = \"text\" }} }}\ndedupe = \"signature\"\n"
+    ));
+    let only_fixes = queues(&format!(
+        "[[queue]]\nname = \"{QUEUE}\"\n{DIAGNOSIS_FIELDS}\ndedupe = \"signature\"\n"
+    ));
+    let engine_no_dedupe = queues(&format!(
+        "[[queue]]\nname = \"{ENGINE_QUEUE}\"\n{DIAGNOSIS_FIELDS}\n"
+    ));
+    for (target, decls, settings, refusal) in [
+        (
+            Target::Definitions,
+            no_dedupe,
+            &settings,
+            "a diagnosis queue must declare dedupe".to_string(),
+        ),
+        (
+            Target::Definitions,
+            no_subject,
+            &settings,
+            format!("queue `{QUEUE}` has no item field `subject`"),
+        ),
+        (
+            Target::Definitions,
+            Vec::new(),
+            &settings,
+            format!("queue {QUEUE} is not declared"),
+        ),
+        (
+            Target::Engine,
+            only_fixes,
+            &engine_settings,
+            format!("queue {ENGINE_QUEUE} is not declared"),
+        ),
+        (
+            Target::Engine,
+            engine_no_dedupe,
+            &engine_settings,
+            "a diagnosis queue must declare dedupe".to_string(),
+        ),
+    ] {
+        let remote = parked_on(target, settings);
+
+        let lines = sweep_decls(&remote, &decls, settings).await;
+
+        assert_eq!(
+            lines,
+            [format!("the diagnosis of fixes#1 was not filed: {refusal}")]
+        );
+        assert_eq!(
+            reason_of(&remote),
+            ExhaustReason::Diagnosis {
+                target,
+                filed: None,
+            },
+            "{refusal}"
+        );
+        assert!(filed_in(&remote, QUEUE).is_empty(), "{refusal}");
+        assert!(filed_in(&remote, ENGINE_QUEUE).is_empty(), "{refusal}");
+        let notes = found(&record(&remote), "root").link_notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            notes[0].text,
+            format!("the diagnosis was not filed: {refusal}"),
+            "the refusal is shown on the item"
+        );
+
+        // Shown once: the next pass writes nothing more.
+        let swaps = remote.swaps();
+        assert!(sweep_decls(&remote, &decls, settings).await.is_empty());
+        assert_eq!(remote.swaps(), swaps, "{refusal}");
+    }
+}
+
+#[gpui::test]
+async fn a_crash_after_the_park_files_once_on_the_next_pass_and_a_second_filing_folds(
+    _cx: &mut TestAppContext,
+) {
+    let settings = settings();
+    let remote = parked_on(Target::Definitions, &settings);
+
+    // The push lands and the swap that records it fails, as a crash between the two would.
+    remote.before_next_swap({
+        let remote = remote.clone();
+        move || {
+            let again = remote.clone();
+            remote.before_next_swap(move || again.set_unreachable(true));
+        }
+    });
+    assert!(sweep_decls(&remote, &decls(), &settings).await.is_empty());
+    remote.set_unreachable(false);
+    assert_eq!(filed_in(&remote, QUEUE).len(), 1, "the push landed");
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: None,
+        },
+        "nothing recorded as filed"
+    );
+
+    // The next pass files again: the push folds into the same item, then `filed` is written.
+    assert_eq!(
+        sweep_decls(&remote, &decls(), &settings).await,
+        ["filed the diagnosis of fixes#1 as fixes#3"]
+    );
+    let filed = filed_in(&remote, QUEUE);
+    assert_eq!(filed.len(), 1, "still one item");
+    assert_eq!(filed[0].seq, 3);
+    assert_eq!(filed[0].healing.as_ref().unwrap().count, 2, "two filings");
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: Some("fixes#3".to_string()),
+        }
+    );
+    let swaps = remote.swaps();
+    assert!(sweep_decls(&remote, &decls(), &settings).await.is_empty());
+    assert_eq!(remote.swaps(), swaps, "filed: nothing written");
+}
+
+#[gpui::test]
+async fn two_concurrent_filers_fold_into_one_item(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let remote = parked_on(Target::Definitions, &settings);
+    let other = Arc::new(dispatcher(&remote, "other"));
+    remote.before_next_swap({
+        let other = other.clone();
+        let settings = settings.clone();
+        move || {
+            let lines = futures::FutureExt::now_or_never(sweep(
+                &other,
+                &decls(),
+                Some(&definitions()),
+                &settings,
+                Some(OLD),
+                NOW,
+            ))
+            .expect("the remote answers at once")
+            .unwrap();
+            assert_eq!(lines, ["filed the diagnosis of fixes#1 as fixes#3"]);
+        }
+    });
+
+    let lines = sweep_decls(&remote, &decls(), &settings).await;
+
+    assert!(lines.is_empty(), "the other filer recorded it first");
+    assert_eq!(remote.lost_swaps(), 1);
+    let filed = filed_in(&remote, QUEUE);
+    assert_eq!(filed.len(), 1, "one item");
+    assert_eq!(filed[0].healing.as_ref().unwrap().count, 2, "both pushes");
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: Some("fixes#3".to_string()),
+        }
+    );
+}
+
+#[gpui::test]
+async fn a_new_tree_releases_the_parked_root(_cx: &mut TestAppContext) {
+    let settings = settings();
+
+    // Filed first, then a new tree starts the definitions round.
+    let remote = parked_on(Target::Definitions, &settings);
+    assert_eq!(sweep_decls(&remote, &decls(), &settings).await.len(), 1);
+    assert_eq!(
+        sweep_at(&remote, &changed(), &settings, Some(OLD)).await,
+        ["retried fixes#1 after definitions 5eed5ee"]
+    );
+    let root = found(&record(&remote), "root");
+    assert_eq!((root.state, root.attempts), (ItemState::Open, 0));
+    assert_eq!(filed_in(&remote, QUEUE).len(), 1, "nothing filed again");
+
+    // A new tree in the pass that would file releases the root and files nothing.
+    let remote = parked_on(Target::Definitions, &settings);
+    assert_eq!(
+        sweep_at(&remote, &changed(), &settings, Some(OLD)).await,
+        ["retried fixes#1 after definitions 5eed5ee"]
+    );
+    assert_eq!(found(&record(&remote), "root").state, ItemState::Open);
+    assert!(filed_in(&remote, QUEUE).is_empty());
+    assert_eq!(
+        reason_of(&remote),
+        ExhaustReason::Diagnosis {
+            target: Target::Definitions,
+            filed: None,
+        }
     );
 }
