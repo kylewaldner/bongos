@@ -21,7 +21,7 @@ use gpui::TestAppContext;
 
 use crate::hosted_retries::sweep;
 use crate::queues::{QueueLimits, RepairRule, count_end};
-use crate::remote_queues::{QueueRecord, RemoteQueueStore, queue_key};
+use crate::remote_queues::{QueueRecord, RemoteQueueStore, needs_you_key, queue_key};
 use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix, task_before};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 
@@ -412,9 +412,11 @@ fn store(
 /// The failed run: four fixes, each holding a task, whose attempts end with lost runners and a
 /// missing binary until their repair chains are exhausted. Two fixes use up their attempts (the
 /// missing binary once the run had a commit of its own), two reach the bound of environment
-/// ends; each repair uses up its attempts. Nothing rounds on the old release.
+/// ends; each repair uses up its attempts and asks a person (its needs-you inbox item). Nothing
+/// rounds on the old release.
 async fn four_exhausted_fixes(replay: &Replay) -> Vec<Fix> {
     let mut fixes = Vec::new();
+    let mut chain_ends = Vec::new();
     for task in ["build-api", "build-web", "test-api", "test-web"] {
         fixes.push(replay.file_fix(task).await);
     }
@@ -451,20 +453,38 @@ async fn four_exhausted_fixes(replay: &Replay) -> Vec<Fix> {
         for _ in 0..MAX_ATTEMPTS {
             replay.ends_with(&repair.id, missing_binary(true)).await;
         }
+        // The chain ends with the repair's last settle, at the clock's time now.
+        chain_ends.push(replay.clock.seconds());
         let repair = replay.item(&repair.id);
         assert_eq!(
             (repair.state, repair.attempts),
             (ItemState::Exhausted, MAX_ATTEMPTS)
         );
+        assert!(
+            replay
+                .remote
+                .body(&needs_you_key(&repair.id).unwrap())
+                .is_some(),
+            "the exhausted repair asked a person"
+        );
     }
-    for fix in &fixes {
+    let first_delay = u64::from(replay.settings.retry_first_delay_minutes) * 60;
+    for (fix, chain_end) in fixes.iter().zip(&chain_ends) {
         let retry = replay.retry(&fix.id);
         assert_eq!(retry.under, Some(under(OLD)), "{}", fix.name);
         assert_eq!((retry.rounds, retry.change_rounds), (0, 0));
-        assert!(retry.next_at.is_some_and(|at| at > replay.clock.seconds()));
+        assert_eq!(
+            retry.next_at,
+            Some(chain_end + first_delay),
+            "the first scheduled round is the first delay after the chain's end"
+        );
         assert!(!retry.spent);
         assert_eq!(held_for(&replay.remote, &fix.task), Some(fix.name.clone()));
     }
+    assert!(replay.record().needs_you.is_empty(), "every mark delivered");
+    // The replay's premise: the failed run ends before its first scheduled round is due, so the
+    // sweep below has no scheduled round to start.
+    assert!(replay.clock.seconds() < chain_ends[0] + first_delay);
     assert_eq!(
         replay.record().items.len(),
         8,
@@ -523,7 +543,7 @@ fn assert_rounded_once(replay: &Replay, fixes: &[Fix]) {
 }
 
 /// The rounds run on the newer release: the old engine takes none, the new one fixes each, and
-/// each task is released by its fix's done settle. No person is needed at the end.
+/// each task is released by its fix's done settle.
 async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
     let new = replay.engine_on(NEW_ENGINE, NEW);
     for fix in fixes {
@@ -547,7 +567,7 @@ async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
         replay.done(&new, fix).await;
         assert!(released_by_fix(&replay.remote, &fix.task), "{}", fix.task);
     }
-    assert_nobody_needed(replay, fixes);
+    assert_healed(replay, fixes);
     let swaps = replay.remote.swaps();
     assert!(
         replay
@@ -558,10 +578,34 @@ async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
     assert_eq!(replay.remote.swaps(), swaps, "nothing more to round");
 }
 
-/// No fix left exhausted, open or claimed, nothing owed to a person, no task held.
-fn assert_nobody_needed(replay: &Replay, fixes: &[Fix]) {
+/// After the heal: no fix or repair left exhausted, open or claimed, no task held, each fix
+/// rounded once; and what is still on the remote for a person.
+///
+/// The needs-you inbox item each exhausted repair wrote in the failed run
+/// (`inbox/self-healing-<repair id>`) is still there: nothing removes it once the round heals the
+/// fix. That is a known gap, asserted here as what is true, not as done. The record's
+/// `needs_you` marks are only the delivery marks of those items, cleared once written.
+fn assert_healed(replay: &Replay, fixes: &[Fix]) {
     let record = replay.record();
-    assert!(record.needs_you.is_empty());
+    assert!(record.needs_you.is_empty(), "every inbox item written");
+    for fix in fixes {
+        let repair = replay.repair_of(&fix.id);
+        assert!(
+            replay
+                .remote
+                .body(&needs_you_key(&repair.id).unwrap())
+                .is_some(),
+            "the person asked about {} is still asked",
+            fix.name
+        );
+        assert!(
+            replay
+                .remote
+                .body(&needs_you_key(&fix.id).unwrap())
+                .is_none(),
+            "a fix below the repair depth asks nobody"
+        );
+    }
     for remote in &record.items {
         assert!(
             matches!(remote.item.state, ItemState::Done | ItemState::Closed),
@@ -630,8 +674,12 @@ async fn a_failed_round_swap_on_the_newer_release_is_started_by_the_next_pass(
     heal_on_the_new_release(&replay, &fixes).await;
 }
 
+/// Documents a gap: after a crash between a fix's done swap and its task's release, no pass
+/// releases the task. A sweep does not, nor do the other fixes' settles; it stays held until
+/// [`RemoteQueueStore::release_held_tasks`] is called on the done fix (here by hand, standing in
+/// for a pass that does not exist yet) or a person releases it.
 #[gpui::test]
-async fn a_crash_between_a_fix_done_and_its_task_release_is_finished_by_a_later_release(
+async fn a_crash_between_a_fix_done_and_its_task_release_leaves_the_task_held_until_released_by_hand(
     _cx: &mut TestAppContext,
 ) {
     let replay = Replay::new();
@@ -661,18 +709,29 @@ async fn a_crash_between_a_fix_done_and_its_task_release_is_finished_by_a_later_
         "a done fix starts no round"
     );
     assert_eq!(replay.remote.swaps(), swaps);
+    assert_eq!(
+        held_for(&replay.remote, &fixes[0].task),
+        Some(fixes[0].name.clone()),
+        "a sweep releases no task"
+    );
 
-    // A later pass releases what the done fix holds, once.
-    new.release_held_tasks(&root).await;
-    assert!(released_by_fix(&replay.remote, &fixes[0].task));
-    new.release_held_tasks(&root).await;
-    assert!(released_by_fix(&replay.remote, &fixes[0].task));
-
+    // The other fixes' done settles release only their own tasks.
     for fix in &fixes[1..] {
         replay.done(&new, fix).await;
         assert!(released_by_fix(&replay.remote, &fix.task), "{}", fix.task);
     }
-    assert_nobody_needed(&replay, &fixes);
+    assert_eq!(
+        held_for(&replay.remote, &fixes[0].task),
+        Some(fixes[0].name.clone()),
+        "no production pass releases a done fix's task"
+    );
+
+    // Only a call of the release on the done fix frees it, and a second call changes nothing.
+    new.release_held_tasks(&root).await;
+    assert!(released_by_fix(&replay.remote, &fixes[0].task));
+    new.release_held_tasks(&root).await;
+    assert!(released_by_fix(&replay.remote, &fixes[0].task));
+    assert_healed(&replay, &fixes);
 }
 
 #[gpui::test]
@@ -727,6 +786,14 @@ async fn parked_fix_then(replay: &Replay, crash: bool) -> Fix {
     assert_eq!(retry.next_at, None, "a park waits for a change");
     assert_eq!(replay.record().items.len(), 1, "a park files no repair");
     assert_eq!(held_for(&replay.remote, &fix.task), Some(fix.name.clone()));
+    assert_eq!(
+        replay
+            .remote
+            .body(&needs_you_key(&fix.id).unwrap())
+            .is_some(),
+        !crash,
+        "the park asks a person once its settle gets past the swap"
+    );
     fix
 }
 
@@ -758,6 +825,9 @@ fn definitions_line(fix: &Fix) -> String {
 
 /// Asserts the changed tree rounded the parked `fix` once, with nothing filed again and its task
 /// still held; then the fix is done and its task released.
+///
+/// The park asked a person (`inbox/self-healing-<fix id>`), and that inbox item is still there
+/// after the heal: nothing removes it. A known gap, asserted as what is true, not as done.
 async fn released_by_the_tree_change(replay: &Replay, fix: &Fix) {
     let root = replay.item(&fix.id);
     assert_eq!((root.state, root.attempts), (ItemState::Open, 0));
@@ -784,7 +854,17 @@ async fn released_by_the_tree_change(replay: &Replay, fix: &Fix) {
     replay.done(&replay.hosted, fix).await;
     assert!(released_by_fix(&replay.remote, &fix.task));
     assert_eq!(replay.item(&fix.id).state, ItemState::Done);
-    assert!(replay.record().needs_you.is_empty());
+    let record = replay.record();
+    assert!(record.needs_you.is_empty(), "the park's inbox item written");
+    assert!(record.items.iter().all(|remote| remote.holder.is_none()));
+    assert_eq!(held_for(&replay.remote, &fix.task), None);
+    assert!(
+        replay
+            .remote
+            .body(&needs_you_key(&fix.id).unwrap())
+            .is_some(),
+        "the person asked about the park is still asked after the heal"
+    );
 }
 
 #[gpui::test]
@@ -917,6 +997,16 @@ async fn a_pass_stopped_between_the_park_and_the_filing_files_exactly_one_item_l
         replay.sweep_on(&replay.dispatcher, &changed(), OLD).await,
         [definitions_line(&fix)]
     );
+    // The sweeps never deliver the park's mark: it is still owed, and nobody was asked yet.
+    assert_eq!(replay.record().needs_you, std::slice::from_ref(&fix.id));
+    assert!(
+        replay
+            .remote
+            .body(&needs_you_key(&fix.id).unwrap())
+            .is_none()
+    );
+    // The fix's done settle after the heal delivers it: a person is asked about a fix already
+    // healed. A known gap, asserted as what happens, not as wanted.
     released_by_the_tree_change(&replay, &fix).await;
 }
 
