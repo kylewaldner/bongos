@@ -33,6 +33,7 @@ mod plan;
 #[cfg(test)]
 mod progress_write_tests;
 mod router;
+mod settings;
 #[cfg(test)]
 mod test_support {
     pub mod hosted;
@@ -54,6 +55,11 @@ pub use pass_seams::{
 pub use plan::{
     PlanBuildError, api_limits, fan_cap, held_read, held_view_of, load, max_pause_minutes,
     plan_from_files, planned_kinds, read_status_records,
+};
+pub use settings::{
+    HostedRead, PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable,
+    hosted_settings_shown, job_budget, job_budget_async, plan_settings, plan_settings_async,
+    settings_of_file, settings_of_file_placed, spread_limit_of, watch_hosted_settings,
 };
 pub use view::read_hosted_view;
 pub use writers::{

@@ -482,7 +482,7 @@ pub(crate) fn switch_mode(args: &[String], cx: &mut App) -> Task<anyhow::Result<
         }
     };
     let approvals = approvals_dir(paths::data_dir());
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     cx.background_spawn(async move {
         let line = if args.apply { read_proof_line() } else { None };
         let env = |name: &str| std::env::var(name).ok();

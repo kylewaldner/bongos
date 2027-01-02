@@ -553,7 +553,7 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
 /// `github_lanes.cache_limits`). Blocks on the store reads; run it off the main thread.
 pub async fn read_input(
     repo: &ProjectRepo,
-    settings: bongos_lanes::github_host::PlanSettings,
+    settings: bongos_hosted_engine::PlanSettings,
 ) -> Result<SetUpInput, String> {
     if in_transaction(repo).await {
         return Ok(SetUpInput {
@@ -675,7 +675,7 @@ fn hosted_setup_mode(
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     cx.background_spawn(async move {
         let env = |name: &str| std::env::var(name).ok();
         let input = read_input(&repo, settings).await.map_err(|error| {

@@ -26,12 +26,12 @@ use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::{Scrub, for_plan};
 use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, propose};
 pub use bongos_hosted::verify_wait::{VerifyTimes, files_not_landed_line};
+use bongos_hosted_engine::PlanSettings;
 use bongos_hosted_model::setup::SetupListing;
 use bongos_hosted_setup::session::{
     Finished, ProposeError, ReportPart, SetUpFrontEnd, verify_lines,
 };
 pub use bongos_hosted_setup::set_up::verify_times;
-use bongos_lanes::github_host::PlanSettings;
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
 use smol::channel;
