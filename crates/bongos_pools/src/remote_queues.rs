@@ -1071,7 +1071,7 @@ impl RemoteQueueStore {
                         item,
                         &needs_you_text(item, &items),
                         // The retry record is written on the root of the repair chain.
-                        root_index(record, item).map_or(item, |index| &items[index]),
+                        root_index(&record, item).map_or(item, |index| &items[index]),
                         now,
                         rule.retry_rounds,
                     ),
