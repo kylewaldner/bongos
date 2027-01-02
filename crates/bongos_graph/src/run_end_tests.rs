@@ -237,7 +237,10 @@ async fn a_run_end_landing_waiting_for_a_person_parks_the_run_and_a_fourth_run_s
         let state = world.state(run);
         assert_eq!(state.ending, Some(Some(change_id.clone())));
         assert_eq!(RunStatus::of(&state), RunStatus::WaitingOnYou);
-        assert_eq!(bongos_workflow::gates::reasons(&state), [RUN_END_LANDING]);
+        assert_eq!(
+            bongos_workflow::present::gates::reasons(&state),
+            [RUN_END_LANDING]
+        );
         assert!(!world.runtime.is_queued(run));
         let line = cx.update(|cx| LandingStatus(pending.clone()).status(run, &write_key(), cx));
         assert_eq!(line.unwrap().line, approval_wait_line(PROJECT_TITLE));
@@ -372,7 +375,10 @@ async fn a_quit_while_the_run_end_landing_waits_interrupts_nothing(cx: &mut Test
     let state = world.state(&run);
     assert!(state.interrupted.is_empty());
     assert_eq!(RunStatus::of(&state), RunStatus::WaitingOnYou);
-    assert_eq!(bongos_workflow::gates::reasons(&state), [RUN_END_LANDING]);
+    assert_eq!(
+        bongos_workflow::present::gates::reasons(&state),
+        [RUN_END_LANDING]
+    );
     assert!(RUN_END_LANDING.starts_with("landing"));
     assert!(!world.runtime.is_queued(&run));
 }

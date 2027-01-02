@@ -5703,9 +5703,9 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
         links.extend(branch_links(&view.progress));
         retries.extend(branch_retries(&view.progress));
     }
-    bongos_workflow::runs_panel::HostedBranchLinks::set(links, cx);
-    bongos_workflow::runs_panel::HostedBranchRetries::set(retries, cx);
-    bongos_workflow::runs_panel::HostedRunInfos::set(infos, cx);
+    bongos_workflow::present::runs_panel::HostedBranchLinks::set(links, cx);
+    bongos_workflow::present::runs_panel::HostedBranchRetries::set(retries, cx);
+    bongos_workflow::present::runs_panel::HostedRunInfos::set(infos, cx);
     cx.set_global(views);
 }
 
