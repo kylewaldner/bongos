@@ -905,7 +905,7 @@ impl EnvironmentHandler {
 }
 
 /// Holds a node before its process starts while a drive its run worktree is on is not mounted,
-/// or that disk is below its floor (D3).
+/// or that disk, or a lane location with a floor, is below its floor (D3).
 pub struct EnvGate;
 
 impl NodeStartGate for EnvGate {
@@ -921,7 +921,8 @@ impl NodeStartGate for EnvGate {
 }
 
 impl EnvironmentHandler {
-    /// The start gate's answer for `key` of `run`: the mounts and the floor of its worktree.
+    /// The start gate's answer for `key` of `run`: the mounts of its worktree and the floors of
+    /// its worktree and of the lane's locations.
     pub fn gate(&self, run: &str, key: &NodeKey, cx: &App) -> NodeGo {
         let wait_key = Some(key.clone());
         let Some(facts) = self.0.runs.facts(run, &wait_key, cx) else {
