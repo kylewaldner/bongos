@@ -21,7 +21,7 @@ mod alerts_after_pass {
     use bongos_project_repo_model::authority::RecordKey;
 
     use crate::pass::{AfterPass, alerts_after_pass};
-    use bongos_lanes::github_host::fix_items_of;
+    use crate::pass_seams::fix_items_of;
 
     const NOW: u64 = 2_000_000_000;
     const ALERT_REPO: &str = "owner/alerts";

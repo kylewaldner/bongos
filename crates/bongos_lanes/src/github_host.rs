@@ -62,7 +62,6 @@ use crate::hosted_support::file_at;
 
 mod hosted_hooks;
 mod pass_queues;
-mod pass_seams;
 mod settings;
 
 pub use hosted_hooks::{
@@ -80,11 +79,6 @@ pub use hosted_hooks::{
 pub use pass_queues::{
     HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
     queue_fixes,
-};
-pub use pass_seams::{
-    CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, PassState,
-    ambient_actions_options, ended_items_of, fix_items_of, health_step, records_of, watchers_step,
-    workflow_repository,
 };
 pub use settings::{
     PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,

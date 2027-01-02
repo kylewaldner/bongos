@@ -10,7 +10,7 @@ mod host_release {
     use bongos_project_repo_model::authority::RetryPolicy;
     use gpui::TestAppContext;
 
-    use bongos_lanes::github_host::HostHealth;
+    use crate::pass_seams::HostHealth;
     use bongos_lanes::remote_claims::ClaimNotes;
     use bongos_lanes::test_support::FakeRemote;
     use bongos_lanes::test_support::fake_remote::{held_halted, task_claim};
@@ -218,7 +218,7 @@ mod endings_in_waits {
     }
 }
 
-/// The warm step's view of the code repositories in a pass ([`bongos_lanes::github_host::HostWarm`]):
+/// The warm step's view of the code repositories in a pass ([`crate::pass_seams::HostWarm`]):
 /// the tip from a local bare remote, the key files from a fake provider.
 mod warm_seam {
     use std::collections::BTreeMap;
@@ -241,9 +241,9 @@ mod warm_seam {
     use bongos_project_repo_model::authority::RecordKey;
     use tempfile::TempDir;
 
+    use crate::pass_seams::{CodeRefs, HostWarm};
     use crate::test_support::hosted::{Held, lane_run};
     use crate::view::{hosted_view_of, lane_runs_listed};
-    use bongos_lanes::github_host::{CodeRefs, HostWarm};
     use bongos_lanes::test_support::git;
 
     const TOKEN_VARIABLE: &str = "APP_REPOSITORY_TOKEN";

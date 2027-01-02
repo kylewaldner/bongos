@@ -1,3 +1,4 @@
+use crate::pass_seams::PassState;
 use std::sync::Arc;
 
 use crate::give_back::last_runs_of;
@@ -9,7 +10,7 @@ use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::progress::cancel_requested;
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes::github_host::{
-    PassState, heal_in_flight, hosted_read_async, hosted_settings_shown, in_transaction, job_budget,
+    heal_in_flight, hosted_read_async, hosted_settings_shown, in_transaction, job_budget,
 };
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
