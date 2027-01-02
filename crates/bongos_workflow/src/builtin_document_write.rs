@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
 use crate::dispatch_program::expand_with;
-use crate::documents_view::MaterializedView;
+use crate::present::documents_view::MaterializedView;
 use crate::project_writes::{
     DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, HostedWriteFilter,
     change_id, document_sink, replace_names, write_document, write_filter,
@@ -597,7 +597,7 @@ impl DocumentWriteNode {
             start.state,
             start.binding.map(|binding| binding.attempt_dir.as_path()),
         );
-        crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
+        crate::present::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
         let with = node_with(start)
             .and_then(|with| {
                 expand_with(with, &scope, true)
