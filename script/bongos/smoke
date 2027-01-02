@@ -117,6 +117,8 @@ act keys ctrl+p
 act type_text Main.kt
 keys Return
 wait_for_title 'Main\.kt'
+# The title changes before the editor takes focus; keys sent in between are lost.
+wait_for_settled
 
 step "4 edit and save"
 keys ctrl+End
@@ -131,6 +133,7 @@ shot split
 step "6 terminal"
 act keys ctrl+grave
 wait_for_terminal
+wait_for_settled
 type_text 'pwd > terminal-ok.txt'
 keys Return
 assert_file "$RUN/project/terminal-ok.txt" "^$RUN/project\$"
