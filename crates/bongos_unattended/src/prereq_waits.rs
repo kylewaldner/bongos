@@ -584,9 +584,7 @@ pub fn run_changed(run: &str, cx: &mut App) {
         return;
     }
     let task = engine
-        .lifecycle()
-        .record(run)
-        .map(|record| record.task_id.clone())
+        .read(|view| view.record(run).map(|record| record.task_id.clone()))
         .unwrap_or_default();
     waits.reevaluate_run(&project, run, cx).detach();
     if !task.is_empty() {
@@ -598,14 +596,15 @@ pub fn run_changed(run: &str, cx: &mut App) {
 
 /// `run` as `engine` has it loaded.
 fn run_facts(engine: &WorkflowEngine, run: String) -> Option<RunFacts> {
-    let lifecycle = engine.lifecycle();
-    let record = lifecycle.record(&run)?;
-    Some(RunFacts {
-        task: record.task_id.clone(),
-        created: record.created.clone(),
-        lane: record.lane.as_ref().map(|lane| lane.id.clone()),
-        state: lifecycle.state(&run)?,
-        run,
+    engine.read(|view| {
+        let record = view.record(&run)?;
+        Some(RunFacts {
+            task: record.task_id.clone(),
+            created: record.created.clone(),
+            lane: record.lane.as_ref().map(|lane| lane.id.clone()),
+            state: view.state(&run)?,
+            run: run.clone(),
+        })
     })
 }
 

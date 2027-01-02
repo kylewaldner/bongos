@@ -181,8 +181,7 @@ pub struct EngineHalts<'a> {
 impl RunHalts for EngineHalts<'_> {
     fn is_halted(&self, run: &str) -> bool {
         self.engine
-            .lifecycle()
-            .state(run)
+            .read(|view| view.state(run))
             .is_some_and(|state| state.halted)
     }
 
@@ -523,8 +522,7 @@ fn repo_of_run(engine: &WorkflowEngine, run: &str, cx: &App) -> Option<ProjectRe
 
 /// The log of `run`, in its run directory.
 fn log_of(engine: &WorkflowEngine, run: &str) -> Option<DeferredLog> {
-    let lifecycle = engine.lifecycle();
-    lifecycle.run_dir(run).map(DeferredLog::of_run_dir)
+    engine.read(|view| view.run_dir(run).map(DeferredLog::of_run_dir))
 }
 
 fn engine_refusal(run: &str, run_dir: &Path, cx: &App) -> Option<String> {
@@ -713,11 +711,10 @@ impl PreparedRelease {
         if !halted_for_approval(system.as_ref(), &log) {
             return None;
         }
-        let (task, lane) = {
-            let lifecycle = engine.lifecycle();
-            let record = lifecycle.record(run)?;
-            (record.task_id.clone(), record.lane.is_some())
-        };
+        let (task, lane) = engine.read(|view| {
+            let record = view.record(run)?;
+            Some((record.task_id.clone(), record.lane.is_some()))
+        })?;
         // Only a lane's task holds a ref on the shared state (its claim).
         let shared = match system.shared() {
             SharedWrites::Remote(state) if lane && !task.is_empty() => Some(state),
@@ -760,8 +757,7 @@ impl PreparedRelease {
 fn go_on(engine: &WorkflowEngine, run: &str, by: &str, cx: &mut App) -> Result<()> {
     let id: RunId = run.to_string();
     let halted = engine
-        .lifecycle()
-        .state(run)
+        .read(|view| view.state(run))
         .is_some_and(|state| state.halted);
     if halted {
         engine
@@ -841,7 +837,7 @@ fn change_run(
     let Some(log) = log_of(engine, run) else {
         return;
     };
-    let Some(state) = engine.lifecycle().state(run) else {
+    let Some(state) = engine.read(|view| view.state(run)) else {
         return;
     };
     let decisions = crate::DecisionStore::for_repo(repo)
