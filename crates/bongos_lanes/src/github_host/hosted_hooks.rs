@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_hosted_model::HostedSettings;
-use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
 use bongos_supervision_model::pass::Thresholds;
 use bongos_supervision_model::watchers::Declaration;
 use gpui::{App, Global, Task};
@@ -56,41 +54,6 @@ pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_mod
     }
     facts
 }
-
-/// What the queue-item give-back of the dispatcher pass is built from: the pass's engine and
-/// shared state, the project, its `[self_healing]` table and the queues file at the commit the
-/// pass reads.
-pub struct ItemGiveBackRequest {
-    pub project: String,
-    pub engine: EngineId,
-    pub state: Arc<dyn bongos_project_repo::SharedState>,
-    pub retry: RetryPolicy,
-    pub self_healing: bongos_hosted_model::SelfHealing,
-    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
-    /// is none.
-    pub queues_text: String,
-}
-
-/// Gives back a queue item whose hosted run was lost: the health step's
-/// [`HealthSeams::give_back_item`], over the queue records the pools crate owns. It runs on the
-/// pass's own thread and blocks it.
-pub trait ItemGiveBack: Send {
-    /// Gives item `seq` of `queue` back after the run `run_id` of `holder` was lost (`why`), one
-    /// try used; `Ok(false)` when it is no longer claimed by `holder` under `run_id`.
-    fn give_back(
-        &mut self,
-        queue: &str,
-        seq: u64,
-        holder: &str,
-        run_id: &str,
-        why: &str,
-    ) -> Result<bool, bongos_hosted::health::WriteError>;
-}
-
-/// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
-/// queue to write, so it gives back no item.
-pub type ItemGiveBackFactory =
-    Rc<dyn Fn(ItemGiveBackRequest, &mut App) -> Option<Box<dyn ItemGiveBack>>>;
 
 /// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
 /// the commit the pass reads (or why they could not be read) and the thresholds they override.
@@ -194,7 +157,6 @@ struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
-    item_give_back: Option<ItemGiveBackFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
@@ -217,7 +179,6 @@ impl Global for LastHostedSettings {}
 pub struct HooksSet {
     pub preflight: bool,
     pub verify: bool,
-    pub item_give_back: bool,
     pub pass_queues: bool,
     pub pass_watch: bool,
     pub stop_sink: bool,
@@ -236,7 +197,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
     HooksSet {
         preflight: hooks.preflight.is_some(),
         verify: hooks.verify.is_some(),
-        item_give_back: hooks.item_give_back.is_some(),
         pass_queues: hooks.pass_queues.is_some(),
         pass_watch: hooks.pass_watch.is_some(),
         stop_sink: hooks.stop_sink.is_some(),
@@ -265,11 +225,6 @@ pub fn verify_hook(cx: &App) -> Option<RunnerVerify> {
     cx.try_global::<HostedHooks>()?.verify.clone()
 }
 
-/// What builds the queue-item give-back of the dispatcher pass, when one is set.
-pub fn item_give_back_hook(cx: &App) -> Option<ItemGiveBackFactory> {
-    cx.try_global::<HostedHooks>()?.item_give_back.clone()
-}
-
 /// What names the queues the dispatcher pass reads, when one is set.
 pub fn pass_queues_hook(cx: &App) -> Option<PassQueuesFactory> {
     cx.try_global::<HostedHooks>()?.pass_queues.clone()
@@ -293,12 +248,6 @@ pub fn set_runner_preflight(preflight: RunnerPreflight, cx: &mut App) {
 /// Sets what the profile check of `github verify-job` runs.
 pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
     cx.default_global::<HostedHooks>().verify = Some(verify);
-}
-
-/// Sets what builds the queue-item give-back of the dispatcher pass's health step (the pools
-/// crate, which sits above this one, owns the queue records).
-pub fn set_item_give_back(factory: ItemGiveBackFactory, cx: &mut App) {
-    cx.default_global::<HostedHooks>().item_give_back = Some(factory);
 }
 
 /// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools

@@ -49,13 +49,12 @@ mod hosted_hooks;
 
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HooksSet, HostedSettingsObserver,
-    ItemGiveBack, ItemGiveBackFactory, ItemGiveBackRequest, PassQueueNames, PassQueuesFactory,
-    PassWatchFactory, PassWatchRules, RunnerPreflight, RunnerVerify, StopSinkFactory,
-    StopTriggersFactory, changed_records_on, heal_budget, heal_in_flight, hooks_set,
-    hosted_settings_changed, hosted_settings_observers, hosted_settings_read, item_give_back_hook,
-    last_hosted_settings, on_hosted_settings, pass_queues_hook, pass_watch_hook, preflight_hook,
-    set_changed_records, set_heal_budget, set_healing_probe, set_item_give_back, set_pass_queues,
-    set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink, set_stop_triggers,
+    PassQueueNames, PassQueuesFactory, PassWatchFactory, PassWatchRules, RunnerPreflight,
+    RunnerVerify, StopSinkFactory, StopTriggersFactory, changed_records_on, heal_budget,
+    heal_in_flight, hooks_set, hosted_settings_changed, hosted_settings_observers,
+    hosted_settings_read, last_hosted_settings, on_hosted_settings, pass_queues_hook,
+    pass_watch_hook, preflight_hook, set_changed_records, set_heal_budget, set_healing_probe,
+    set_pass_queues, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink, set_stop_triggers,
     stop_sink, stop_triggers, task_facts, verify_hook,
 };
 
