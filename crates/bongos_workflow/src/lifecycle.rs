@@ -905,7 +905,7 @@ fn skip(report: &mut LoadReport, path: &Path, reason: String) {
 }
 
 /// A run the lifecycle knows.
-struct RunEntry {
+pub(crate) struct RunEntry {
     id: RunId,
     task_id: String,
     /// The slug of the project holding the task; `None` for a one-off.

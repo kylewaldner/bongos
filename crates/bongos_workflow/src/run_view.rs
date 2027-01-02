@@ -108,9 +108,10 @@ impl RunData {
     /// The data of `run`, or `None` when the engine does not know it.
     pub fn of(engine: &WorkflowEngine, run: &str, session_limit: usize) -> Option<Self> {
         let lifecycle = engine.lifecycle();
-        let state = lifecycle.shown_state(run)?;
-        let definition = lifecycle.shown_definition(run)?.clone();
-        let record = lifecycle.shown_record(run)?;
+        let shown = lifecycle.shown(run)?;
+        let state = shown.state().clone();
+        let definition = shown.definition()?.clone();
+        let record = shown.record();
         Some(Self {
             run: run.to_string(),
             workflow: record.workflow.clone(),
@@ -122,10 +123,8 @@ impl RunData {
                 .unwrap_or_default(),
             definition,
             state,
-            worktree: lifecycle
-                .shown_worktree(run)
-                .map(|worktree| worktree.path.clone()),
-            attempt_dir: lifecycle.shown_attempt_dir(run),
+            worktree: Some(shown.worktree().path.clone()),
+            attempt_dir: Some(shown.attempt_dir()),
             session_limit,
             node_status: BTreeMap::new(),
             unsandboxed: lifecycle.consent_grant(run).is_some(),

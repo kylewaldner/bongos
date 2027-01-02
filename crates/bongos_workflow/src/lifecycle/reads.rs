@@ -1,4 +1,5 @@
 use super::*;
+use bongos_workflow_model::Event;
 
 impl<R: Runner> Lifecycle<R> {
     /// The replayed state of the current attempt of `run`.
@@ -194,56 +195,66 @@ impl<R: Runner> Lifecycle<R> {
         self.observed_run(run).is_some()
     }
 
+    /// A run this process drives, for the reads the views share with [`Self::shown`]; `None` for
+    /// a run it does not drive (an observed one too).
+    pub(crate) fn run(&self, run: &str) -> Option<ShownRun<'_>> {
+        let entry = self.runs.iter().find(|entry| entry.id == run)?;
+        let state = self.runtime.state(run)?;
+        Some(ShownRun::Driven(
+            entry,
+            state,
+            self.runtime.definition(run),
+            self.runtime.events(run).unwrap_or_default(),
+        ))
+    }
+
+    /// A run shown in the views: one this process drives, else one it reads for another process.
+    pub(crate) fn shown(&self, run: &str) -> Option<ShownRun<'_>> {
+        self.run(run)
+            .or_else(|| self.observed_run(run).map(ShownRun::Observed))
+    }
+
     /// [`Self::state`] of a shown run: for one another process drives, its log as last read.
     pub fn shown_state(&self, run: &str) -> Option<RunState> {
-        self.state(run).or_else(|| {
-            self.observed_run(run)
-                .map(|observed| observed.state.clone())
-        })
+        self.shown(run).map(ShownRun::into_state)
     }
 
     /// The branches of a shown run's placed fans (see [`crate::runs_panel::branch_jobs`]), with no
     /// links: for a run another process drives, from its log as last read.
     pub fn shown_branches(&self, run: &str) -> Vec<crate::runs_panel::BranchJob> {
-        match self.runtime.events(run) {
-            Some(events) => crate::runs_panel::branch_jobs(events, &|_, _| None),
-            None => self
-                .observed_run(run)
-                .map(|observed| observed.branches.clone())
-                .unwrap_or_default(),
-        }
+        self.shown(run)
+            .map(|run| run.branches())
+            .unwrap_or_default()
     }
 
     /// The definition a shown run runs on.
     pub fn shown_definition(&self, run: &str) -> Option<&Definition> {
-        self.runtime
-            .definition(run)
-            .or_else(|| self.observed_run(run).map(|observed| &observed.definition))
+        self.shown(run).and_then(|run| run.definition())
     }
 
     /// [`Self::record`] of a shown run.
     pub fn shown_record(&self, run: &str) -> Option<&RunToml> {
-        self.shown_entry(run).map(|entry| &entry.record)
+        self.shown(run).map(|run| run.record())
     }
 
     /// [`Self::task_of`] of a shown run.
     pub fn shown_task_of(&self, run: &str) -> Option<&str> {
-        self.shown_entry(run).map(|entry| entry.task_id.as_str())
+        self.shown(run).map(|run| run.task_of())
     }
 
     /// [`Self::task_checkout`] of a shown run.
     pub fn shown_task_checkout(&self, run: &str) -> Option<&TaskCheckout> {
-        self.shown_entry(run).map(|entry| &entry.task)
+        self.shown(run).map(|run| run.task_checkout())
     }
 
     /// [`Self::worktree`] of a shown run.
     pub fn shown_worktree(&self, run: &str) -> Option<&RunWorktree> {
-        self.shown_entry(run).map(|entry| &entry.worktree)
+        self.shown(run).map(|run| run.worktree())
     }
 
     /// [`Self::current_attempt_dir`] of a shown run.
     pub fn shown_attempt_dir(&self, run: &str) -> Option<PathBuf> {
-        self.shown_entry(run).map(RunEntry::attempt_dir)
+        self.shown(run).map(|run| run.attempt_dir())
     }
 
     pub(super) fn observed_run(&self, run: &str) -> Option<&ObservedRun> {
@@ -251,12 +262,73 @@ impl<R: Runner> Lifecycle<R> {
             .iter()
             .find(|observed| observed.entry.id == run)
     }
+}
 
-    /// The entry of a run this process drives, else of one it shows for another process.
-    pub(super) fn shown_entry(&self, run: &str) -> Option<&RunEntry> {
-        match self.runs.iter().find(|entry| entry.id == run) {
-            Some(entry) => Some(entry),
-            None => self.observed_run(run).map(|observed| &observed.entry),
+/// A run shown in the views, read the same way whoever drives it.
+pub(crate) enum ShownRun<'a> {
+    /// A run this process drives: its entry, its replayed state, its definition and its log.
+    Driven(&'a RunEntry, RunState, Option<&'a Definition>, &'a [Event]),
+    /// A run another process drives, read from its records.
+    Observed(&'a ObservedRun),
+}
+
+impl<'a> ShownRun<'a> {
+    fn entry(&self) -> &'a RunEntry {
+        match self {
+            ShownRun::Driven(entry, ..) => entry,
+            ShownRun::Observed(observed) => &observed.entry,
+        }
+    }
+
+    /// The replayed state; for an observed run, its log as last read.
+    pub fn state(&self) -> &RunState {
+        match self {
+            ShownRun::Driven(_, state, ..) => state,
+            ShownRun::Observed(observed) => &observed.state,
+        }
+    }
+
+    pub(crate) fn into_state(self) -> RunState {
+        match self {
+            ShownRun::Driven(_, state, ..) => state,
+            ShownRun::Observed(observed) => observed.state.clone(),
+        }
+    }
+
+    pub fn record(&self) -> &'a RunToml {
+        &self.entry().record
+    }
+
+    pub fn definition(&self) -> Option<&'a Definition> {
+        match self {
+            ShownRun::Driven(_, _, definition, _) => *definition,
+            ShownRun::Observed(observed) => Some(&observed.definition),
+        }
+    }
+
+    pub fn task_of(&self) -> &'a str {
+        self.entry().task_id.as_str()
+    }
+
+    pub fn task_checkout(&self) -> &'a TaskCheckout {
+        &self.entry().task
+    }
+
+    pub fn worktree(&self) -> &'a RunWorktree {
+        &self.entry().worktree
+    }
+
+    pub fn attempt_dir(&self) -> PathBuf {
+        self.entry().attempt_dir()
+    }
+
+    /// The branches of the placed fans (see [`crate::runs_panel::branch_jobs`]), with no links.
+    pub fn branches(&self) -> Vec<crate::runs_panel::BranchJob> {
+        match self {
+            ShownRun::Driven(_, _, _, events) => {
+                crate::runs_panel::branch_jobs(events, &|_, _| None)
+            }
+            ShownRun::Observed(observed) => observed.branches.clone(),
         }
     }
 }

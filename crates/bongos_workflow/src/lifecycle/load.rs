@@ -1,7 +1,7 @@
 use super::*;
 
 /// A run another process drives, as its records on disk say.
-pub(super) struct ObservedRun {
+pub(crate) struct ObservedRun {
     pub(super) entry: RunEntry,
     pub(super) definition: Definition,
     /// The replayed log of the current attempt.

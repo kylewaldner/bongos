@@ -165,17 +165,18 @@ impl RunRow {
         run: &str,
         arrival: Option<&RunArrival>,
     ) -> Option<Self> {
-        let state = lifecycle.shown_state(run)?;
-        let record = lifecycle.shown_record(run)?;
-        let checkout = lifecycle.shown_task_checkout(run);
+        let shown = lifecycle.shown(run)?;
+        let state = shown.state().clone();
+        let record = shown.record();
+        let checkout = Some(shown.task_checkout());
         let mut nodes: Vec<String> = Vec::new();
         for key in state.running.keys().chain(state.open_gates.keys()) {
             if !nodes.contains(&key.node) {
                 nodes.push(key.node.clone());
             }
         }
-        let outcomes = lifecycle
-            .shown_definition(run)
+        let outcomes = shown
+            .definition()
             .map(|definition| {
                 outcomes::collect(definition, &state)
                     .iter()
@@ -212,7 +213,7 @@ impl RunRow {
             unattended: record.unattended,
             system: None,
             run_url: None,
-            branches: lifecycle.shown_branches(run),
+            branches: shown.branches(),
         })
     }
 
