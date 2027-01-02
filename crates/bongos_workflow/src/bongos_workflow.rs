@@ -31,12 +31,10 @@ pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
 pub mod documents_source;
-pub mod documents_view;
 pub mod engine;
 pub mod env_waits;
 pub mod fan_placement;
 pub mod gate_policy;
-pub mod gates;
 pub mod graph_edits;
 pub mod landing;
 pub mod launch_extras;
@@ -49,6 +47,7 @@ pub mod node_env;
 pub mod node_status;
 pub mod outcomes;
 pub mod prereq_waits;
+pub mod present;
 pub mod process;
 pub mod project_sources;
 mod project_unattended;
@@ -60,10 +59,8 @@ pub mod repo_trees;
 pub mod reports;
 pub mod run_end_checks;
 pub mod run_sections;
-pub mod run_view;
 pub mod runner_claude;
 pub mod runner_program;
-pub mod runs_panel;
 pub mod runs_view;
 pub mod runtime;
 mod sandbox_switch;
@@ -75,8 +72,6 @@ pub mod sources;
 mod start_overrides;
 pub mod start_preflight;
 pub mod start_refusal;
-pub mod status_item;
-pub mod summary;
 pub mod supervisor;
 pub mod task_link;
 #[cfg(any(test, feature = "test-support"))]
@@ -120,6 +115,13 @@ pub use lifecycle::{
 pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use prereq_waits::PrereqGoals;
+// Temporary old-path re-exports of the modules moved under `present`.
+pub use present::documents_view;
+pub use present::gates;
+pub use present::run_view;
+pub use present::runs_panel;
+pub use present::status_item;
+pub use present::summary;
 pub use project_unattended::ProjectUnattended;
 pub use remote::{
     InstalledJudgePass, InstalledWorkflowRemote, JudgePass, JudgePassSender, WorkflowPayload,
