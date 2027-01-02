@@ -100,6 +100,24 @@ impl<T, P: Supervised> TryTable<T, P> {
         mut ended: impl FnMut(T, Exit) -> R,
         must_stop: impl Fn(&T, Instant) -> bool,
     ) -> Vec<R> {
+        self.poll_with(
+            now,
+            |entry, _, exit| ended(entry, exit),
+            must_stop,
+            |process, exit| exit == Exit::TimedOut || process.group_alive(),
+        )
+    }
+
+    /// [`TryTable::poll`] with the stop rule given: `needs_stop` says which taken tries the
+    /// shared stop covers, from each one's process and exit. `ended` also gets the process, once
+    /// the stop is done.
+    pub fn poll_with<R>(
+        &mut self,
+        now: Instant,
+        mut ended: impl FnMut(T, P, Exit) -> R,
+        must_stop: impl Fn(&T, Instant) -> bool,
+        needs_stop: impl Fn(&P, Exit) -> bool,
+    ) -> Vec<R> {
         let mut taken: Vec<(T, P, Exit)> = Vec::new();
         let mut index = 0;
         while index < self.tries.len() {
@@ -118,19 +136,31 @@ impl<T, P: Supervised> TryTable<T, P> {
             taken.push((entry, process, exit));
         }
         let mut stopping: Vec<P> = Vec::new();
-        let mut done: Vec<(T, Exit)> = Vec::new();
+        // A `None` process is the next one of `stopping`, in order.
+        let mut done: Vec<(T, Option<P>, Exit)> = Vec::new();
         for (entry, process, exit) in taken {
-            if exit == Exit::TimedOut || process.group_alive() {
+            if needs_stop(&process, exit) {
                 stopping.push(process);
+                done.push((entry, None, exit));
+            } else {
+                done.push((entry, Some(process), exit));
             }
-            done.push((entry, exit));
         }
         if !stopping.is_empty() {
             P::stop_all(&mut stopping);
         }
+        let mut stopped = stopping.into_iter();
         done.into_iter()
-            .map(|(entry, exit)| ended(entry, exit))
+            .filter_map(|(entry, process, exit)| {
+                let process = process.or_else(|| stopped.next())?;
+                Some(ended(entry, process, exit))
+            })
             .collect()
+    }
+
+    /// The processes in flight, in table order.
+    pub fn processes_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        self.tries.iter_mut().map(|(_, process)| process)
     }
 }
 
