@@ -165,6 +165,9 @@ pub struct PauseInput {
     pub ends_in_minutes: i64,
     /// Minutes since the pass first saw this pause.
     pub first_seen_age_minutes: u32,
+    /// Whether the pause names the reset time of a usage limit. The maximum pause age applies
+    /// only to a pause without one (a guessed default pause); a stated reset holds until then.
+    pub stated_reset: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,7 +431,7 @@ fn hold(input: &PlanInput) -> Option<Hold> {
     }
     if let Some(pause) = input.pause
         && pause.ends_in_minutes > 0
-        && pause.first_seen_age_minutes <= input.max_pause_minutes
+        && (pause.stated_reset || pause.first_seen_age_minutes <= input.max_pause_minutes)
     {
         return Some(Hold::Paused {
             until_minutes: pause.ends_in_minutes,
@@ -1403,6 +1406,37 @@ mod tests {
         i.pause = Some(PauseInput {
             ends_in_minutes: 100,
             first_seen_age_minutes: 361,
+            stated_reset: false,
+        });
+        assert_eq!(starts(&plan(&i)), vec![pair("feature", 1)]);
+        assert_eq!(plan(&i).held, None);
+    }
+
+    #[test]
+    fn dispatch_a_stated_reset_pause_holds_past_the_maximum_age() {
+        let mut i = input(vec![kind("feature", 1, 1)]);
+        i.pause = Some(PauseInput {
+            ends_in_minutes: 3 * 24 * 60,
+            first_seen_age_minutes: 420,
+            stated_reset: true,
+        });
+        let p = plan(&i);
+        assert!(p.starts.is_empty());
+        assert_eq!(
+            p.held,
+            Some(Hold::Paused {
+                until_minutes: 4320
+            })
+        );
+    }
+
+    #[test]
+    fn dispatch_a_default_pause_is_still_ignored_past_the_maximum_age() {
+        let mut i = input(vec![kind("feature", 1, 1)]);
+        i.pause = Some(PauseInput {
+            ends_in_minutes: 3 * 24 * 60,
+            first_seen_age_minutes: 420,
+            stated_reset: false,
         });
         assert_eq!(starts(&plan(&i)), vec![pair("feature", 1)]);
         assert_eq!(plan(&i).held, None);
@@ -1432,6 +1466,7 @@ mod tests {
         i.pause = Some(PauseInput {
             ends_in_minutes: 20,
             first_seen_age_minutes: 5,
+            stated_reset: false,
         });
         i.runs
             .push(run("bongos feature-1", RunState::Queued, 99, false));

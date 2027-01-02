@@ -95,6 +95,54 @@ fn main_commit(repo: &ProjectRepo) -> String {
     .unwrap()
 }
 
+#[test]
+fn definitions_at_is_the_tree_id_of_the_definitions_directory() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let master = main_commit(&repo);
+    let expected = block_on(repo.git().run(
+        &repo.location().repository,
+        &["rev-parse", &format!("{master}:definitions")],
+    ))
+    .unwrap();
+
+    let at = block_on(crate::accept_graph::definitions_at(&repo, &master)).unwrap();
+
+    assert_eq!(at.commit, master);
+    assert_eq!(at.tree, expected.trim());
+    assert!(!at.tree.is_empty());
+}
+
+#[test]
+fn definitions_at_is_none_when_the_read_fails() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        block_on(crate::accept_graph::definitions_at(&repo, missing)),
+        None
+    );
+    // A commit with no definitions directory.
+    let bare = block_on(repo.git().run(
+        &repo.location().repository,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            "-m",
+            "empty",
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on(crate::accept_graph::definitions_at(&repo, bare.trim())),
+        None
+    );
+}
+
 // With no stamp.toml the check is off; accept graph lands the stamp of master as the
 // person's own change, and the stamp at the new master matches its graph; a second accept makes
 // nothing.

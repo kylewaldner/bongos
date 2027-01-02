@@ -349,6 +349,38 @@ fn a_job_changing_the_self_healing_table_is_refused_by_hosted_protected() {
 }
 
 #[test]
+fn a_job_changing_the_retry_keys_is_refused_by_hosted_protected() {
+    let keys = [
+        "retries = false",
+        "environment_failures = 3",
+        "retry_first_delay_minutes = 30",
+        "retry_factor = 3",
+        "retry_rounds = 2",
+        "retry_on_release = false",
+        "retry_on_definitions = false",
+        "change_rounds = 4",
+        "engine_queue = \"engine\"",
+    ];
+    for key in keys {
+        let author = Author::workflow("ship");
+        let root = TempDir::new().unwrap();
+        let repo = project_with(&root, GITHUB_AT_1, true);
+        let copy = new_copy(&repo, "amber-otter-0001", &author);
+        write_definition(
+            &copy,
+            "github/github.toml",
+            &format!("schema = 1\n\n[self_healing]\n{key}\n"),
+        );
+        commit_in(&repo, &copy, "tune retries");
+        let message = refusal(checked_check(&repo, &copy, &author, HOSTED_PROTECTED_CHECK));
+        assert!(
+            message.contains("definitions/github/github.toml"),
+            "{key}: {message}"
+        );
+    }
+}
+
+#[test]
 fn a_persons_change_to_the_self_healing_table_is_allowed() {
     assert_eq!(self_healing_outcome(&person()), CheckOutcome::Pass);
 }

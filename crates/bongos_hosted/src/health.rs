@@ -188,6 +188,11 @@ pub trait HealthSeams {
     ) -> Result<bool, WriteError> {
         Err(WriteError::Remote("no queue writer".to_string()))
     }
+    /// Sweeps the retry records at time `now`, once each acting pass (never under `--report`);
+    /// the note lines it made. By default there is nothing to sweep.
+    fn retry_sweep(&mut self, _now: u64) -> Result<Vec<String>, WriteError> {
+        Ok(Vec::new())
+    }
     /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
     /// self-healing is on; what they pushed. Never called for an automatic end. By default no
     /// trigger is known.
@@ -1044,8 +1049,13 @@ fn give_back_items(
             EndClass::RunnerLost
         };
         let word = class_word(class);
+        // Under self-healing's retries a lost runner or a cancelled job uses no try.
+        let tries = match class {
+            EndClass::JobTimeLimit => "one try used",
+            _ => "one try used unless self-healing retries are on",
+        };
         let line = format!(
-            "fix item {}#{} of {} (run {} attempt {}): {word}, one try used",
+            "fix item {}#{} of {} (run {} attempt {}): {word}, {tries}",
             item.queue, item.seq, item.holder, run.run_id, run.attempt
         );
         if !pass.acting {
@@ -1428,6 +1438,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         // The queue items of dead hosted jobs: each is given back with one try used.
         if !remote_error {
             give_back_items(seams, input, &mut ahead, &mut report);
+            // The retry sweep, once a pass and never under `--report`; it answers nothing and
+            // ends only its own part.
+            if acting {
+                match seams.retry_sweep(input.now) {
+                    Ok(lines) => report.notes.extend(lines),
+                    Err(error) => report
+                        .notes
+                        .push(format!("health: the retry sweep failed ({error})")),
+                }
+            }
         }
     }
 

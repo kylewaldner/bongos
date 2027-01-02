@@ -12,7 +12,7 @@ use bongos_hosted::github_words::{LiveCounts, requirements_list};
 use bongos_hosted_model::dispatch::workflow_file;
 use bongos_lanes::github_host::{
     HostedView, PlanSettings, actions_call, fan_cap, held_view_of, in_transaction, load,
-    planned_kinds, read_hosted_view, read_status_records, workflow_repository,
+    planned_kinds, read_hosted_view, read_status_records, retry_rounds_of, workflow_repository,
 };
 use bongos_project_repo::{ProjectRepo, fresh_read_provenance};
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
@@ -96,7 +96,11 @@ impl HostedSource for RepoSource {
         ))
         .map_err(|error| format!("reading the shared state: {error:#}"))?;
         let live = LiveCounts::from_records(&planned, fan_cap, &fresh);
-        let held = held_view_of(&fresh, settings.self_healing.queue.as_deref());
+        let held = held_view_of(
+            &fresh,
+            settings.self_healing.queue.as_deref(),
+            retry_rounds_of(&settings.self_healing),
+        );
         let record = |name: &str| fresh.get(&RecordKey::Hosted(name.to_string()));
         Ok(StatusData {
             settings,

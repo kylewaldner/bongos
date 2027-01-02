@@ -1347,6 +1347,8 @@ mod held_and_pause {
 
     fn fix_item() -> FixItem {
         FixItem {
+            retry: None,
+            parked: false,
             name: "fixes#1".to_string(),
             state: ItemState::Open,
             depth: 1,

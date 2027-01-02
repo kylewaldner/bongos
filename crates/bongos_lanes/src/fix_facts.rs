@@ -220,6 +220,7 @@ pub fn fix_holds(plan: &FixPlan) -> BTreeMap<TaskId, WaitReason> {
                 WaitReason::Fix {
                     fix: hold.name.clone(),
                     exhausted: hold.exhausted,
+                    note: hold.note.clone(),
                 },
             ))
         })

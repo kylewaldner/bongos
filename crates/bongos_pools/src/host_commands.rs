@@ -286,19 +286,28 @@ pub fn queue_items_doc(
     queue: Option<&str>,
     state: Option<&str>,
 ) -> Result<Value> {
-    queue_items_doc_with(project, items, queue, state, None)
+    queue_items_doc_with(project, items, queue, state, None, &chrono::Utc, None)
 }
 
 /// [`queue_items_doc`] with the reasons of the items, which add to each item `before`, `after`
 /// (empty lists when it has no links), `waits`, `holds`, `notes` and, when there is something to
 /// say, `text`. With no reasons the document is as [`queue_items_doc`] makes it.
-pub fn queue_items_doc_with(
+///
+/// With `retry_rounds` (the scheduled rounds the settings allow, while retries are on) an item's
+/// retry text ([`Item::retry_text`], with times in `zone`) follows its healing text in `text`, and
+/// its `healing` object gains `retry_text` (the record's own `retry` holds the state itself).
+pub fn queue_items_doc_with<Tz: chrono::TimeZone>(
     project: &str,
     items: &[Item],
     queue: Option<&str>,
     state: Option<&str>,
     reasons: Option<&BTreeMap<String, ItemReasons>>,
-) -> Result<Value> {
+    zone: &Tz,
+    retry_rounds: Option<u32>,
+) -> Result<Value>
+where
+    Tz::Offset: std::fmt::Display,
+{
     let shown = items
         .iter()
         .filter(|item| queue.is_none_or(|queue| item.queue == queue))
@@ -322,6 +331,14 @@ pub fn queue_items_doc_with(
                     None => healing,
                 };
                 value["text"] = json!(text);
+            }
+            if let Some(retry) = retry_rounds.and_then(|rounds| item.retry_text(zone, rounds)) {
+                let text = match value.get("text").and_then(Value::as_str) {
+                    Some(text) => format!("{text}  {retry}"),
+                    None => retry.clone(),
+                };
+                value["text"] = json!(text);
+                value["healing"]["retry_text"] = json!(retry);
             }
             Ok(value)
         })
@@ -386,18 +403,27 @@ fn link_target(reference: Option<String>, own: Option<String>) -> Result<LinkTar
     }
 }
 
-/// What `queue list` answers. With links on and a task graph, the items carry their reasons,
-/// planned over `plan_items` (a remote authority's record) or else every item of the project.
-fn list_reply(
+/// What `queue list` answers: the items of `plan_items` (a remote authority's record, read fresh)
+/// or else those of this process's store. With links on and a task graph, the items carry their
+/// reasons, planned over `plan_items` or else every item of the project.
+pub(crate) fn list_reply(
     queues: &Queues,
     queue: Option<String>,
     state: Option<String>,
     plan_items: Option<&[Item]>,
 ) -> Result<Value> {
     check_state(state.as_deref())?;
-    let items = match &queue {
-        Some(queue) => queues.items(queue)?,
-        None => queues.all_items()?,
+    let retry_rounds = queues.retry_rounds();
+    // Under a remote authority the items are the record's, read fresh; this process's own store
+    // holds none of them.
+    let items = match (plan_items, &queue) {
+        (Some(record), queue) => record
+            .iter()
+            .filter(|item| queue.as_ref().is_none_or(|queue| &item.queue == queue))
+            .cloned()
+            .collect(),
+        (None, Some(queue)) => queues.items(queue)?,
+        (None, None) => queues.all_items()?,
     };
     let reasons = match queues.task_graph().filter(|_| queues.links_on()) {
         Some(graph) => Some(match plan_items {
@@ -412,10 +438,14 @@ fn list_reply(
         None,
         state.as_deref(),
         reasons.as_ref(),
+        &chrono::Local,
+        retry_rounds,
     )?;
-    Ok(
-        json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc }),
-    )
+    let mut reply = json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc });
+    if let Some(rounds) = retry_rounds {
+        reply["retry_rounds"] = json!(rounds);
+    }
+    Ok(reply)
 }
 
 pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {
@@ -1113,9 +1143,9 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                 Ok(reply)
             }))
         }
-        // Under a remote authority the plan is read over the record: one view per queue, and with
-        // a queue that cannot be read, over this store's items.
-        QueueCommand::List { queue, state } if links_on && remote.is_some() => {
+        // Under a remote authority the list is the record's: one view per queue, and with a queue
+        // that cannot be read, this store's items.
+        QueueCommand::List { queue, state } if remote.is_some() => {
             Ok(cx.foreground_executor().spawn(async move {
                 let mut record: Vec<Item> = Vec::new();
                 let mut complete = true;
