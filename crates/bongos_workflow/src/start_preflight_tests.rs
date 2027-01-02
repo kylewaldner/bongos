@@ -173,7 +173,7 @@ fn the_row_and_the_view_of_a_refused_run_say_why(cx: &mut TestAppContext) {
 
     let summary =
         "Cancelled: project profile verify failed: drive 'fast' is not mounted (and 2 more)";
-    let row = RunRow::of(&linked.engine.lifecycle(), &run).unwrap();
+    let row = linked.engine.read(|view| RunRow::of(view, &run)).unwrap();
     assert_eq!(row.status_text(), summary);
     assert!(row.text().starts_with(summary));
 

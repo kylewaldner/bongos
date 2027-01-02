@@ -24,6 +24,11 @@ impl<'a> RunsView<'a> {
         Self { lifecycle }
     }
 
+    /// The lifecycle behind the view, for the crate's generic readers.
+    pub(crate) fn lifecycle(&self) -> &'a Lifecycle<EngineRunner> {
+        self.lifecycle
+    }
+
     /// The replayed state of the current attempt of `run`.
     pub fn state(&self, run: &str) -> Option<RunState> {
         self.lifecycle.state(run)
