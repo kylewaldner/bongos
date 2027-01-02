@@ -47,7 +47,7 @@ fn start_task(
         .update(|cx| engine.start_in(request, &world.tree, cx))
         .unwrap();
     for _ in 0..4 {
-        engine.lifecycle().tick();
+        engine.test_lifecycle().tick();
         cx.update(|cx| engine.publish(cx));
     }
     run

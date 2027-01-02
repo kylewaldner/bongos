@@ -30,7 +30,7 @@ pub trait RunnersSource {
     /// The status of the local run `run` in the workflow engine of this process.
     fn run_status(&self, run: &str, cx: &App) -> Option<RunStatus> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-        engine.lifecycle().status(run)
+        engine.read(|view| view.status(run))
     }
 
     /// The project's repository, which the hosted commands act on; `None` when it has none here.

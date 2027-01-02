@@ -77,38 +77,38 @@ impl RunWorktrees for WorkflowRunWorktrees {
 
     fn last_ended(&self, task_id: &str, cx: &App) -> Option<(RunId, PathBuf)> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let lifecycle = engine.lifecycle();
-        let active = lifecycle.active_run_id(task_id);
-        lifecycle
-            .all_runs()
-            .into_iter()
-            .rev()
-            .filter(|run| Some(run) != active.as_ref())
-            .filter(|run| lifecycle.task_of(run) == Some(task_id))
-            .find_map(|run| {
-                let path = lifecycle.worktree(&run)?.path.clone();
-                Some((run, path))
-            })
+        engine.read(|view| {
+            let active = view.active_run_id(task_id);
+            view.all_runs()
+                .into_iter()
+                .rev()
+                .filter(|run| Some(run) != active.as_ref())
+                .filter(|run| view.task_of(run) == Some(task_id))
+                .find_map(|run| {
+                    let path = view.worktree(&run)?.path.clone();
+                    Some((run, path))
+                })
+        })
     }
 
     fn task_of(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let lifecycle = engine.lifecycle();
-        lifecycle.task_of(run).map(str::to_string)
+        engine.read(|view| view.task_of(run).map(str::to_string))
     }
 
     fn branch_worktree(&self, run: &str, fan: &str, index: u32, cx: &App) -> Option<PathBuf> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let lifecycle = engine.lifecycle();
-        let run_dir = &lifecycle.worktree(run)?.run_dir;
-        Some(bongos_workflow::worktrees::branch_worktree_path(
-            run_dir, fan, index,
-        ))
+        engine.read(|view| {
+            let run_dir = &view.worktree(run)?.run_dir;
+            Some(bongos_workflow::worktrees::branch_worktree_path(
+                run_dir, fan, index,
+            ))
+        })
     }
 
     fn project_run(&self, run: &str, cx: &App) -> Option<ProjectRunTree> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let facts = engine.lifecycle().project_run(run)?;
+        let facts = engine.read(|view| view.project_run(run))?;
         Some(ProjectRunTree {
             project: facts.project,
             path: facts.path,
@@ -123,7 +123,8 @@ impl RunWorktrees for WorkflowRunWorktrees {
 
     fn workflow_of(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        let workflow = engine.lifecycle().record(run)?.workflow.clone();
+        let workflow =
+            engine.read(|view| view.record(run).map(|record| record.workflow.clone()))?;
         Some(workflow).filter(|name| !name.is_empty())
     }
 }

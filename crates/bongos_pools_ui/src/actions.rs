@@ -808,7 +808,7 @@ fn open_run(
 ) {
     let engine = cx
         .try_global::<bongos_workflow::WorkflowEngine>()
-        .filter(|engine| engine.lifecycle().shown(run).is_some())
+        .filter(|engine| engine.read(|view| view.shown(run).is_some()))
         .cloned();
     match engine {
         Some(engine) => {

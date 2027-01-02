@@ -505,22 +505,22 @@ impl ReviewView {
         let Some(engine) = cx.try_global::<WorkflowEngine>() else {
             return Vec::new();
         };
-        let lifecycle = engine.lifecycle();
-        lifecycle
-            .all_runs()
-            .into_iter()
-            .filter(|run| {
-                lifecycle.task_of(run) == Some(self.task_id.as_str())
-                    && lifecycle.status(run) == Some(RunStatus::Succeeded)
-            })
-            .map(|run| {
-                let workflow = lifecycle
-                    .record(&run)
-                    .map(|record| record.workflow.clone())
-                    .unwrap_or_default();
-                (run, workflow)
-            })
-            .collect()
+        engine.read(|view| {
+            view.all_runs()
+                .into_iter()
+                .filter(|run| {
+                    view.task_of(run) == Some(self.task_id.as_str())
+                        && view.status(run) == Some(RunStatus::Succeeded)
+                })
+                .map(|run| {
+                    let workflow = view
+                        .record(&run)
+                        .map(|record| record.workflow.clone())
+                        .unwrap_or_default();
+                    (run, workflow)
+                })
+                .collect()
+        })
     }
 
     /// A tab opened for a task whose runs ended while no tab was open: records the outputs of
@@ -824,10 +824,7 @@ pub fn init(cx: &mut App) {
         let workflow = cx
             .try_global::<WorkflowEngine>()
             .and_then(|engine| {
-                engine
-                    .lifecycle()
-                    .record(run)
-                    .map(|record| record.workflow.clone())
+                engine.read(|view| view.record(run).map(|record| record.workflow.clone()))
             })
             .unwrap_or_default();
         view.update(cx, |view, cx| view.on_workflow_event(event, &workflow, cx));
