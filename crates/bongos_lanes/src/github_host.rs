@@ -28,18 +28,11 @@ use std::sync::Arc;
 
 use ::settings::Settings as _;
 use anyhow::Result;
-use bongos_forge::{CallOptions, RepoRef};
-use bongos_hosted::checkouts::{self, Repository};
-use bongos_hosted::dispatch::{
-    PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored,
-};
+use bongos_forge::RepoRef;
+use bongos_hosted::checkouts::Repository;
+use bongos_hosted::dispatch::{Records, Stored};
 use bongos_hosted::evidence::Scrub;
-use bongos_hosted::github_words::Loaded;
-use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
-use bongos_hosted::requirements::repo_ref_of_url;
-use bongos_hosted::triggers::HostedTriggers;
 use bongos_hosted::verify_job::RunnerChecks;
-use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
 use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
@@ -48,12 +41,8 @@ use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::Progress;
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo, SharedWrites};
 use bongos_project_repo_model::Problem;
-use bongos_project_repo_model::authority::{
-    AuthorityRecord, LOCAL, Provenance, RecordKey, RecordKind, RetryPolicy,
-};
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, Provenance, RecordKey};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_supervision_model::pass::Thresholds;
-use bongos_supervision_model::watchers::Declaration;
 use bongos_work_engine::pr_watch;
 use bongos_workflow_model::FailureReason;
 use gpui::App;
@@ -62,7 +51,6 @@ use crate::hosted_support::file_at;
 
 mod hosted_hooks;
 mod pass_queues;
-mod pass_seams;
 mod settings;
 
 pub use hosted_hooks::{
@@ -80,11 +68,6 @@ pub use hosted_hooks::{
 pub use pass_queues::{
     HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
     queue_fixes,
-};
-pub use pass_seams::{
-    CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, PassState,
-    ambient_actions_options, ended_items_of, fix_items_of, health_step, records_of, watchers_step,
-    workflow_repository,
 };
 pub use settings::{
     PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,

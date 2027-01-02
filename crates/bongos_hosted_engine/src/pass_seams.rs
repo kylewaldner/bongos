@@ -1,4 +1,23 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::Result;
+use bongos_forge::{CallOptions, RepoRef};
+use bongos_hosted::checkouts::{self, Repository};
+use bongos_hosted::dispatch::{
+    PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored,
+};
+use bongos_hosted::github_words::Loaded;
+use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
+use bongos_hosted::requirements::repo_ref_of_url;
+use bongos_hosted::triggers::HostedTriggers;
+use bongos_hosted::watch::WatchSeams;
+use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes::github_host::{ItemGiveBack, PassHolds, PassTriggers, PassWatchRules, QueueView};
+use bongos_project_repo_model::authority::{RecordKey, RecordKind, RetryPolicy};
+use bongos_supervision_model::pass::Thresholds;
+use bongos_supervision_model::watchers::Declaration;
+use bongos_work_engine::pr_watch;
 
 /// The shared state of the remote authority as the dispatcher pass uses it, and the refs of the
 /// declared code repositories (for the fans step). Each call blocks the pass's own thread on the
@@ -397,8 +416,8 @@ impl HealthSeams for HostHealth {
     }
 
     fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
-        let waiter = crate::hosted_support::ExecutorWaiter::new(self.executor.clone());
-        smol::block_on(crate::hosted_support::release_held(
+        let waiter = bongos_lanes::hosted_support::ExecutorWaiter::new(self.executor.clone());
+        smol::block_on(bongos_lanes::hosted_support::release_held(
             &*self.state,
             &bongos_lanes_model::TaskId::new(task.to_string()),
             item,
