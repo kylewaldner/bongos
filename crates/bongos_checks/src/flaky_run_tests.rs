@@ -872,9 +872,7 @@ fn a_first_time_test_whose_file_the_branch_changed_is_unclassified() {
         &decl,
         &failed,
         &CancelToken::default(),
-        |params, _| {
-            std::future::ready(if is_base(params) { base_pass() } else { pass() })
-        },
+        |params, _| std::future::ready(if is_base(params) { base_pass() } else { pass() }),
     );
     let outcome = written(classified);
     assert_eq!(
