@@ -1,8 +1,8 @@
 //! The parts the hosted engine is built from, and the services one app holds for it.
 //!
 //! Each part is a plain function value, never optional, so a part left out does not compile.
-//! [`HostedParts::production`] fills every part; the trigger step calls the pools crate directly,
-//! and for now each other part is an adapter that looks up, at each call, the hook the pools,
+//! [`HostedParts::production`] fills every part; the trigger and dead-hold steps call the pools
+//! crate directly, and for now each other part is an adapter that looks up, at each call, the hook the pools,
 //! supervision or profile crate set (`bongos_lanes::github_host`), and gives what today's code
 //! gave with no hook while none is set. A part that a setting can
 //! switch off answers [`Gated`]: the setting is still read inside the function that owns it, at
@@ -17,10 +17,10 @@ use bongos_hosted_model::healing::{HealBudget, StopSink, StopTriggers};
 use bongos_hosted_model::parts::{Gate, Gated};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_lanes::github_host::{
-    ItemGiveBack, ItemGiveBackRequest, PassHolds, PassHoldsRequest, PassQueueNames, PassWatchRules,
+    ItemGiveBack, ItemGiveBackRequest, PassQueueNames, PassWatchRules,
 };
 use bongos_lanes_model::LaneTable;
-use bongos_pools::hosted_pass::{PassTriggers, PassTriggersRequest};
+use bongos_pools::hosted_pass::{PassHolds, PassHoldsRequest, PassTriggers, PassTriggersRequest};
 use gpui::{App, Global, Task};
 
 use crate::writers::{SharedEvidence, SharedWriter, process_evidence_writer, process_writer};
@@ -142,12 +142,7 @@ impl HostedParts {
         HostedParts {
             pass: PassParts {
                 triggers: Rc::new(bongos_pools::hosted_pass::gated_pass_triggers),
-                holds: Rc::new(|request, cx| {
-                    let Some(factory) = hooks::pass_holds_hook(cx) else {
-                        return Gated::Off(Gate::PoolsOff);
-                    };
-                    factory(request, cx).map_or(Gated::Off(Gate::PoolsOff), Gated::On)
-                }),
+                holds: Rc::new(bongos_pools::hosted_pass::gated_pass_holds),
                 item_give_back: Rc::new(|request, cx| {
                     let Some(factory) = hooks::item_give_back_hook(cx) else {
                         return Gated::Off(Gate::PoolsOff);
@@ -235,9 +230,9 @@ impl HostedParts {
     pub fn unfound(cx: &App) -> Vec<&'static str> {
         let set = bongos_lanes::github_host::hooks_set(cx);
         let found = [
-            // The trigger step is called directly, so it is always found.
+            // The trigger and dead-hold steps are called directly, so they are always found.
             true,
-            set.pass_holds,
+            true,
             set.item_give_back,
             set.pass_queues,
             set.pass_watch,

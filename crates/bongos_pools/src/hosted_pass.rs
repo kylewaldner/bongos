@@ -104,6 +104,21 @@ pub struct PassTriggers {
     pub effects: Box<dyn TriggerEffects + Send + Sync>,
 }
 
+/// What the dead-hold step of the dispatcher pass is built from: the project and the pools file
+/// at the commit the pass reads.
+pub struct PassHoldsRequest {
+    pub project: String,
+    /// The text of the pools file ([`bongos_lanes::github_host::POOLS_DEFINITIONS_FILE`]) at that
+    /// commit; empty when there is none.
+    pub pools_text: String,
+}
+
+/// The pass's dead-hold step: releases the pool holds of hosted jobs whose run is gone. It runs on
+/// the pass's own thread, in the health step after the give-backs, over the pass's store.
+pub trait PassHolds: Send {
+    fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport;
+}
+
 /// The folder of the state directory the push triggers' `git ls-remote` runs in: outside every
 /// job root, and not a repository.
 const SWEEP_DIR: &str = "trigger-sweep";
@@ -884,8 +899,18 @@ pub(crate) fn gated_pass_triggers_with(
     Gated::On(triggers)
 }
 
-/// Gives the hosted dispatcher pass its pools hooks (the trigger step it calls directly, through
-/// [`gated_pass_triggers`]).
+/// The dead-hold step of the hosted dispatcher pass of `request`: off while `pools.enabled` is
+/// off (then the pass releases no hold), otherwise the step over the project pools its pools
+/// file declares.
+pub fn gated_pass_holds(request: PassHoldsRequest, cx: &mut App) -> Gated<Box<dyn PassHolds>> {
+    if !crate::PoolsSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        return Gated::Off(Gate::PoolsOff);
+    }
+    Gated::On(Box::new(pass_holds(&request.pools_text)))
+}
+
+/// Gives the hosted dispatcher pass its pools hooks (the trigger and dead-hold steps it calls
+/// directly, through [`gated_pass_triggers`] and [`gated_pass_holds`]).
 pub fn install(cx: &mut App) {
     bongos_lanes::github_host::set_stop_sink(
         std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
@@ -915,15 +940,6 @@ pub fn install(cx: &mut App) {
                 crate::self_healing::PoolsHealBudget::new(source, settings.clone())
                     .with_unattended_approvals(unattended_approvals),
             ))
-        }),
-        cx,
-    );
-    bongos_lanes::github_host::set_pass_holds(
-        std::rc::Rc::new(|request, cx| {
-            if !crate::PoolsSettings::get_global(cx).enabled {
-                return None;
-            }
-            Some(Box::new(pass_holds(&request.pools_text)))
         }),
         cx,
     );
@@ -1333,7 +1349,7 @@ impl PassDeadHolds {
     }
 }
 
-impl bongos_lanes::github_host::PassHolds for PassDeadHolds {
+impl PassHolds for PassDeadHolds {
     fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport {
         let mut report = SeamReport::default();
         let mut pools = match self.read_pools(store) {
