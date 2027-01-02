@@ -133,11 +133,6 @@ pub type HealBudgetFactory = Rc<
     ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>,
 >;
 
-/// Answers whether a heal is in flight for any of `runs` (the runs of one lane) of the project
-/// with id `project` (the supervision crate, which sits above this one, holds the heal
-/// coordinators). Asked only while self-healing is on.
-pub type HealingProbe = Rc<dyn Fn(&str, &[String], &mut App) -> bool>;
-
 /// Builds the triggers fired for a stop of `project` (the pools crate, which sits above this one,
 /// knows the project's halt and alert triggers). Made whether or not self-healing is on.
 pub type StopTriggersFactory =
@@ -157,7 +152,6 @@ struct HostedHooks {
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
     heal_budget: Option<HealBudgetFactory>,
-    healing_probe: Option<HealingProbe>,
     changed_records: Option<ChangedRecordsHook>,
 }
 
@@ -179,7 +173,6 @@ pub struct HooksSet {
     pub stop_sink: bool,
     pub stop_triggers: bool,
     pub heal_budget: bool,
-    pub healing_probe: bool,
     pub changed_records: bool,
     pub observers: usize,
 }
@@ -196,7 +189,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
         stop_sink: hooks.stop_sink.is_some(),
         stop_triggers: hooks.stop_triggers.is_some(),
         heal_budget: hooks.heal_budget.is_some(),
-        healing_probe: hooks.healing_probe.is_some(),
         changed_records: hooks.changed_records.is_some(),
         observers: hooks.observers.len(),
     }
@@ -312,20 +304,6 @@ pub fn heal_budget(
 ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>> {
     let factory = cx.default_global::<HostedHooks>().heal_budget.clone()?;
     factory(project, settings, unattended_approvals, cx)
-}
-
-/// Sets what `github healing` asks whether a heal is in flight (the supervision crate, which sits
-/// above this one, answers from its heal coordinators).
-pub fn set_healing_probe(probe: HealingProbe, cx: &mut App) {
-    cx.default_global::<HostedHooks>().healing_probe = Some(probe);
-}
-
-/// Whether a heal is in flight for any of `runs` of `project`; `false` when no probe is set.
-pub fn heal_in_flight(project: &str, runs: &[String], cx: &mut App) -> bool {
-    let Some(probe) = cx.default_global::<HostedHooks>().healing_probe.clone() else {
-        return false;
-    };
-    probe(project, runs, cx)
 }
 
 /// The hosted settings of `project` as last told to the observers; `None` when they were never

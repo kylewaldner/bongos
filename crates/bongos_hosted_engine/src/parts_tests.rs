@@ -116,8 +116,14 @@ fn after_the_production_inits_every_part_finds_its_hook(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn an_app_with_no_hooks_names_every_hooked_part_as_unfound(cx: &mut TestAppContext) {
-    // The trigger, dead-hold and item give-back steps are called directly, so they need no hook.
-    cx.update(|cx| assert_eq!(HostedParts::unfound(cx), NAMES[3..]));
+    // The trigger, dead-hold and item give-back steps and the healing probe are called directly,
+    // so they need no hook.
+    let hooked: Vec<&str> = NAMES[3..]
+        .iter()
+        .copied()
+        .filter(|name| *name != "healing.probe")
+        .collect();
+    cx.update(|cx| assert_eq!(HostedParts::unfound(cx), hooked));
 }
 
 #[gpui::test]

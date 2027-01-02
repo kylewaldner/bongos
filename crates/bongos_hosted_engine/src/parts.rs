@@ -2,7 +2,8 @@
 //!
 //! Each part is a plain function value, never optional, so a part left out does not compile.
 //! [`HostedParts::production`] fills every part; the trigger, dead-hold and item give-back steps
-//! call the pools crate directly, the runner preflight calls the profile crate directly (found once that crate
+//! call the pools crate directly, the healing probe calls the supervision crate directly, the
+//! runner preflight calls the profile crate directly (found once that crate
 //! set its lane source), and for now each other part is an adapter that looks up, at each call,
 //! the hook the pools, supervision or profile crate set (`bongos_lanes::github_host`), and gives
 //! what today's code gave with no hook while none is set. A part that a setting can
@@ -163,7 +164,7 @@ impl HostedParts {
                 stop_sink: Rc::new(hooks::stop_sink),
                 stop_triggers: Rc::new(hooks::stop_triggers),
                 heal_budget: Rc::new(hooks::heal_budget),
-                probe: Rc::new(hooks::heal_in_flight),
+                probe: Rc::new(bongos_supervision::router::writer_wiring::healing_probe),
                 changed_records: Rc::new(hooks::changed_records_on),
             },
             job: JobParts {
@@ -233,8 +234,8 @@ impl HostedParts {
     pub fn unfound(cx: &App) -> Vec<&'static str> {
         let set = bongos_lanes::github_host::hooks_set(cx);
         let found = [
-            // The trigger, dead-hold and item give-back steps are called directly, so they are
-            // always found.
+            // The trigger, dead-hold and item give-back steps and the healing probe are called
+            // directly, so they are always found.
             true,
             true,
             true,
@@ -243,7 +244,7 @@ impl HostedParts {
             set.stop_sink,
             set.stop_triggers,
             set.heal_budget,
-            set.healing_probe,
+            true,
             set.changed_records,
             bongos_project_profile::lane_source::global_source(cx).is_some(),
             set.verify,
