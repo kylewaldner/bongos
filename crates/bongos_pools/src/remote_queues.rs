@@ -231,7 +231,7 @@ struct RetryContext {
 /// The index in `record` of the root of the repair chain `item` is in: the item its subjects
 /// lead back to, the one with no subject; `item` itself when it has none. `None` when `item`
 /// or a subject on the way is not in the record.
-fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
+pub(crate) fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
     let mut index = record
         .items
         .iter()
@@ -532,7 +532,7 @@ impl RemoteQueueStore {
     /// One change of queue `queue`: `f` gets the record read fresh with its `sequence` already
     /// moved to this swap's commit position, and answers what the change came to, or `None` to
     /// write nothing. `f` runs again on a new read after a lost swap.
-    async fn change<T>(
+    pub(crate) async fn change<T>(
         &self,
         queue: &str,
         what: &str,

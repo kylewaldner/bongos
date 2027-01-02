@@ -912,6 +912,10 @@ pub struct PassItemGiveBack {
     limits: QueueLimits,
     /// The `max_attempts` each queue declares, by queue.
     max_attempts: BTreeMap<String, u32>,
+    /// The `[self_healing]` table the retry sweep follows.
+    self_healing: bongos_hosted_model::SelfHealing,
+    /// The commit and definitions tree the pass read; none when unreadable.
+    definitions: Option<bongos_hosted_model::DefinitionsAt>,
 }
 
 /// The give-back of `request`, under `limits` where a queue sets no `max_attempts`.
@@ -941,6 +945,7 @@ pub fn pass_item_give_back(
         rule.declared_by(decl)
     });
     store.set_repair(rule, &request.project);
+    store.set_definitions(request.definitions.clone());
     PassItemGiveBack {
         store,
         limits,
@@ -948,6 +953,8 @@ pub fn pass_item_give_back(
             .iter()
             .filter_map(|decl| Some((decl.name.clone(), decl.max_attempts?)))
             .collect(),
+        self_healing: request.self_healing,
+        definitions: request.definitions,
     }
 }
 
@@ -975,6 +982,26 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
             self.limits,
             max_attempts,
             &now,
+        ))
+        .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")))
+    }
+
+    /// Starts the retry rounds due at `now` while retries are on
+    /// ([`crate::hosted_retries::sweep`]), for this binary's release.
+    fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, bongos_hosted::health::WriteError> {
+        if !self.self_healing.retries_on() {
+            return Ok(Vec::new());
+        }
+        let own_release = crate::remote_queues::hosted_release(
+            bongos_version::build(),
+            bongos_version::version(),
+        );
+        smol::block_on(crate::hosted_retries::sweep(
+            &self.store,
+            self.definitions.as_ref(),
+            &self.self_healing,
+            own_release.as_deref(),
+            now,
         ))
         .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")))
     }
