@@ -685,10 +685,9 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
                         base: ids(base),
                     }
                 }
-                Some(Ok(base)) => unclassified(format!(
-                    "failed at the tip, {}",
-                    why_not_pass(base, "base")
-                )),
+                Some(Ok(base)) => {
+                    unclassified(format!("failed at the tip, {}", why_not_pass(base, "base")))
+                }
             }
         } else if registered {
             if all_pass(tip) {

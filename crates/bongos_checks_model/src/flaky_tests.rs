@@ -359,7 +359,11 @@ fn a_tip_failure_is_also_rerun_at_the_base_until_a_base_rerun_does_not_fail() {
         ("new".to_string(), passes(&["b1"])),
     ]));
     assert_eq!(later["a"], RerunPlan { tip: 0, base: 2 });
-    assert_eq!(later["new"], RerunPlan { tip: 0, base: 0 }, "a base pass decides");
+    assert_eq!(
+        later["new"],
+        RerunPlan { tip: 0, base: 0 },
+        "a base pass decides"
+    );
 }
 
 #[test]

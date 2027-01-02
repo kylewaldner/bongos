@@ -965,7 +965,11 @@ fn a_test_failing_at_the_tip_and_at_every_base_rerun_fails_at_base_and_clears() 
         },
     );
     let outcome = written(classified);
-    assert_eq!(base_asked(&asked).len(), 3, "a tip failure is rerun at the base");
+    assert_eq!(
+        base_asked(&asked).len(),
+        3,
+        "a tip failure is rerun at the base"
+    );
     assert_eq!(asked.len(), 4, "the tip reruns stop at the first failure");
     assert_eq!(
         *verdict_of(&outcome, INVOICE),
@@ -1004,7 +1008,11 @@ fn a_base_failure_naming_no_test_never_clears_a_tip_failure() {
         },
     );
     let outcome = written(classified);
-    assert_eq!(base_asked(&asked).len(), 1, "a broken base decides the test");
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "a broken base decides the test"
+    );
     assert_eq!(
         *verdict_of(&outcome, INVOICE),
         unclassified("failed at the tip, base rerun was inconclusive")
@@ -1059,7 +1067,11 @@ fn past_the_cap_a_tip_failure_is_still_a_regression() {
         },
     );
     let outcome = written(classified);
-    assert_eq!(base_asked(&asked).len(), 1, "only the tip failure runs at the base");
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "only the tip failure runs at the base"
+    );
     assert!(matches!(
         verdict_of(&outcome, LEDGER),
         TestVerdict::Regression { .. }
