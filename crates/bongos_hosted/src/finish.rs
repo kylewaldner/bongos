@@ -103,6 +103,7 @@ pub fn class_word(class: EndClass) -> &'static str {
         EndClass::UsageLimit => "usage-limit",
         EndClass::FanWaited => "fan-waited",
         EndClass::GivenBack => "given-back",
+        EndClass::AgentLoggedOut => "agent-logged-out",
     }
 }
 
@@ -115,6 +116,7 @@ pub fn parse_class(word: &str) -> Option<EndClass> {
         EndClass::UsageLimit,
         EndClass::FanWaited,
         EndClass::GivenBack,
+        EndClass::AgentLoggedOut,
     ]
     .into_iter()
     .find(|class| class_word(*class) == word)
@@ -359,11 +361,14 @@ fn release_of(
     let end = |class: EndClass| {
         Release::Note(RunEnd {
             class,
-            // A fan that waited for a hosted job, or a workflow give-back, gives back uncounted, as a
-            // usage limit does.
+            // A fan that waited for a hosted job, a workflow give-back or a logged-out agent gives
+            // back uncounted, as a usage limit does.
             usage_limit: matches!(
                 class,
-                EndClass::UsageLimit | EndClass::FanWaited | EndClass::GivenBack
+                EndClass::UsageLimit
+                    | EndClass::FanWaited
+                    | EndClass::GivenBack
+                    | EndClass::AgentLoggedOut
             ),
             cancel_recorded: class == EndClass::Cancelled,
             // Whether the usage limit named its reset time: a start cannot know, so the dead
@@ -512,10 +517,14 @@ fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String>
     }
 }
 
-/// Why a usage limit paused the lanes: the run and task of the claim the job held, as far as
-/// they are known.
-fn pause_reason(held: Option<&Held>) -> String {
-    let mut reason = "usage limit reached".to_string();
+/// Why a usage limit or a logged-out agent (`logged_out`) paused the lanes: the run and task of
+/// the claim the job held, as far as they are known.
+fn pause_reason(held: Option<&Held>, logged_out: bool) -> String {
+    let mut reason = if logged_out {
+        "agent logged out (replace the agent token)".to_string()
+    } else {
+        "usage limit reached".to_string()
+    };
     if let Some(held) = held {
         if let Some(run) = &held.run {
             reason.push_str(&format!(" by run {}", run.run_id));
@@ -599,7 +608,8 @@ pub fn give_back(
         done.released_ahead = Some(ahead.task);
     }
     let held = held.map_err(GiveBackError::Remote)?;
-    let reason = pause_reason(held.as_ref());
+    let logged_out = request.outcome == JobOutcome::Ended(EndClass::AgentLoggedOut);
+    let reason = pause_reason(held.as_ref(), logged_out);
     // The usage-limit ends with no reset time before this one: the held claim's note, read
     // before this end is counted (a release of it counts the end once, whoever makes it).
     let usage_ends_before = held.as_ref().map(|held| held.usage_ends);
@@ -636,8 +646,10 @@ pub fn give_back(
         }
     }
 
-    // 3. Pause on a usage limit.
-    if request.caller != Caller::Start && request.outcome == JobOutcome::Ended(EndClass::UsageLimit)
+    // 3. Pause on a usage limit, or on a logged-out agent as on one with no reset time (its end
+    // is never counted, so the pause does not grow with it).
+    if request.caller != Caller::Start
+        && (request.outcome == JobOutcome::Ended(EndClass::UsageLimit) || logged_out)
     {
         match request.pause_until {
             Some(until) => {

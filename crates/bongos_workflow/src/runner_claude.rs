@@ -1046,11 +1046,34 @@ fn api_outage(result: Option<&Value>, stderr: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the CLI's text says it is logged out: not logged in, its key or token refused
+/// (`authentication_error`, an HTTP 401 named as such or beside an auth word), or its OAuth
+/// token expired or revoked.
 pub(crate) fn says_logged_out(text: &str) -> bool {
     let text = text.to_lowercase();
+    let http_401 = [
+        "http 401",
+        "status 401",
+        "error 401",
+        "error: 401",
+        "401 unauthorized",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+        || (text.contains("401")
+            && ["unauthorized", "authenticat", "invalid token", "api key"]
+                .iter()
+                .any(|word| text.contains(word)));
+    let oauth_dead = text.contains("oauth token")
+        && ["expired", "revoked"]
+            .iter()
+            .any(|word| text.contains(word));
     text.contains("not logged in")
         || text.contains("invalid api key")
         || text.contains("please run /login")
+        || text.contains("authentication_error")
+        || http_401
+        || oauth_dead
 }
 
 fn exit_detail(exit: Exit, stderr: &str) -> String {

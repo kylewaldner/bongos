@@ -186,6 +186,31 @@ pub fn add_usage_limits(doc: &mut Value, limit: &dyn Fn(&str) -> Option<Option<u
     }
 }
 
+/// The key a lane entry carries while its run waits on an agent that is not installed or logged
+/// out (its agent token refused or expired): `true`. A lane whose run does not has no such key.
+pub use bongos_hosted::job::AGENT_LOGGED_OUT_KEY;
+
+/// Whether `state` waits on an agent that is not installed or logged out.
+pub fn agent_logged_out(state: &RunState) -> bool {
+    state
+        .env_waits
+        .values()
+        .any(|wait| wait.reason == FailureReason::AgentNotInstalledOrLoggedOut)
+}
+
+/// Adds [`AGENT_LOGGED_OUT_KEY`] to each lane of `doc` whose run `logged_out` says waits on a
+/// logged-out agent (see [`agent_logged_out`]).
+pub fn add_agent_logged_outs(doc: &mut Value, logged_out: &dyn Fn(&str) -> bool) {
+    let Some(lanes) = doc["lanes"].as_array_mut() else {
+        return;
+    };
+    for entry in lanes {
+        if entry["run"].as_str().is_some_and(logged_out) {
+            entry[AGENT_LOGGED_OUT_KEY] = json!(true);
+        }
+    }
+}
+
 /// The key of the document's list of the open fixes that wait, a line each.
 pub const FIX_WAITS_KEY: &str = "fix_waits";
 
@@ -347,6 +372,29 @@ mod tests {
         });
         assert_eq!(doc["lanes"][0][USAGE_LIMIT_KEY]["until"], 1_200);
         assert!(doc["lanes"][1].get(USAGE_LIMIT_KEY).is_none());
+    }
+
+    #[test]
+    fn a_run_waiting_on_a_logged_out_agent_marks_its_lane() {
+        let mut state = RunState::default();
+        state.env_waits.insert(None, usage_wait(None));
+        assert!(
+            !agent_logged_out(&state),
+            "a usage limit is not a logged-out agent"
+        );
+        let logged_out = bongos_workflow_model::EnvWait {
+            reason: FailureReason::AgentNotInstalledOrLoggedOut,
+            class: FailureReason::AgentNotInstalledOrLoggedOut.class(),
+            ..usage_wait(None)
+        };
+        state.env_waits.insert(None, logged_out);
+        assert!(agent_logged_out(&state));
+
+        let mut doc = status_doc(&status(), &facts(None));
+        add_agent_logged_outs(&mut doc, &|run| run == "run-1" && agent_logged_out(&state));
+        assert_eq!(doc["lanes"][0][AGENT_LOGGED_OUT_KEY], true);
+        assert!(doc["lanes"][1].get(AGENT_LOGGED_OUT_KEY).is_none());
+        assert!(doc["lanes"][0].get(USAGE_LIMIT_KEY).is_none());
     }
 
     #[test]
