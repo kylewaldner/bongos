@@ -30,6 +30,7 @@ use bongos_workflow_model::record::{
     Attempt, EndState, NodeTier, PassLimit, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy,
     TodoRef, is_uuid_v7,
 };
+use bongos_workflow_model::start_at::resolve_start_at;
 use bongos_workflow_model::{
     Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
     LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord,
@@ -201,6 +202,11 @@ pub struct StartRequest {
     /// For a leaf a lane works ahead of its parent: the hook its agent steps run. Held by the
     /// engine while the process lives; it is not written to the run's record.
     pub work_ahead: Option<crate::runner_claude::WorkAheadHook>,
+    /// Begin the run at this node of the workflow: its ancestors are recorded as succeeded with no
+    /// result (handed back). Dropped, and the run begins at the start node, when the name is not a
+    /// node of the workflow or a template at or after it reads an ancestor's result (the latter
+    /// leaves a note on the run, [`RunState::start_notes`]).
+    pub start_at: Option<String>,
 }
 
 impl StartRequest {
@@ -240,6 +246,7 @@ impl StartRequest {
             pass_limits: Vec::new(),
             node_tiers: Vec::new(),
             work_ahead: None,
+            start_at: None,
         }
     }
 
@@ -2708,7 +2715,15 @@ impl<R: Runner> Lifecycle<R> {
             .definition_commit
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
-        self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
+        self.begin_attempt(
+            &mut entry,
+            1,
+            &resolved.dir,
+            definition,
+            created,
+            commit,
+            request.start_at.as_deref(),
+        )?;
         self.hold_for_start(&id, held_back, gate, deferred);
         self.runs.push(entry);
         self.note(&id);
@@ -2846,9 +2861,15 @@ impl<R: Runner> Lifecycle<R> {
             .definition_commit
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
-        if let Err(refusal) =
-            self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)
-        {
+        if let Err(refusal) = self.begin_attempt(
+            &mut entry,
+            1,
+            &resolved.dir,
+            definition,
+            created,
+            commit,
+            request.start_at.as_deref(),
+        ) {
             if let Err(error) = self.worktrees.discard(&entry.task, &entry.worktree) {
                 log::warn!(
                     "removing the run worktree {} of a refused group run: {error}",
@@ -3728,9 +3749,15 @@ impl<R: Runner> Lifecycle<R> {
             .clone()
             // A rebalancer reads the master its start pinned whatever layer defines it.
             .filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
-        if let Err(refusal) =
-            self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)
-        {
+        if let Err(refusal) = self.begin_attempt(
+            &mut entry,
+            1,
+            &resolved.dir,
+            definition,
+            created,
+            commit,
+            request.start_at.as_deref(),
+        ) {
             // The run never began: its empty work directory goes with it.
             if entry.setup.work_dir {
                 remove_project_work_dir(&project_dir, &id).ok();
@@ -4715,6 +4742,7 @@ impl<R: Runner> Lifecycle<R> {
             definition,
             now().to_string(),
             commit,
+            None,
         );
         if result.is_err() {
             // Put the old attempt back so the run does not drop out.
@@ -5007,7 +5035,9 @@ impl<R: Runner> Lifecycle<R> {
         definition: Definition,
         created: String,
         definition_commit: Option<String>,
+        start_at: Option<&str>,
     ) -> Result<(), Refusal> {
+        let start = resolve_start_at(&definition, Some(source), start_at);
         let attempt_dir = attempt_dir(&entry.dir, n);
         let loop_bound = self.settings.limits.loop_bound;
         let copy = definition_copy_dir(&attempt_dir, 0);
@@ -5035,6 +5065,9 @@ impl<R: Runner> Lifecycle<R> {
                 attempt_dir,
                 loop_bound,
             })
+            .map_err(Refusal::from)?;
+        self.runtime
+            .record_start_at(&entry.id, &start)
             .map_err(Refusal::from)?;
         self.runtime
             .set_started_by(&entry.id, entry.record.started_by);
