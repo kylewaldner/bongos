@@ -131,7 +131,12 @@ pub struct FixHold {
     /// The fix's display name, `<queue>#<seq>`.
     pub name: String,
     pub exhausted: bool,
+    /// The fix's retry text ([`Item::retry_text`]), when its record has one.
+    pub note: Option<String>,
 }
+
+/// The scheduled rounds a hold's retry text counts against: the settings' default.
+const HOLD_NOTE_ROUNDS: u32 = 4;
 
 impl fmt::Display for FixHold {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -247,6 +252,7 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
                         item: item.id.clone(),
                         name: item_name(item),
                         exhausted: item.state == ItemState::Exhausted,
+                        note: item.retry_text(&chrono::Utc, HOLD_NOTE_ROUNDS),
                     });
             }
         }

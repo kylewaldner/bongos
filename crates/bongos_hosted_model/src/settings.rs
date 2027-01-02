@@ -70,6 +70,15 @@ const SELF_HEALING_KEYS: &[&str] = &[
     "evidence_every_minutes",
     "evidence_max_kib",
     "stops_kept",
+    "retries",
+    "environment_failures",
+    "retry_first_delay_minutes",
+    "retry_factor",
+    "retry_rounds",
+    "retry_on_release",
+    "retry_on_definitions",
+    "change_rounds",
+    "engine_queue",
 ];
 const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
 const TIMING_KEYS: &[&str] = &[
@@ -367,6 +376,33 @@ pub struct SelfHealing {
     pub evidence_max_kib: u32,
     /// How many stops are kept.
     pub stops_kept: u32,
+    /// Whether failed runs are retried on a schedule; on unless the file sets `retries = false`,
+    /// and only read while `enabled`.
+    pub retries: bool,
+    /// How many environment failures in a row stop a run for good; at least 1.
+    pub environment_failures: u32,
+    /// The wait before the first retry, in minutes; at least 5.
+    pub retry_first_delay_minutes: u32,
+    /// What each wait is multiplied by, 1 to 10.
+    pub retry_factor: u32,
+    /// How many scheduled retries one stop gets, 0 to 20; 0 means no schedule.
+    pub retry_rounds: u32,
+    /// Whether a new release of the tool retries a stopped run.
+    pub retry_on_release: bool,
+    /// Whether a changed definitions directory retries a stopped run.
+    pub retry_on_definitions: bool,
+    /// How many retries a change of release or definitions may start, 0 to 50.
+    pub change_rounds: u32,
+    /// The queue engine problems are filed in, if any.
+    pub engine_queue: Option<String>,
+}
+
+/// The commit the dispatcher pass read definitions at and the tree id of its definitions
+/// directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinitionsAt {
+    pub commit: String,
+    pub tree: String,
 }
 
 impl Default for SelfHealing {
@@ -380,19 +416,41 @@ impl Default for SelfHealing {
             evidence_every_minutes: 10,
             evidence_max_kib: 256,
             stops_kept: 20,
+            retries: true,
+            environment_failures: 5,
+            retry_first_delay_minutes: 60,
+            retry_factor: 2,
+            retry_rounds: 4,
+            retry_on_release: true,
+            retry_on_definitions: true,
+            change_rounds: 8,
+            engine_queue: None,
         }
     }
 }
 
 impl SelfHealing {
     /// Self-healing on, filing in `queue`, every other setting at its default. For the tests
-    /// of code that reads the table, since the file itself cannot turn it on yet.
+    /// of code that reads the table.
     pub fn on_for_tests(queue: &str) -> SelfHealing {
         SelfHealing {
             enabled: true,
             queue: Some(queue.to_string()),
             ..SelfHealing::default()
         }
+    }
+
+    /// The same settings with retries on, whatever they were. For tests.
+    pub fn with_retries(self) -> SelfHealing {
+        SelfHealing {
+            retries: true,
+            ..self
+        }
+    }
+
+    /// Whether failed runs are retried: self-healing is on and so are retries.
+    pub fn retries_on(&self) -> bool {
+        self.enabled && self.retries
     }
 }
 
@@ -995,6 +1053,22 @@ impl HostedSettings {
             if let Some(item) = table.get("queue") {
                 healing.queue = reader.string("self_healing.queue", "queue", item);
             }
+            if let Some(item) = table.get("engine_queue") {
+                healing.engine_queue =
+                    reader.string("self_healing.engine_queue", "engine_queue", item);
+            }
+            for (key, slot) in [
+                ("retries", &mut healing.retries),
+                ("retry_on_release", &mut healing.retry_on_release),
+                ("retry_on_definitions", &mut healing.retry_on_definitions),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("self_healing.{key}");
+                    if let Some(value) = reader.boolean(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
             for (key, slot) in [
                 ("max_heals", &mut healing.max_heals),
                 ("heal_wait_minutes", &mut healing.heal_wait_minutes),
@@ -1005,6 +1079,14 @@ impl HostedSettings {
                 ),
                 ("evidence_max_kib", &mut healing.evidence_max_kib),
                 ("stops_kept", &mut healing.stops_kept),
+                ("environment_failures", &mut healing.environment_failures),
+                (
+                    "retry_first_delay_minutes",
+                    &mut healing.retry_first_delay_minutes,
+                ),
+                ("retry_factor", &mut healing.retry_factor),
+                ("retry_rounds", &mut healing.retry_rounds),
+                ("change_rounds", &mut healing.change_rounds),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("self_healing.{key}");
@@ -1314,6 +1396,31 @@ impl HostedSettings {
                 &["self_healing.repair_depth"],
                 "repair_depth is out of range: it must be at least 1".to_string(),
             );
+        }
+        if healing.environment_failures < 1 {
+            problem(
+                &["self_healing.environment_failures"],
+                "environment_failures is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if healing.retry_first_delay_minutes < 5 {
+            problem(
+                &["self_healing.retry_first_delay_minutes"],
+                "retry_first_delay_minutes is out of range: it must be at least 5".to_string(),
+            );
+        }
+        for (key, value, most) in [
+            ("retry_factor", healing.retry_factor, 10),
+            ("retry_rounds", healing.retry_rounds, 20),
+            ("change_rounds", healing.change_rounds, 50),
+        ] {
+            let least = u32::from(key == "retry_factor");
+            if value < least || value > most {
+                problem(
+                    &[&format!("self_healing.{key}")],
+                    format!("{key} is out of range: it must be {least} to {most}"),
+                );
+            }
         }
         if self.approvals.unattended && !healing.enabled {
             problem(
