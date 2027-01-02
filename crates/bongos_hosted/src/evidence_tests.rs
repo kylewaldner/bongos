@@ -27,6 +27,7 @@ fn input() -> EvidenceInput {
             r#"{"at":2,"kind":"node","key":"work"}"#.to_string(),
         ],
         failing_tests: Vec::new(),
+        created: 0,
     }
 }
 

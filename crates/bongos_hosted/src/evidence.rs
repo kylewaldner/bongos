@@ -30,6 +30,12 @@ use bongos_hosted_model::healing::{ITEM_TESTS_CAP, TEST_LINE_CHARS};
 /// The start of the name of an evidence record, `evidence-<run id>`, under `hosted/`.
 pub const EVIDENCE_PREFIX: &str = "evidence-";
 
+/// How old, in seconds, an evidence record may be before the health pass deletes it (3 days).
+pub const EVIDENCE_MAX_AGE_SECS: u64 = 3 * 24 * 60 * 60;
+
+/// How many evidence records the health pass keeps, the newest; the rest are deleted.
+pub const EVIDENCE_KEPT: usize = 200;
+
 /// The name, under `hosted/`, of the evidence record of the hosted run `run_id`. The name is a
 /// valid record segment whatever the id holds: a slash, whitespace or a control character reads
 /// `_`, and so does a `.` right after another `.`. A run id without those (every id the engine
@@ -79,6 +85,9 @@ pub struct EvidenceInput {
     /// `github_lanes.run_reporting` off). The record lists them as `failing_tests`, capped like a
     /// filed item's, with `failing_tests_more` for the lines left out; with none it has neither.
     pub failing_tests: Vec<String>,
+    /// When the record was first made, in Unix seconds; the health pass ages the record by it.
+    /// 0 is unknown, and the record then has no `created` line.
+    pub created: u64,
 }
 
 /// The fact fields in the order the record lists them.
@@ -136,6 +145,7 @@ fn capped_tests(scrub: &Scrub, lines: &[String]) -> (Vec<String>, u32) {
 
 /// The record before the scrub.
 fn render(
+    created: u64,
     facts: &[&str; 8],
     tests: &[&str],
     tests_more: u32,
@@ -146,6 +156,9 @@ fn render(
     let mut out = String::new();
     for (key, value) in FACTS.iter().zip(facts) {
         out.push_str(&format!("{key} = \"{}\"\n", toml_escape(value)));
+    }
+    if created > 0 {
+        out.push_str(&format!("created = {created}\n"));
     }
     if !tests.is_empty() || tests_more > 0 {
         out.push_str(&format!("{TESTS_KEY} = [\n"));
@@ -201,6 +214,7 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
     let finished_with = |facts: &[&str; 8], kept: usize, truncated: &[&str], dropped: usize| {
         let more = tests_more.saturating_add(u32::try_from(all_tests - kept).unwrap_or(u32::MAX));
         let scrubbed = scrub.document(&render(
+            input.created,
             facts,
             &tests[..kept],
             more,
@@ -366,6 +380,8 @@ pub trait EvidenceSink {
 pub struct EvidenceWriter {
     /// Seconds between attempts.
     interval: u64,
+    /// When the run whose record is written was first seen.
+    first_seen: Option<u64>,
     /// What the last successful write carried.
     written: Option<String>,
     /// When the last write was handed out, whatever it gave.
@@ -378,6 +394,7 @@ impl EvidenceWriter {
     pub fn new(every_minutes: u32) -> Self {
         Self {
             interval: Self::seconds(every_minutes),
+            first_seen: None,
             written: None,
             last_attempt: None,
             in_flight: false,
@@ -386,6 +403,12 @@ impl EvidenceWriter {
 
     fn seconds(every_minutes: u32) -> u64 {
         u64::from(every_minutes.max(1)) * 60
+    }
+
+    /// When the live run was first seen, `now` for the first call of a run; the record carries it
+    /// as `created`, so it does not change from one write to the next.
+    pub fn stamp(&mut self, now: u64) -> u64 {
+        *self.first_seen.get_or_insert(now)
     }
 
     /// The interval follows the settings.
@@ -417,6 +440,7 @@ impl EvidenceWriter {
             // No run: the next run starts from nothing written.
             self.written = None;
             self.last_attempt = None;
+            self.first_seen = None;
             return Begin::Skip(Outcome::NoRun);
         };
         if self.in_flight {

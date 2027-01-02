@@ -60,7 +60,10 @@
 //! With self-healing on, the step is also the backstop of the release on settle: every kept
 //! halted record held by an item that ended (`Done` or `Closed` in the fix queue's record of the
 //! read, [`HealthSeams::ended_items`]) is released ([`HealthSeams::release_held`]), and then the
-//! evidence records that item names are deleted.
+//! evidence records that item names are deleted. The same pass also sweeps the evidence records
+//! no live item (open, claimed or exhausted, [`HealthSeams::live_evidence`]) names: one older than
+//! three days, or outside the newest 200, is deleted; with no queue record or one that cannot be
+//! read, none is.
 //!
 //! A cede that keeps a record halted (its note reached `max_attempts`) fires the project's halt
 //! and alert triggers for an `AttemptsReached` stop once it succeeded
@@ -166,6 +169,12 @@ pub trait HealthSeams {
     /// The items of the fix queue `queue` that ended (`Done` or `Closed`), read from `body`, the
     /// queue's record as the pass read it; `Err` when it cannot be read.
     fn ended_items(&mut self, _queue: &str, _body: &str) -> Result<Vec<EndedItem>, String> {
+        Err("no queue reader".to_string())
+    }
+    /// The evidence records, as `hosted/evidence-<run id>`, that an item of the fix queue `queue`
+    /// that has not ended (open, claimed or exhausted) names, read from `body`; `Err` when they
+    /// cannot be read.
+    fn live_evidence(&mut self, _queue: &str, _body: &str) -> Result<BTreeSet<String>, String> {
         Err("no queue reader".to_string())
     }
     /// Releases `task`, kept halted and held by the fix item `item`, in one swap at the version
@@ -742,6 +751,107 @@ fn release_settled(
                     ));
                     return;
                 }
+            }
+        }
+    }
+}
+
+/// The seconds since the Unix epoch an evidence record's body says it was made (`created`);
+/// `None` for a record without one, which counts as the oldest.
+fn evidence_created(body: &str) -> Option<u64> {
+    let table: toml::Table = body.parse().ok()?;
+    u64::try_from(table.get("created")?.as_integer()?).ok()
+}
+
+/// The sweep of evidence records no fix item needs: with self-healing on and the fix queue's
+/// record read, every `hosted/evidence-<run id>` that no item that has not ended (open, claimed
+/// or exhausted) names is deleted at the version read when it is older than
+/// [`EVIDENCE_MAX_AGE_SECS`](crate::evidence::EVIDENCE_MAX_AGE_SECS), or when it is not among the
+/// newest [`EVIDENCE_KEPT`](crate::evidence::EVIDENCE_KEPT) evidence records (live ones count in
+/// that ranking but are never deleted). A record without a `created` time is the oldest. The
+/// records of ended items are left to [`release_settled`]. With no queue record, or one that
+/// cannot be read, nothing is deleted, as what is live is not known. Without `acting`, it only
+/// says what it would do.
+fn sweep_evidence(
+    seams: &mut dyn HealthSeams,
+    input: &SeamInput,
+    ended: &Ended,
+    acting: bool,
+    why_not: &str,
+    report: &mut SeamReport,
+) {
+    use crate::evidence::{EVIDENCE_KEPT, EVIDENCE_MAX_AGE_SECS};
+    // An unreadable queue was noted by the release; with no queue there is nothing to note.
+    let Some((queue, Ok(ended))) = ended else {
+        return;
+    };
+    let Some(queue_record) = input.records.get(&RecordKey::Queue(queue.clone())) else {
+        return;
+    };
+    let live = match seams.live_evidence(queue, &queue_record.body) {
+        Ok(live) => live,
+        Err(error) => {
+            report.notes.push(format!(
+                "health: the fix queue {queue} could not be read for live evidence ({error}); no evidence is deleted this pass"
+            ));
+            return;
+        }
+    };
+    let settled: BTreeSet<&str> = ended
+        .iter()
+        .flat_map(|item| item.evidence.iter().map(String::as_str))
+        .collect();
+    // Newest first; a record with no time is the oldest.
+    let mut all: Vec<(Option<u64>, String, &RecordKey, &str)> = input
+        .records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            name.starts_with(crate::evidence::EVIDENCE_PREFIX).then(|| {
+                (
+                    evidence_created(&stored.body),
+                    format!("hosted/{name}"),
+                    key,
+                    stored.version.as_str(),
+                )
+            })
+        })
+        .collect();
+    all.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let mut doomed: Vec<(&str, &RecordKey, &str, String)> = Vec::new();
+    for (rank, (created, path, key, version)) in all.iter().enumerate() {
+        if live.contains(path) || settled.contains(path.as_str()) {
+            continue;
+        }
+        let old =
+            created.is_none_or(|created| input.now.saturating_sub(created) > EVIDENCE_MAX_AGE_SECS);
+        let why = if old {
+            "older than the limit".to_string()
+        } else if rank >= EVIDENCE_KEPT {
+            format!("beyond the newest {EVIDENCE_KEPT}")
+        } else {
+            continue;
+        };
+        doomed.push((path, key, version, why));
+    }
+    doomed.sort_by(|a, b| a.0.cmp(b.0));
+    for (path, key, version, why) in doomed {
+        if !acting {
+            report
+                .notes
+                .push(format!("health: would delete {path}: {why} ({why_not})"));
+            continue;
+        }
+        match seams.delete(key, version) {
+            Ok(()) => report.notes.push(format!("health: deleted {path}: {why}")),
+            Err(WriteError::Lost(_)) => {}
+            Err(WriteError::Remote(error)) => {
+                report.notes.push(format!(
+                    "health: {path} was not deleted ({error}); the next pass deletes it"
+                ));
+                return;
             }
         }
     }
@@ -1507,6 +1617,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     }
     if !remote_error {
         release_settled(seams, input, &ended, acting, why_not, &mut report);
+        sweep_evidence(seams, input, &ended, acting, why_not, &mut report);
     }
     let mut items: BTreeMap<String, (String, HostedNote)> = BTreeMap::new();
     for (task, note) in kept.into_iter().chain(halted_now) {
