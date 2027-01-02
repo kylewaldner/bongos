@@ -57,6 +57,7 @@ util.workspace = true
 bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
+bongos_workflow = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
