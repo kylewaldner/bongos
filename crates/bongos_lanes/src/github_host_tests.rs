@@ -5239,7 +5239,7 @@ mod alerts_after_pass {
     use bongos_hosted_model::{Alerts, HostedSettings};
     use bongos_project_repo_model::authority::RecordKey;
 
-    use crate::github_host::{AfterPass, alerts_after_pass, fix_items_of};
+    use crate::github_host::{AfterPass, AlertSync, alerts_after_pass, fix_items_of};
 
     const NOW: u64 = 2_000_000_000;
     const ALERT_REPO: &str = "owner/alerts";
@@ -5408,6 +5408,74 @@ mod alerts_after_pass {
             read: &fix_items_of,
             time_limits: false,
         })
+        .lines
+    }
+
+    /// [`run`] with the whole answer, over the store's records as they are now.
+    fn sync_pass(forge: &FakeForge, store: &Store, values: &BTreeMap<String, String>) -> AlertSync {
+        let plan = private_with_host().build().expect("a plan");
+        let origin = slug(PROJECT_REPO);
+        let env = |name: &str| values.get(name).cloned();
+        let report = report_of(store);
+        alerts_after_pass(AfterPass {
+            forge,
+            pass_call: &CallOptions::default(),
+            store,
+            now: NOW,
+            env: &env,
+            settings: &settings(),
+            plan: &plan,
+            project: PROJECT,
+            project_repository: Some(&origin),
+            report: &report,
+            read: &fix_items_of,
+            time_limits: false,
+        })
+    }
+
+    #[test]
+    fn a_third_unreachable_pass_in_a_row_fails_and_a_good_one_clears_it() {
+        let forge = host(true);
+        let store = Store::default();
+        halt(&store, "t1");
+        for pass in 1..=3 {
+            forge.inject_method_failure("issue_list", ForgeError::Offline);
+            let synced = sync_pass(&forge, &store, &token_env());
+            assert_eq!(store.alerts().expect("a record").sync.failed_passes, pass);
+            if pass < 3 {
+                assert_eq!(synced.failing, None, "pass {pass}");
+            } else {
+                let failing = synced.failing.expect("the third pass fails");
+                assert!(failing.contains("3 passes in a row"), "{failing}");
+                assert!(failing.contains("offline"), "{failing}");
+            }
+        }
+        let synced = sync_pass(&forge, &store, &token_env());
+        assert_eq!(synced.failing, None, "{:?}", synced.lines);
+        assert_eq!(store.alerts().expect("a record").sync.failed_passes, 0);
+    }
+
+    #[test]
+    fn a_missing_alert_token_counts_as_a_failed_pass_and_calls_nothing() {
+        let forge = host(true);
+        let store = Store::default();
+        halt(&store, "t1");
+        let mut last = AlertSync::default();
+        for _ in 0..3 {
+            last = sync_pass(&forge, &store, &BTreeMap::new());
+        }
+        assert!(forge.calls().is_empty(), "{:?}", forge.calls());
+        let record = store.alerts().expect("a refused sync is recorded");
+        assert_eq!(record.sync.outcome, Outcome::Refused);
+        assert_eq!(record.sync.failed_passes, 3);
+        assert!(
+            last.lines.iter().any(|line| line.contains("is not set")),
+            "{:?}",
+            last.lines
+        );
+        let failing = last.failing.expect("the third pass fails");
+        assert!(failing.contains("the alert token is not set"), "{failing}");
+        assert!(!failing.contains(ALERT_TOKEN), "{failing}");
     }
 
     fn open_issues(forge: &FakeForge) -> Vec<IssueInfo> {
@@ -5431,7 +5499,7 @@ mod alerts_after_pass {
         let plan = private_with_host().build().expect("a plan");
         let report = report_of(&store);
         let reads = *store.reads.lock().unwrap();
-        let lines = alerts_after_pass(AfterPass {
+        let synced = alerts_after_pass(AfterPass {
             forge: &*forge,
             pass_call: &CallOptions::default(),
             store: &store,
@@ -5445,6 +5513,8 @@ mod alerts_after_pass {
             read: &fix_items_of,
             time_limits: false,
         });
+        assert_eq!(synced.failing, None);
+        let lines = synced.lines;
         assert!(lines.is_empty(), "{lines:?}");
         assert!(forge.calls().is_empty(), "{:?}", forge.calls());
         assert!(asked.borrow().is_empty());

@@ -1660,7 +1660,11 @@ fn an_unusable_alert_config_counts_as_a_failed_pass() {
     });
     let mut last = None;
     for hour in 0..3u64 {
-        let next = unusable_record(last.as_ref().or(Some(&record)), "no alert token is named", T0 + hour * HOUR);
+        let next = unusable_record(
+            last.as_ref().or(Some(&record)),
+            "no alert token is named",
+            T0 + hour * HOUR,
+        );
         last = Some(next);
     }
     let last = last.unwrap();

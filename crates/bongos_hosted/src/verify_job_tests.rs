@@ -18,7 +18,7 @@ use bongos_workflow_model::FailureReason;
 use crate::checkouts::Repository;
 use crate::dispatch::{
     DISPATCHER_ENGINE, EmptySeams, PassOptions, PassStore, PassWrite, Records, Stored,
-    VERIFY_RECORD, VerifyRecord, may_turn_on_dispatch, run_pass, verify_paths,
+    VERIFY_RECORD, VerifyCheck, VerifyRecord, may_turn_on_dispatch, run_pass, verify_paths,
 };
 use crate::job::JobClock;
 use crate::verify_job::*;
@@ -60,7 +60,7 @@ struct Checks {
     unwritable: BTreeMap<String, String>,
     pushed: Vec<String>,
     /// The alert token check; `None` with alerts off.
-    alert_token: Option<Result<String, String>>,
+    alert_token: Option<VerifyCheck>,
 }
 
 impl Default for Checks {
@@ -102,7 +102,7 @@ impl RunnerChecks for Checks {
     fn profile(&mut self) -> Result<String, String> {
         self.profile.clone()
     }
-    fn alert_token(&mut self) -> Option<Result<String, String>> {
+    fn alert_token(&mut self) -> Option<VerifyCheck> {
         self.alert_token.clone()
     }
 }
@@ -1063,12 +1063,19 @@ fn verify_an_alert_token_without_issue_access_fails_its_check_naming_issues() {
     let plan = plan_solo();
     let files = host_files(&plan);
     let mut checks = Checks {
-        alert_token: Some(Err(
-            "the alert token ALERTS_TOKEN lacks the permission Issues: read and write".into(),
-        )),
+        alert_token: Some(VerifyCheck {
+            name: CHECK_ALERT_TOKEN.into(),
+            passed: false,
+            reason: "the alert token ALERTS_TOKEN lacks the permission Issues: read and write"
+                .into(),
+        }),
         ..Checks::default()
     };
-    let record = run_checks(&input(plan.clone(), "n1"), &mut checks, &reader(files.clone()));
+    let record = run_checks(
+        &input(plan.clone(), "n1"),
+        &mut checks,
+        &reader(files.clone()),
+    );
     assert!(!record.passed);
     let alert = check(&record, CHECK_ALERT_TOKEN);
     assert!(!alert.passed, "{alert:?}");
@@ -1078,7 +1085,10 @@ fn verify_an_alert_token_without_issue_access_fails_its_check_naming_issues() {
     let record = run_checks(&input(plan, "n2"), &mut Checks::default(), &reader(files));
     assert!(record.passed, "{:?}", record.checks);
     assert!(
-        record.checks.iter().all(|check| check.name != CHECK_ALERT_TOKEN),
+        record
+            .checks
+            .iter()
+            .all(|check| check.name != CHECK_ALERT_TOKEN),
         "{:?}",
         record.checks
     );
@@ -1097,11 +1107,17 @@ fn verify_the_alert_token_probe_names_the_missing_permission() {
     assert_eq!(probe_alert_token(&forge, &Alerts::default(), &env), None);
     assert!(forge.calls().is_empty());
 
+    // The reason of a failed alert token check.
+    let failed = |check: Option<VerifyCheck>| {
+        let check = check.expect("a check with alerts on");
+        assert_eq!(check.name, CHECK_ALERT_TOKEN);
+        assert!(!check.passed, "{check:?}");
+        check.reason
+    };
+
     // No issue access on the alert repository.
     forge.set_token_scope(&alert_repo, TokenScope::default());
-    let why = probe_alert_token(&forge, &alerts, &env)
-        .expect("a check with alerts on")
-        .unwrap_err();
+    let why = failed(probe_alert_token(&forge, &alerts, &env));
     assert!(why.contains("Issues: read and write"), "{why}");
     assert!(why.contains("ALERTS_TOKEN"), "{why}");
     assert!(!why.contains("alert-secret"), "{why}");
@@ -1119,7 +1135,7 @@ fn verify_the_alert_token_probe_names_the_missing_permission() {
             ..TokenScope::default()
         },
     );
-    let why = probe_alert_token(&forge, &alerts, &env).unwrap().unwrap_err();
+    let why = failed(probe_alert_token(&forge, &alerts, &env));
     assert!(why.contains("contents write"), "{why}");
 
     // Issues only passes.
@@ -1131,27 +1147,27 @@ fn verify_the_alert_token_probe_names_the_missing_permission() {
         },
     );
     let ok = probe_alert_token(&forge, &alerts, &env).unwrap();
-    assert!(ok.is_ok(), "{ok:?}");
+    assert!(ok.passed, "{ok:?}");
 
     // A host that refuses the token outright names the permission as well.
     forge.inject_method_failure("token_probe", ForgeError::Forbidden);
-    let why = probe_alert_token(&forge, &alerts, &env).unwrap().unwrap_err();
+    let why = failed(probe_alert_token(&forge, &alerts, &env));
     assert!(why.contains("Issues: read and write"), "{why}");
 
     // An unusable configuration fails, naming what is missing.
-    let unset = probe_alert_token(&forge, &alerts, &|_| None).unwrap().unwrap_err();
+    let unset = failed(probe_alert_token(&forge, &alerts, &|_| None));
     assert!(unset.contains("ALERTS_TOKEN is not set"), "{unset}");
     let unnamed = Alerts {
         token: None,
         ..alerts.clone()
     };
-    let why = probe_alert_token(&forge, &unnamed, &env).unwrap().unwrap_err();
+    let why = failed(probe_alert_token(&forge, &unnamed, &env));
     assert!(why.contains("[alerts] token"), "{why}");
     let bad = Alerts {
         issue_repository: Some("not a slug".into()),
-        ..alerts.clone()
+        ..alerts
     };
-    let why = probe_alert_token(&forge, &bad, &env).unwrap().unwrap_err();
+    let why = failed(probe_alert_token(&forge, &bad, &env));
     assert!(why.contains("owner/name"), "{why}");
 }
 
