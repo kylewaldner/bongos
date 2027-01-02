@@ -62,8 +62,8 @@ pub(crate) fn runs_of_lane(
 }
 
 /// `github healing`: whether a heal for the run of the payload's `kind`'s lane is in flight, as
-/// the healing probe ([`bongos_lanes::github_host::set_healing_probe`]) says. While self-healing is off, with no probe set or
-/// with no run on the lane, the answer is no.
+/// the healing probe part ([`crate::parts::HealingParts::probe`]) says. While self-healing is
+/// off, with no heal coordinator or with no run on the lane, the answer is no.
 pub fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
@@ -474,22 +474,24 @@ pub fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bongos_lanes::github_host::{heal_in_flight, set_healing_probe};
+    use crate::parts::HostedParts;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Sets the services of `cx` over the inert parts with `probe` as the healing probe.
+    fn install_probe(probe: crate::parts::HealingProbePart, cx: &mut App) {
+        let mut parts = HostedParts::inert();
+        parts.healing.probe = probe;
+        cx.set_global(HostedServices::new(parts));
+    }
 
     #[gpui::test]
-    fn the_healing_probe_answers_no_until_one_is_set(cx: &mut gpui::TestAppContext) {
+    fn the_production_probe_answers_no_with_no_heal_coordinator(cx: &mut gpui::TestAppContext) {
         let runs = vec!["run-1".to_string()];
         cx.update(|cx| {
-            assert!(!heal_in_flight("p1", &runs, cx));
-            set_healing_probe(
-                std::rc::Rc::new(|project, runs, _| {
-                    project == "p1" && runs.iter().any(|run| run == "run-1")
-                }),
-                cx,
-            );
-            assert!(heal_in_flight("p1", &runs, cx));
-            assert!(!heal_in_flight("p2", &runs, cx));
-            assert!(!heal_in_flight("p1", &["run-2".to_string()], cx));
+            let probe = HostedParts::production().healing.probe;
+            assert!(!probe("p1", &runs, cx));
+            assert!(!heal_answer_found(true, "p1", &runs, cx));
         });
         // The driver reads the answer under the shared key.
         let answer = healing_answer(false);
@@ -499,14 +501,42 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_healing_answer_is_no_while_self_healing_is_off_even_with_a_probe_saying_yes(
+    fn the_healing_answer_is_yes_while_self_healing_is_on_and_a_heal_is_in_flight(
         cx: &mut gpui::TestAppContext,
     ) {
         let runs = vec!["run-1".to_string()];
         cx.update(|cx| {
-            set_healing_probe(std::rc::Rc::new(|_, _, _| true), cx);
+            install_probe(
+                Rc::new(|project, runs, _| {
+                    project == "p1" && runs.iter().any(|run| run == "run-1")
+                }),
+                cx,
+            );
             assert!(heal_answer_found(true, "p1", &runs, cx));
+            assert!(!heal_answer_found(true, "p2", &runs, cx));
+            assert!(!heal_answer_found(true, "p1", &["run-2".to_string()], cx));
+        });
+    }
+
+    #[gpui::test]
+    fn the_healing_answer_is_no_while_self_healing_is_off_without_asking_the_probe(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runs = vec!["run-1".to_string()];
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let counter = asked.clone();
+            install_probe(
+                Rc::new(move |_, _, _| {
+                    counter.set(counter.get() + 1);
+                    true
+                }),
+                cx,
+            );
             assert!(!heal_answer_found(false, "p1", &runs, cx));
+            assert_eq!(asked.get(), 0, "self-healing off asks no probe");
+            assert!(heal_answer_found(true, "p1", &runs, cx));
+            assert_eq!(asked.get(), 1);
         });
     }
 }

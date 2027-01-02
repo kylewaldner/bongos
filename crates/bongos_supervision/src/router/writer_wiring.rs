@@ -792,9 +792,6 @@ pub fn init_writer(window: bool, clock: Arc<dyn Clock>, cx: &mut App) {
         Rc::new(move |_, cx| observed.refresh_open(cx)),
         cx,
     );
-    // A hosted job keeps a halted lane busy while its run has a heal in flight; `github healing`
-    // asks only while self-healing is on, so off nothing is read here.
-    bongos_lanes::github_host::set_healing_probe(Rc::new(healing_probe), cx);
     let wiring = RouterWiring {
         seams: router_seams(window, &context, fix_queue, HealHubGlobal::get(cx)),
         store_for: Rc::new(store_of),
@@ -830,7 +827,8 @@ pub fn init_writer(window: bool, clock: Arc<dyn Clock>, cx: &mut App) {
 }
 
 /// Whether the heal coordinator of `project` has a heal of any of `runs` in progress; `false`
-/// when this process holds no coordinator for it.
+/// when this process holds no coordinator for it. A hosted job keeps a halted lane busy while its
+/// run has a heal in flight; `github healing` asks only while self-healing is on.
 pub fn healing_probe(project: &str, runs: &[String], cx: &mut App) -> bool {
     HealHubGlobal::get(cx)
         .coordinator_of::<crate::heal::heal_coordinator::Coordinator>(project)
