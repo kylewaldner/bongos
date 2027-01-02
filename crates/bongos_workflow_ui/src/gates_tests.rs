@@ -72,7 +72,7 @@ fn the_engine_tells_the_sources_and_toasts_once(cx: &mut TestAppContext) {
         .update(|cx| engine.start_in(with_workflow("gatedone"), &world.tree, cx))
         .unwrap();
     for _ in 0..3 {
-        engine.lifecycle().tick();
+        engine.test_lifecycle().tick();
         cx.update(|cx| engine.publish(cx));
     }
     let collected = cx.update(|cx| bongos_work::NeedsYouRegistry::collect(cx));
@@ -118,11 +118,27 @@ action = "refuse"
 message = "a test run pushes nothing"
 "#;
 
-#[test]
-fn a_test_run_earns_no_toast() {
+#[gpui::test]
+fn a_test_run_earns_no_toast(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        WorkflowsSettings::register(cx);
+    });
     let world = World::new();
-    let mut lifecycle = world.lifecycle();
-    lifecycle.runtime_mut().set_test_mode_rules(
+    let worktrees = DirWorktrees {
+        root: world.root.join("runs"),
+        error: world.worktree_error.clone(),
+    };
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    let lifecycle = Lifecycle::new(
+        Box::new(runner) as EngineRunner,
+        Box::new(worktrees),
+        world.settings(),
+    );
+    let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
+    engine.test_lifecycle().runtime_mut().set_test_mode_rules(
         bongos_workflow::tool_policy::TestModeRules::parse(TEST_RULE).unwrap(),
     );
     let snapshot = world.root.join("snapshot");
@@ -135,12 +151,25 @@ fn a_test_run_earns_no_toast() {
         },
         ..StartRequest::project(GROUP)
     };
-    let test = world.start(&mut lifecycle, gated(true)).unwrap();
-    let person = world.start(&mut lifecycle, gated(false)).unwrap();
-    finish_all(&mut lifecycle);
-    assert!(lifecycle.is_test_run(&test));
+    let (test, person) = {
+        let mut lifecycle = engine.test_lifecycle();
+        let test = world.start_with(&mut lifecycle, gated(true), None).unwrap();
+        let person = world
+            .start_with(&mut lifecycle, gated(false), None)
+            .unwrap();
+        settle(&mut lifecycle);
+        (test, person)
+    };
 
     let mut announced = Announced::default();
-    assert_eq!(run_notices(&lifecycle, &mut announced, &test), Vec::new());
-    assert_eq!(run_notices(&lifecycle, &mut announced, &person).len(), 1);
+    let (is_test, test_notices, person_notices) = engine.read(|runs: &RunsView<'_>| {
+        (
+            runs.is_test_run(&test),
+            run_notices(runs, &mut announced, &test),
+            run_notices(runs, &mut announced, &person),
+        )
+    });
+    assert!(is_test);
+    assert_eq!(test_notices, Vec::new());
+    assert_eq!(person_notices.len(), 1);
 }
