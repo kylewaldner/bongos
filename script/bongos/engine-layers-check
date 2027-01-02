@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Guards the workflow engine layers over crates/**/*.rs (standard library only).
+
+Rules (`//` comments are ignored):
+  a. Test-only hooks (`test_lifecycle(`, `.runtime_mut()`, `lifecycle().runtime`,
+     `bongos_workflow::test_world`, `bongos_workflow::scripted`) are used only by test files
+     outside crates/bongos_workflow/. A test file is named `*_tests.rs`, sits under a `tests`
+     directory, or is declared by a `mod` line behind `#[cfg(test)]` or `#[cfg(any(test, ...))]`.
+  b. Ratchet: poisoned-lock recoveries (`PoisonError::into_inner`, `unwrap_or_else(|e| e.into_inner())`)
+     in crates/bongos_workflow/ stay within the integer in engine-layers-ceiling.txt. The count only
+     goes down.
+  c. `enum Exit` lives in crates/bongos_workflow/ supervisor.rs only; `const PASSED_ENV`,
+     `fn node_env` and `fn apply_env_edits` live in a file named node_env.rs only.
+
+Usage: engine-layers-check [--root <dir>] [--ceiling <file>]. Exit 1 on a violation, 2 on bad usage.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORKFLOW = "crates/bongos_workflow/"
+
+TEST_HOOKS = re.compile(
+    r"\btest_lifecycle\(|\.runtime_mut\(\)|\blifecycle\(\)\.runtime\b"
+    r"|\bbongos_workflow::test_world\b|\bbongos_workflow::scripted\b"
+)
+POISON = re.compile(
+    r"\bPoisonError::into_inner\b|\bunwrap_or_else\(\s*\|\s*\w+\s*\|\s*\w+\s*\.\s*into_inner\(\)\s*\)"
+)
+ENUM_EXIT = re.compile(r"\benum Exit\b")
+ENV_ITEMS = [
+    (re.compile(r"\bconst PASSED_ENV\b"), "const PASSED_ENV"),
+    (re.compile(r"\bfn node_env\b"), "fn node_env"),
+    (re.compile(r"\bfn apply_env_edits\b"), "fn apply_env_edits"),
+]
+MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+CFG_TEST = re.compile(r"\bcfg\(\s*(?:test\b|any\(\s*test\b)")
+PATH_ATTR = re.compile(r"""#\[\s*path\s*=\s*"([^"]+)"\s*\]""")
+MOD_ROOTS = ("mod.rs", "lib.rs", "main.rs")
+
+
+def strip_comment(line):
+    """Drops a trailing `//` comment that is not inside a string literal."""
+    quoted = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quoted:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif line.startswith("//", i):
+            return line[:i]
+        i += 1
+    return line
+
+
+def load(root):
+    """Returns {relative path: list of comment-free lines} for every .rs file under root/crates."""
+    files = {}
+    for base, dirs, names in os.walk(os.path.join(root, "crates")):
+        dirs[:] = sorted(name for name in dirs if name != "target")
+        for name in sorted(names):
+            if name.endswith(".rs"):
+                path = os.path.join(base, name)
+                rel = os.path.relpath(path, root).replace(os.sep, "/")
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    files[rel] = [strip_comment(line) for line in handle.read().split("\n")]
+    return files
+
+
+def declared_modules(rel, lines):
+    """Yields (target path, cfg_test) for each `mod name;` line of the file rel."""
+    directory, name = os.path.split(rel)
+    base = directory if name in MOD_ROOTS else os.path.join(directory, name[:-3])
+    attrs = []
+    for line in lines:
+        text = line.strip()
+        if text.startswith("#["):
+            attrs.append(text)
+            continue
+        match = MOD_DECL.match(line)
+        if match:
+            gated = any(CFG_TEST.search(attr) for attr in attrs)
+            custom = [m.group(1) for attr in attrs for m in [PATH_ATTR.search(attr)] if m]
+            if custom:
+                targets = [os.path.normpath(os.path.join(directory, custom[-1]))]
+            else:
+                targets = [
+                    os.path.join(base, match.group(1) + ".rs"),
+                    os.path.join(base, match.group(1), "mod.rs"),
+                ]
+            for target in targets:
+                yield target.replace(os.sep, "/"), gated
+        if text:
+            attrs = []
+
+
+def cfg_test_files(files):
+    """Files declared behind cfg(test), plus the files those declare in turn."""
+    direct = {}
+    for rel, lines in files.items():
+        direct[rel] = list(declared_modules(rel, lines))
+    gated = set()
+    for children in direct.values():
+        gated.update(target for target, flag in children if flag and target in files)
+    pending = list(gated)
+    while pending:
+        for target, _ in direct.get(pending.pop(), []):
+            if target in files and target not in gated:
+                gated.add(target)
+                pending.append(target)
+    return gated
+
+
+def is_test_file(rel, gated):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or "tests" in rel.split("/")[:-1] or rel in gated
+
+
+def hits(pattern, lines):
+    for number, line in enumerate(lines, 1):
+        for _ in pattern.finditer(line):
+            yield number
+
+
+def read_ceiling(path):
+    with open(path, encoding="utf-8") as handle:
+        return int(handle.read().strip())
+
+
+def main(argv):
+    root = os.path.dirname(os.path.dirname(HERE))
+    ceiling_file = os.path.join(HERE, "engine-layers-ceiling.txt")
+    args = argv[1:]
+    while args:
+        if len(args) >= 2 and args[0] == "--root":
+            root = args[1]
+        elif len(args) >= 2 and args[0] == "--ceiling":
+            ceiling_file = args[1]
+        else:
+            print("usage: engine-layers-check [--root <dir>] [--ceiling <file>]", file=sys.stderr)
+            return 2
+        args = args[2:]
+    try:
+        ceiling = read_ceiling(ceiling_file)
+    except (OSError, ValueError) as error:
+        print(f"engine-layers-check: cannot read the ceiling {ceiling_file}: {error}", file=sys.stderr)
+        return 2
+
+    files = load(root)
+    gated = cfg_test_files(files)
+    violations = []
+    poison = []
+    for rel, lines in files.items():
+        inside = rel.startswith(WORKFLOW)
+        if not inside and not is_test_file(rel, gated):
+            for number, line in enumerate(lines, 1):
+                for match in TEST_HOOKS.finditer(line):
+                    violations.append((rel, number, f"rule (a): test-only hook `{match.group(0)}` outside a test file"))
+        if inside:
+            poison.extend((rel, number) for number in hits(POISON, lines))
+            if os.path.basename(rel) != "supervisor.rs":
+                for number in hits(ENUM_EXIT, lines):
+                    violations.append((rel, number, "rule (c): `enum Exit` belongs in supervisor.rs"))
+        if os.path.basename(rel) != "node_env.rs":
+            for pattern, label in ENV_ITEMS:
+                for number in hits(pattern, lines):
+                    violations.append((rel, number, f"rule (c): `{label}` belongs in node_env.rs"))
+
+    print(f"engine-layers: poisoned-lock recoveries in {WORKFLOW}: {len(poison)} (ceiling {ceiling})")
+    if len(poison) > ceiling:
+        rel, number = poison[-1]
+        violations.append((rel, number, f"rule (b): {len(poison)} poisoned-lock recoveries exceed the ceiling {ceiling}; the count only goes down (last site shown)"))
+    elif len(poison) < ceiling:
+        print(f"engine-layers: lower the ceiling to {len(poison)}")
+    for rel, number, message in sorted(violations):
+        print(f"{rel}:{number}: {message}")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
