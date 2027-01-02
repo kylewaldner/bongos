@@ -840,7 +840,7 @@ pub fn focus_run(
     let Some(engine) = WorkflowEngine::ensure(cx) else {
         return;
     };
-    let known = engine.lifecycle().shown_state(id).is_some();
+    let known = engine.lifecycle().shown(id).is_some();
     if known {
         show(engine, id.to_string(), workspace, window, cx);
     } else {
@@ -891,8 +891,8 @@ pub(crate) fn register(workspace: &mut Workspace) {
     on_run::<workflow::OpenRunWorktree>(workspace, |engine, run, workspace, window, cx| {
         let path = engine
             .lifecycle()
-            .shown_worktree(&run)
-            .map(|worktree| worktree.path.clone());
+            .shown(&run)
+            .map(|run| run.worktree().path.clone());
         match path {
             Some(path) => open_worktree(path, window, cx),
             None => show_toast(workspace, "The run has no worktree".to_string(), cx),
@@ -970,13 +970,16 @@ fn show_tool_policy(
         show_toast(workspace, TOOL_POLICY_OFF.to_string(), cx);
         return;
     }
-    let (definition, state, attempt) = {
+    let (definition, attempt, state) = {
         let lifecycle = engine.lifecycle();
-        (
-            lifecycle.shown_definition(&run).cloned(),
-            lifecycle.shown_state(&run),
-            lifecycle.shown_attempt_dir(&run),
-        )
+        match lifecycle.shown(&run) {
+            Some(shown) => (
+                shown.definition().cloned(),
+                Some(shown.attempt_dir()),
+                Some(shown.into_state()),
+            ),
+            None => (None, None, None),
+        }
     };
     let (Some(definition), Some(state), Some(attempt)) = (definition, state, attempt) else {
         show_toast(workspace, no_such_run(&run), cx);
@@ -998,12 +1001,13 @@ fn show_diff(
 ) {
     let (worktree, task_branch) = {
         let lifecycle = engine.lifecycle();
-        (
-            lifecycle.shown_worktree(&run).cloned(),
-            lifecycle
-                .shown_task_checkout(&run)
-                .and_then(|checkout| checkout.branch.clone()),
-        )
+        match lifecycle.shown(&run) {
+            Some(shown) => (
+                Some(shown.worktree().clone()),
+                shown.task_checkout().branch.clone(),
+            ),
+            None => (None, None),
+        }
     };
     let (Some(worktree), Some(task_branch)) = (worktree, task_branch) else {
         show_toast(

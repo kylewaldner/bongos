@@ -158,13 +158,15 @@ fn observe_runs_shows_the_runs_another_process_writes_without_touching_them() {
     assert!(client.is_observed(&run));
     assert_eq!(client.shown_runs(), vec![run.clone()]);
     assert_eq!(client.shown_active_runs(), vec![run.clone()]);
-    assert_eq!(client.shown_task_of(&run), Some(LEAF));
-    assert_eq!(client.shown_record(&run).unwrap().workflow, "reviewed");
-    assert!(client.shown_definition(&run).is_some());
+    let shown = client.shown(&run);
+    assert_eq!(shown.as_ref().map(|shown| shown.task_of()), Some(LEAF));
+    assert_eq!(shown.as_ref().unwrap().record().workflow, "reviewed");
+    assert!(shown.as_ref().unwrap().definition().is_some());
     assert_eq!(
-        client.shown_attempt_dir(&run),
+        shown.as_ref().map(|shown| shown.attempt_dir()),
         Some(attempt_dir(&run_dir_of(&world, &run), 1))
     );
+    drop(shown);
     let rows = crate::runs_panel::RunRow::all(&client);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].run, run);
@@ -195,7 +197,7 @@ fn observe_runs_shows_the_runs_another_process_writes_without_touching_them() {
     // The host finishes the step and the run waits at its gate: the next read shows it.
     finish_all(&mut host);
     assert!(client.observe_runs(&world.tree, std::slice::from_ref(&files)));
-    assert_eq!(client.shown_state(&run).unwrap().open_gates.len(), 1);
+    assert_eq!(client.shown(&run).unwrap().state().open_gates.len(), 1);
     let needs = crate::gates::needs_you(&client);
     assert_eq!(needs.len(), 1, "{needs:?}");
     assert_eq!(needs[0].task_id, LEAF);
