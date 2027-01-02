@@ -2,9 +2,10 @@
 //!
 //! Each part is a plain function value, never optional, so a part left out does not compile.
 //! [`HostedParts::production`] fills every part; the trigger, dead-hold and item give-back steps
-//! call the pools crate directly, and for now each other part is an adapter that looks up, at each call, the hook the pools,
-//! supervision or profile crate set (`bongos_lanes::github_host`), and gives what today's code
-//! gave with no hook while none is set. A part that a setting can
+//! call the pools crate directly, the runner preflight calls the profile crate directly (found once that crate
+//! set its lane source), and for now each other part is an adapter that looks up, at each call,
+//! the hook the pools, supervision or profile crate set (`bongos_lanes::github_host`), and gives
+//! what today's code gave with no hook while none is set. A part that a setting can
 //! switch off answers [`Gated`]: the setting is still read inside the function that owns it, at
 //! each call.
 
@@ -114,7 +115,7 @@ pub struct HealingParts {
 
 /// What a hosted job runs on its runner.
 pub struct JobParts {
-    /// The runner preflight of `github preflight` (profile).
+    /// The runner preflight of `github preflight` (profile, called directly).
     pub preflight: PreflightPart,
     /// The profile check of `github verify-job` (profile).
     pub verify: VerifyPart,
@@ -166,9 +167,15 @@ impl HostedParts {
                 changed_records: Rc::new(hooks::changed_records_on),
             },
             job: JobParts {
-                preflight: Rc::new(|project, cx| match hooks::preflight_hook(cx) {
-                    Some(hook) => Gated::On(hook(project, cx)),
-                    None => Gated::Off(Gate::NoProfiles),
+                preflight: Rc::new(|project, cx| {
+                    use bongos_project_profile::lane_source::{preflight_text, runner_preflight};
+                    use gpui::AppContext as _;
+                    match runner_preflight(project, cx) {
+                        Gated::On(check) => Gated::On(cx.background_spawn(async move {
+                            check.await.map_err(|problems| preflight_text(&problems))
+                        })),
+                        Gated::Off(gate) => Gated::Off(gate),
+                    }
                 }),
                 verify: Rc::new(|project, cx| match hooks::verify_hook(cx) {
                     Some(hook) => Gated::On(hook(project, cx)),
@@ -238,7 +245,7 @@ impl HostedParts {
             set.heal_budget,
             set.healing_probe,
             set.changed_records,
-            set.preflight,
+            bongos_project_profile::lane_source::global_source(cx).is_some(),
             set.verify,
             set.observers > PROFILE_OBSERVER,
             set.observers > HEAL_BUDGETS_OBSERVER,

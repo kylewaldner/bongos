@@ -952,6 +952,50 @@ async fn the_dispatcher_preflight_of_a_hosted_runner_with_no_pointer_runs_the_in
     assert_eq!(installer.ran(), ["first", "second"]);
 }
 
+/// The runner preflight of `github preflight` on this machine, made the app's lane source.
+fn runner_preflight(m: &Machine, cx: &mut TestAppContext) -> Result<(), String> {
+    let gated = cx.update(|cx| {
+        crate::lane_source::set_global_source(m.harness.source.clone(), cx);
+        crate::lane_source::runner_preflight(PROJECT, cx)
+    });
+    let task = gated.on().expect("a lane source runs the runner preflight");
+    cx.run_until_parked();
+    futures::executor::block_on(task)
+        .map_err(|problems| crate::lane_source::preflight_text(&problems))
+}
+
+#[gpui::test]
+async fn with_no_lane_source_there_is_no_runner_preflight(cx: &mut TestAppContext) {
+    let gate = cx.update(|cx| crate::lane_source::runner_preflight(PROJECT, cx).gate());
+    assert_eq!(gate, Some(bongos_hosted_model::parts::Gate::NoProfiles));
+}
+
+#[gpui::test]
+async fn a_failing_install_step_fails_the_runner_preflight_with_its_text(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"ubuntu-24.04\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, Some("first"));
+    m.harness.source.set_installer(installer.clone());
+
+    let error = runner_preflight(&m, cx).unwrap_err();
+
+    assert_eq!(installer.ran(), ["first"]);
+    assert_eq!(error, "install action first failed: exited with 1");
+}
+
+#[gpui::test]
+async fn a_runner_preflight_whose_install_steps_pass_passes(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    commit_without_pointer(&m, &desk_with_runner("\"ubuntu-24.04\""));
+    hosted_runner(&m, "ubuntu-24.04");
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(runner_preflight(&m, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
 /// A runner's installer whose first action waits until the test opens its gate.
 struct GatedInstaller {
     ran: std::sync::Mutex<Vec<String>>,
