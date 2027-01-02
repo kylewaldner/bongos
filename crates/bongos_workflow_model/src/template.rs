@@ -1,8 +1,9 @@
 //! Prompt templates: plain `{{name}}` substitution.
 //!
 //! The names a prompt can use are `inputs.<name>`, `nodes.<node>.<field>`, `item` in a per-item
-//! branch and `branches.<fan node>` after a join. A name with no value is an error, never empty
-//! text. Substituted values are not scanned again.
+//! branch and `branches.<fan node>` after a join. A plain `{{name}}` with no value is an error, never empty
+//! text. An optional `{{name?}}` renders as empty text when the name has no value and as the value
+//! when it has one. Substituted values are not scanned again.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +41,10 @@ impl Scope {
 /// A `{{name}}` found in a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
+    /// The name, without a trailing `?`.
     pub name: String,
+    /// True for `{{name?}}`: empty text when the scope has no value.
+    pub optional: bool,
     pub line: usize,
     start: usize,
     end: usize,
@@ -56,12 +60,17 @@ pub fn references(text: &str) -> Result<Vec<Reference>, TemplateError> {
         let Some(close) = text[body..].find("}}").map(|offset| body + offset) else {
             return Err(TemplateError::Unterminated { line });
         };
-        let name = text[body..close].trim();
+        let mut name = text[body..close].trim();
+        let optional = name.ends_with('?');
+        if optional {
+            name = name[..name.len() - 1].trim_end();
+        }
         if name.is_empty() {
             return Err(TemplateError::EmptyName { line });
         }
         found.push(Reference {
             name: name.to_string(),
+            optional,
             line,
             start: open,
             end: close + 2,
@@ -77,6 +86,11 @@ pub fn render(text: &str, scope: &Scope) -> Result<String, TemplateError> {
     let mut copied = 0;
     for reference in references(text)? {
         let Some(value) = scope.get(&reference.name) else {
+            if reference.optional {
+                output.push_str(&text[copied..reference.start]);
+                copied = reference.end;
+                continue;
+            }
             return Err(TemplateError::UnknownName {
                 name: reference.name,
                 line: reference.line,

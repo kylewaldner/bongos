@@ -207,6 +207,12 @@ pub struct StartRequest {
     /// node of the workflow or a template at or after it reads an ancestor's result (the latter
     /// leaves a note on the run, [`RunState::start_notes`]).
     pub start_at: Option<String>,
+    /// Files written into the run's tree under `.bongos-heal/` before its first node runs, by
+    /// path relative to that directory (no `..`, not absolute, not empty), with their contents.
+    /// The directory holds a `.gitignore` of `*`, so none of it is ever committed. Empty writes
+    /// nothing at all. Refused for a run on a snapshot (which is read-only) and for a start that
+    /// waits on its start preflight (whose tree is made later).
+    pub seed_files: BTreeMap<String, String>,
 }
 
 impl StartRequest {
@@ -247,6 +253,7 @@ impl StartRequest {
             node_tiers: Vec::new(),
             work_ahead: None,
             start_at: None,
+            seed_files: BTreeMap::new(),
         }
     }
 
@@ -2625,6 +2632,9 @@ impl<R: Runner> Lifecycle<R> {
                 .unwrap_or_default(),
             repos: context.repos.clone(),
         });
+        if gate && !request.seed_files.is_empty() {
+            return Err(seed_gate_refusal());
+        }
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (worktree, tree_record) = match &request.tree {
             RunTree::Lane {
@@ -2646,6 +2656,7 @@ impl<R: Runner> Lifecycle<R> {
                 }
             }
         };
+        write_seed_files(&request.seed_files, &worktree.path)?;
         let primary_repo = bongos_graph_model::repos::task_repositories(file)
             .into_iter()
             .next()
@@ -2805,6 +2816,15 @@ impl<R: Runner> Lifecycle<R> {
             .worktrees
             .group_run(&repo, &task.slug, &group_branch, &id, 1, &self.settings)
             .map_err(|error| group_tree_refusal(&group_branch, error))?;
+        if let Err(refusal) = write_seed_files(&request.seed_files, &worktree.path) {
+            if let Err(error) = self.worktrees.discard(&checkout, &worktree) {
+                log::warn!(
+                    "removing the run worktree {} of a refused group run: {error}",
+                    worktree.path.display()
+                );
+            }
+            return Err(refusal);
+        }
         let dir = task.dir.join(RUNS_DIR).join(&id);
         let created = now().to_string();
         let record = RunToml {
@@ -3288,6 +3308,7 @@ impl<R: Runner> Lifecycle<R> {
         request: &StartRequest,
         context: &StartContext<'_>,
     ) -> Result<(), Refusal> {
+        check_seed_files(request)?;
         if request.test_mode {
             let merges = matches!(
                 &request.tree,
@@ -3531,6 +3552,9 @@ impl<R: Runner> Lifecycle<R> {
         let project_dir = project.task.dir.clone();
         let gate = self.gates(&request, &definition);
         let mut deferred = None;
+        if gate && !request.seed_files.is_empty() {
+            return Err(seed_gate_refusal());
+        }
         let id = request.run_id.clone().unwrap_or_else(new_id);
         let (checkout, worktree, record_tree) = match &request.tree {
             RunTree::Snapshot { path } => {
@@ -3685,6 +3709,12 @@ impl<R: Runner> Lifecycle<R> {
                 ));
             }
         };
+        if let Err(refusal) = write_seed_files(&request.seed_files, &worktree.path) {
+            if matches!(record_tree, RunTreeRecord::Work) {
+                remove_project_work_dir(&project_dir, &id).ok();
+            }
+            return Err(refusal);
+        }
         let definitions = match &record_tree {
             RunTreeRecord::Snapshot { path } => path.clone(),
             RunTreeRecord::Repository { .. }
@@ -5311,6 +5341,80 @@ pub fn open_todo(task: &Task, index: Option<usize>) -> Option<(usize, &bongos_wo
             .enumerate()
             .find(|(_, todo)| todo.state == TodoState::Open),
     }
+}
+
+/// The directory under a run's tree that seed files go in.
+const SEED_DIR: &str = ".bongos-heal";
+
+fn seed_gate_refusal() -> Refusal {
+    Refusal::new(
+        RefusalKind::BadRequest,
+        "A run with seed files cannot wait for a start preflight, which makes its tree later.",
+        "Start it with no seed files.",
+    )
+}
+
+/// Refuses a request whose seed files cannot be honored: one on a snapshot, or with a path that
+/// is empty, absolute, or holds anything but plain names (`..`, `.`), or that is the `.gitignore`
+/// the directory keeps. Writes nothing.
+fn check_seed_files(request: &StartRequest) -> Result<(), Refusal> {
+    if request.seed_files.is_empty() {
+        return Ok(());
+    }
+    if matches!(request.tree, RunTree::Snapshot { .. }) {
+        return Err(Refusal::new(
+            RefusalKind::BadRequest,
+            "A run on a snapshot cannot have seed files: the snapshot is read-only.",
+            "Start it in a tree the run may write, or with no seed files.",
+        ));
+    }
+    for path in request.seed_files.keys() {
+        let plain = !path.is_empty()
+            && Path::new(path)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !plain || path == ".gitignore" {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                format!(
+                    "The seed file path '{path}' must be a relative path of plain names inside {SEED_DIR}/."
+                ),
+                "Name a path with no `..`, no leading `/` and not `.gitignore`.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Writes the seed files under `<tree>/.bongos-heal/`, with a `.gitignore` of `*` there. Nothing
+/// is written when there are no files.
+fn write_seed_files(files: &BTreeMap<String, String>, tree: &Path) -> Result<(), Refusal> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let root = tree.join(SEED_DIR);
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(&root)?;
+        fs::write(root.join(".gitignore"), "*\n")?;
+        for (path, contents) in files {
+            let target = root.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, contents)?;
+        }
+        Ok(())
+    };
+    write().map_err(|error| {
+        Refusal::new(
+            RefusalKind::Io,
+            format!(
+                "Could not write the seed files in {}: {error}.",
+                root.display()
+            ),
+            "Check the run's tree, then try again.",
+        )
+    })
 }
 
 fn unsupported(message: &str) -> Refusal {

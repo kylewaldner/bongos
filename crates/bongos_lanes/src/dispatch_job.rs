@@ -1086,6 +1086,7 @@ impl Dispatcher {
             node_tiers: Vec::new(),
             work_ahead: self.work_ahead_hook(&pending.work),
             start_at: None,
+            seed_files: Default::default(),
         }
     }
 

@@ -264,3 +264,74 @@ fn a_run_in_an_existing_directory_works_there_and_makes_no_branch() {
     }
     assert!(fresh.all_runs().is_empty());
 }
+
+fn seeded(path: &Path, files: &[(&str, &str)]) -> StartRequest {
+    StartRequest {
+        tree: RunTree::Existing {
+            path: path.to_path_buf(),
+        },
+        seed_files: files
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect(),
+        ..project_request("single")
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
+}
+
+#[test]
+fn seed_files_written_and_ignored() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let path = world.root.join("seeded");
+    fs::create_dir_all(&path).unwrap();
+    git(&path, &["init", "-q", "-b", "main"]);
+    let run = world
+        .start(
+            &mut lifecycle,
+            seeded(&path, &[("failure.md", "it broke\n"), ("logs/a.txt", "a")]),
+        )
+        .unwrap();
+    // The run has started but no node has: the files are already there.
+    assert!(lifecycle.runtime().events(&run).is_some());
+    let root = path.join(".bongos-heal");
+    assert_eq!(
+        fs::read_to_string(root.join("failure.md")).unwrap(),
+        "it broke\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("logs/a.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(root.join(".gitignore")).unwrap(), "*\n");
+    assert_eq!(
+        git(&path, &["status", "--porcelain", "--untracked-files=all"]),
+        ""
+    );
+}
+
+#[test]
+fn no_seed_files_writes_nothing() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let path = world.root.join("plain");
+    fs::create_dir_all(&path).unwrap();
+    world.start(&mut lifecycle, seeded(&path, &[])).unwrap();
+    assert!(!path.join(".bongos-heal").exists());
+}
+
+#[test]
+fn seed_files_with_a_path_outside_the_directory_are_refused() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let path = world.root.join("escape");
+    fs::create_dir_all(&path).unwrap();
+    for bad in ["../x", "a/../../x", "/abs", "", "./a", ".gitignore"] {
+        let refusal = world
+            .start(&mut lifecycle, seeded(&path, &[(bad, "x")]))
+            .unwrap_err();
+        assert_eq!(refusal.kind, RefusalKind::BadRequest, "{bad}: {refusal}");
+    }
+    assert!(!path.join(".bongos-heal").exists());
+    assert!(!world.root.join("x").exists());
+}
