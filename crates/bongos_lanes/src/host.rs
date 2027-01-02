@@ -293,7 +293,9 @@ fn handle(
             let request = start_request(&payload, by)?;
             // A hosted job's deadline reaches every node and check this engine starts.
             if let Some(deadline) = payload.job_deadline {
-                bongos_checks::process::JobDeadline::set(Some(deadline), cx);
+                if let Some(checks) = bongos_checks::ChecksEngine::global(cx) {
+                    checks.update(cx, |checks, _| checks.set_job_deadline(Some(deadline)));
+                }
                 if let Some(engine) = bongos_workflow::WorkflowEngine::ensure(cx) {
                     engine
                         .lifecycle()

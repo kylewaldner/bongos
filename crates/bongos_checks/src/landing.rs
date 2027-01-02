@@ -474,7 +474,7 @@ impl ChecksEngine {
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
-            job_deadline: crate::process::JobDeadline::get(cx),
+            job_deadline: self.job_deadline,
         };
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;

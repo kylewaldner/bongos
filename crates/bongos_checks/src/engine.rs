@@ -484,6 +484,8 @@ pub struct ChecksEngine {
     pub(crate) landings: crate::landing::Landings,
     /// The flaky test filer and closer, and whether the fix queue is followed.
     pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
+    /// The hard cut of the hosted job this engine runs in ([`crate::process::JOB_DEADLINE_VAR`]).
+    pub(crate) job_deadline: Option<u64>,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -513,6 +515,7 @@ impl ChecksEngine {
             decider: crate::decider::Decider::default(),
             landings: crate::landing::Landings::default(),
             flaky: crate::flaky_registry::FlakyRegistry::default(),
+            job_deadline: None,
         }
     }
 
@@ -531,6 +534,12 @@ impl ChecksEngine {
         let entity = cx.new(|_| engine);
         cx.set_global(GlobalChecksEngine(entity.clone()));
         entity
+    }
+
+    /// Sets the hosted job's hard cut, in seconds since the Unix epoch, which every check
+    /// started from now on gets as `BONGOS_JOB_DEADLINE`; `None` clears it.
+    pub fn set_job_deadline(&mut self, deadline: Option<u64>) {
+        self.job_deadline = deadline;
     }
 
     /// The global engine, once [`crate::init`] has run.
@@ -969,7 +978,7 @@ impl ChecksEngine {
             file_flaky: true,
             env: None,
             rerun_by: None,
-            job_deadline: crate::process::JobDeadline::get(cx),
+            job_deadline: self.job_deadline,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1373,7 +1382,7 @@ impl ChecksEngine {
             file_flaky,
             env,
             rerun_by,
-            job_deadline: crate::process::JobDeadline::get(cx),
+            job_deadline: self.job_deadline,
         })
     }
 

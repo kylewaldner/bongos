@@ -131,25 +131,6 @@ impl Default for PartConfinement {
 /// `BONGOS_JOB_DEADLINE`: the hard cut of the hosted job a check runs in.
 pub const JOB_DEADLINE_VAR: &str = "BONGOS_JOB_DEADLINE";
 
-/// The hard cut of the hosted job this process serves, in seconds since the Unix epoch, which
-/// every check started from now on gets as `BONGOS_JOB_DEADLINE`. Unset outside a hosted job.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct JobDeadline(Option<u64>);
-
-impl gpui::Global for JobDeadline {}
-
-impl JobDeadline {
-    /// Sets the deadline checks started from now on get; `None` clears it.
-    pub fn set(deadline: Option<u64>, cx: &mut gpui::App) {
-        cx.set_global(Self(deadline));
-    }
-
-    /// The deadline set, `None` when none is.
-    pub fn get(cx: &gpui::App) -> Option<u64> {
-        cx.try_global::<Self>().and_then(|deadline| deadline.0)
-    }
-}
-
 /// Everything one part needs.
 pub struct PartSpec {
     pub decl: CheckDecl,
