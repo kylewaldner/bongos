@@ -71,6 +71,32 @@ impl NodeProcess {
     }
 }
 
+impl crate::supervisor::Supervised for NodeProcess {
+    fn has_exited(&mut self) -> bool {
+        NodeProcess::has_exited(self)
+    }
+
+    fn exit(&mut self) -> crate::supervisor::Exit {
+        use crate::supervisor::Exit;
+        match self.child.try_status() {
+            Ok(Some(status)) => status.code().map_or(Exit::Abnormal, Exit::Code),
+            _ => Exit::Abnormal,
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.record.pid
+    }
+
+    fn group_alive(&self) -> bool {
+        group_alive(self.record.pid)
+    }
+
+    fn stop_all(processes: &mut [Self]) {
+        stop_all(processes);
+    }
+}
+
 /// Stops every process together: SIGTERM to each group, one shared [`STOP_GRACE`] while any
 /// group still has a live member, then SIGKILL to every group still holding its id. SIGKILL goes to the group even
 /// when its leader already exited (on SIGTERM or before), so children left in the group die too,
