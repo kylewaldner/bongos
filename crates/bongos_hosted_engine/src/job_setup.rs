@@ -2,11 +2,12 @@ use crate::pass_seams::{PassState, ambient_actions_options, workflow_repository}
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::parts::HostedServices;
 use crate::plan::load;
 use crate::writers::unix_now;
 use crate::{
-    fan_out_of, hosted_read_async, hosted_settings_readable, job_budget, plan_settings_async,
-    watch_hosted_settings,
+    fan_out_of, hosted_read_async, hosted_settings_read_kept, hosted_settings_readable, job_budget,
+    plan_settings_async, watch_hosted_settings,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_forge::{Forge as _, GhForge, RepoRef};
@@ -19,9 +20,8 @@ use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes::github_host::{
-    AGENT_PROBE_TRIES, EvidenceScrubSource, RanChecks, agent_check, hosted_settings_read_kept,
-    in_transaction, lane_clone_keep, preflight_hook, process_scrub, set_process_scrub_source,
-    verify_hook,
+    AGENT_PROBE_TRIES, EvidenceScrubSource, RanChecks, agent_check, in_transaction,
+    lane_clone_keep, process_scrub, set_process_scrub_source,
 };
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
@@ -239,8 +239,8 @@ pub fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
         }
         let project = repo.location().id.clone();
         let check = cx.update(|cx| {
-            let hook = preflight_hook(cx)?;
-            Some(hook(&project, cx))
+            let part = HostedServices::get(cx).parts.job.preflight.clone();
+            part(&project, cx).on()
         });
         match check {
             None => Ok(json!({ "message": "no runner preflight" })),
@@ -279,8 +279,8 @@ pub async fn runner_checks(
     cx: &mut gpui::AsyncApp,
 ) -> Result<RanChecks> {
     let profile = match cx.update(|cx| {
-        let hook = verify_hook(cx)?;
-        Some(hook(project, cx))
+        let part = HostedServices::get(cx).parts.job.verify.clone();
+        part(project, cx).on()
     }) {
         Some(check) => check.await,
         None => Err("no profile check is set in this process, so it could not run".into()),

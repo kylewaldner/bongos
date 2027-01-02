@@ -4,14 +4,45 @@ use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use gpui::App;
 
-use bongos_lanes::github_host::{HOSTED_FILE, hosted_settings_read_kept, watch_once};
+use bongos_lanes::github_host::{HOSTED_FILE, hosted_settings_changed};
 use bongos_lanes::hosted_support::file_at;
+
+use crate::parts::HostedServices;
+
+/// Tells the observers (the settings parts, in order) `settings` of `project` when they differ
+/// from the last told.
+pub fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
+    if !hosted_settings_changed(project, &settings, cx) {
+        return;
+    }
+    let parts = &HostedServices::get(cx).parts.settings;
+    let observers = [
+        parts.profile.clone(),
+        parts.heal_budgets.clone(),
+        parts.fix_queue.clone(),
+    ];
+    for observer in observers {
+        observer(settings.as_ref(), cx);
+    }
+}
+
+/// Tells the observers what a read gave, unless it failed: a failed read keeps the last good
+/// settings (an unreadable `github.toml` never empties the engine-only secrets).
+pub fn hosted_settings_read_kept(
+    project: &str,
+    read: Option<Option<HostedSettings>>,
+    cx: &mut App,
+) {
+    if let Some(settings) = read {
+        hosted_settings_read(project, settings, cx);
+    }
+}
 
 /// Re-reads the hosted settings of `repo` at the commit it shows on every event of the
 /// repository, from now on, so a change of them reaches the observers before the next job.
 pub fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     let project = repo.location().id.clone();
-    if !watch_once(&project, cx) {
+    if !HostedServices::get(cx).watch_once(&project) {
         return;
     }
     let mut events = repo.repo_events();
