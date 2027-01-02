@@ -367,6 +367,9 @@ pub struct ItemGiveBackRequest {
     /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
     /// is none.
     pub queues_text: String,
+    /// The commit the pass read and the tree id of its definitions directory; `None` when
+    /// unreadable.
+    pub definitions: Option<bongos_hosted_model::DefinitionsAt>,
 }
 
 /// Gives back a queue item whose hosted run was lost: the health step's
@@ -383,6 +386,12 @@ pub trait ItemGiveBack: Send {
         run_id: &str,
         why: &str,
     ) -> Result<bool, bongos_hosted::health::WriteError>;
+
+    /// Sweeps the retry records at time `now`; the note lines it made. By default it does
+    /// nothing.
+    fn retry_sweep(&mut self, _now: u64) -> Result<Vec<String>, bongos_hosted::health::WriteError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
@@ -3573,10 +3582,20 @@ pub(crate) fn live_evidence_of(body: &str) -> Option<BTreeSet<String>> {
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
 /// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
 /// stops it gathered and, while it is claimed, when its claim began.
+#[cfg(test)]
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
+    fix_items_with(body, None).map_err(|error| error.message().to_string())
+}
+
+/// [`fix_items_of`], with each item's retry words (in UTC) and parked flag read from the queue
+/// record when `retry_rounds` (the settings' rounds, while retries are on) is given.
+pub(crate) fn fix_items_with(
+    body: &str,
+    retry_rounds: Option<u32>,
+) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, toml::de::Error> {
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let view = toml::from_str::<QueueView>(body)?;
     let names: std::collections::HashMap<String, String> = view
         .items
         .iter()
@@ -3599,8 +3618,22 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                 .filter(|_| item.state == ItemState::Claimed)
                 .and_then(|claim| chrono::DateTime::parse_from_rfc3339(&claim.since).ok())
                 .and_then(|at| u64::try_from(at.timestamp()).ok());
+            let retry = retry_rounds.and_then(|rounds| item.retry_text(&chrono::Utc, rounds));
+            let parked = retry_rounds.is_some()
+                && item.state == ItemState::Exhausted
+                && matches!(
+                    item.healing
+                        .as_ref()
+                        .and_then(|healing| healing.retry.as_ref()),
+                    Some(bongos_pools_model::retry::Retry {
+                        reason: bongos_pools_model::retry::ExhaustReason::Diagnosis { .. },
+                        ..
+                    })
+                );
             FixItem {
                 claimed_at,
+                retry,
+                parked,
                 subject: healing
                     .subject
                     .as_ref()
@@ -3804,6 +3837,13 @@ impl HealthSeams for HostHealth {
         match self.item_give_back.as_mut() {
             Some(give_back) => give_back.give_back(queue, seq, holder, run_id, why),
             None => Err(WriteError::Remote("no queue writer".to_string())),
+        }
+    }
+
+    fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, WriteError> {
+        match self.item_give_back.as_mut() {
+            Some(give_back) => give_back.retry_sweep(now),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -4832,6 +4872,10 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             ),
             Err(_) => (String::new(), String::new(), String::new()),
         };
+        let definitions = match &shown {
+            Ok(commit) => crate::accept_graph::definitions_at(&repo, commit).await,
+            Err(_) => None,
+        };
         // The watcher declarations in force at that commit.
         let watcher_files = match &shown {
             Ok(commit) => watcher_files_at(&repo, commit).await,
@@ -4892,6 +4936,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     retry: request.retry,
                     self_healing: request.self_healing.clone(),
                     queues_text: request.queues_text.clone(),
+                    definitions: definitions.clone(),
                 },
                 cx,
             )
@@ -5054,6 +5099,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 } else {
                     let alert_forge = GhForge::new().with_timeout(ALERT_CALL_TIMEOUT);
                     let env = |name: &str| std::env::var(name).ok();
+                    let healing = &alert_settings.self_healing;
+                    let retry_rounds =
+                        (healing.enabled && healing.retries).then_some(healing.retry_rounds);
+                    let fix_items_read = move |body: &str| {
+                        fix_items_with(body, retry_rounds)
+                            .map_err(|error| error.message().to_string())
+                    };
                     alerts_after_pass(AfterPass {
                         forge: &alert_forge,
                         pass_call: &alert_call,
@@ -5065,7 +5117,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         project: &alert_project,
                         project_repository: alert_origin.as_ref(),
                         report: &report,
-                        read: &fix_items_of,
+                        read: &fix_items_read,
                         time_limits: alert_time_limits,
                     })
                 };
@@ -5821,7 +5873,12 @@ pub(crate) fn hosted_view_with<'a>(
         .collect();
     let halted = bongos_hosted::alert_needs::held_tasks(
         &stored,
-        fix_items_in(&stored, settings.self_healing.queue.as_deref()).as_deref(),
+        fix_items_in(
+            &stored,
+            settings.self_healing.queue.as_deref(),
+            retry_rounds_of(&settings.self_healing),
+        )
+        .as_deref(),
     );
     HostedView {
         caps,
@@ -6460,7 +6517,11 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
-        loaded.held = Some(held_view_of(&records, fix_queue.as_deref()));
+        loaded.held = Some(held_view_of(
+            &records,
+            fix_queue.as_deref(),
+            retry_rounds_of(&loaded.hosted.self_healing),
+        ));
         loaded.budget = bongos_hosted::github_words::BudgetStatus::read(
             budget,
             now,
@@ -6882,9 +6943,16 @@ async fn read_fresh_records(repo: &ProjectRepo, keys: &[RecordKey]) -> Result<Re
 fn fix_items_in(
     records: &Records,
     queue: Option<&str>,
+    retry_rounds: Option<u32>,
 ) -> Option<Vec<bongos_hosted::alert_needs::FixItem>> {
     let stored = records.get(&RecordKey::Queue(queue?.to_string()))?;
-    fix_items_of(&stored.body).ok()
+    fix_items_with(&stored.body, retry_rounds).ok()
+}
+
+/// The scheduled rounds `healing` allows while its retries are on: what the retry words of a held
+/// task's fix are read with; none while they are off.
+pub fn retry_rounds_of(healing: &bongos_hosted_model::SelfHealing) -> Option<u32> {
+    healing.retries_on().then_some(healing.retry_rounds)
 }
 
 /// The held tasks and the pause of `records` (a read of [`read_status_records`] or of
@@ -6892,8 +6960,9 @@ fn fix_items_in(
 pub fn held_view_of(
     records: &Records,
     fix_queue: Option<&str>,
+    retry_rounds: Option<u32>,
 ) -> bongos_hosted::alert_needs::HeldView {
-    let items = fix_items_in(records, fix_queue);
+    let items = fix_items_in(records, fix_queue, retry_rounds);
     bongos_hosted::alert_needs::HeldView::from_records(records, items.as_deref())
 }
 
@@ -6903,7 +6972,7 @@ async fn read_held_evidence(
     records: &mut Records,
     fix_queue: Option<&str>,
 ) -> Result<()> {
-    let items = fix_items_in(records, fix_queue);
+    let items = fix_items_in(records, fix_queue, None);
     let held = bongos_hosted::alert_needs::held_tasks(records, items.as_deref());
     let keys: Vec<RecordKey> = held
         .tasks
@@ -6916,11 +6985,6 @@ async fn read_held_evidence(
         records.extend(read_fresh_records(repo, &keys).await?);
     }
     Ok(())
-}
-
-/// The name of the fix queue the hosted settings of `repo` name, when they name one.
-async fn fix_queue_of(repo: &ProjectRepo) -> Result<Option<String>> {
-    Ok(hosted_settings_of(repo).await?.self_healing.queue)
 }
 
 /// The hosted settings of `repo` at its shown commit; the defaults when the file is missing or
@@ -6946,14 +7010,19 @@ pub async fn max_pause_minutes(repo: &ProjectRepo) -> Result<u32> {
 /// still at the version read and may lose; the caller shows that as the refusal. Its reads block
 /// on the forge, so a window command runs it with `background_spawn`.
 pub async fn held_read(repo: &ProjectRepo) -> Result<bongos_hosted::alert_needs::HeldView> {
-    let queue = fix_queue_of(repo).await?;
+    let healing = hosted_settings_of(repo).await?.self_healing;
+    let queue = healing.queue.clone();
     let mut keys = held_keys(repo, queue.as_deref()).await?;
     keys.push(RecordKey::Hosted(
         bongos_hosted::dispatch::PASS_RECORD.to_string(),
     ));
     let mut records = read_fresh_records(repo, &keys).await?;
     read_held_evidence(repo, &mut records, queue.as_deref()).await?;
-    Ok(held_view_of(&records, queue.as_deref()))
+    Ok(held_view_of(
+        &records,
+        queue.as_deref(),
+        retry_rounds_of(&healing),
+    ))
 }
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none

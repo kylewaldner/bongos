@@ -168,6 +168,8 @@ struct Fake {
     reports_limits: bool,
     /// Every fix-queue item given back: queue, seq, holder, run id and why, in order.
     items_given_back: Vec<(String, u64, String, String, String)>,
+    /// The `now` of every retry sweep, in order.
+    sweeps: Vec<u64>,
 }
 
 /// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
@@ -478,6 +480,11 @@ impl HealthSeams for Fake {
             why.to_string(),
         ));
         Ok(true)
+    }
+
+    fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, WriteError> {
+        self.sweeps.push(now);
+        Ok(Vec::new())
     }
 
     /// As the store's release: one swap of a record kept halted and held by `item`.
@@ -2446,6 +2453,29 @@ fn a_halt_fires_the_triggers_once_after_its_cede_self_healing_on_or_off() {
         again.run(&mut fake, &next);
         assert_eq!(fake.fired.len(), 1, "healing {healing}: fired once");
     }
+}
+
+#[test]
+fn the_retry_sweep_runs_once_in_a_pass() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.run(&mut fake, &read);
+    assert_eq!(fake.sweeps, vec![NOW]);
+}
+
+#[test]
+fn the_retry_sweep_does_not_run_under_report() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = Fake::new(&read);
+    let mut pass = Pass::new(true);
+    pass.report_only = true;
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.run(&mut fake, &read);
+    assert!(fake.sweeps.is_empty());
 }
 
 #[test]

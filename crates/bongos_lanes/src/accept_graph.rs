@@ -53,6 +53,29 @@ pub async fn lane_table_at(repo: &ProjectRepo, commit: &str) -> Result<Option<St
     .await
 }
 
+/// The commit and the tree id of its definitions directory; `None` when it cannot be read.
+pub async fn definitions_at(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> Option<bongos_hosted_model::DefinitionsAt> {
+    let output = repo
+        .git()
+        .run(
+            &repo.location().repository,
+            &["rev-parse", &format!("{commit}:{DEFINITIONS_DIR}")],
+        )
+        .await
+        .ok()?;
+    let tree = output.trim();
+    if tree.is_empty() {
+        return None;
+    }
+    Some(bongos_hosted_model::DefinitionsAt {
+        commit: commit.to_string(),
+        tree: tree.to_string(),
+    })
+}
+
 /// The text of the file at `path` in `commit`, `None` when it has none.
 pub(crate) async fn file_at(
     repo: &ProjectRepo,

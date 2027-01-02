@@ -128,6 +128,7 @@ fn an_exhausted_hold_is_preferred() {
         item: name.to_string(),
         name: name.to_string(),
         exhausted,
+        note: None,
     };
     let mut plan = FixPlan::default();
     plan.holds.insert(
@@ -143,14 +144,16 @@ fn an_exhausted_hold_is_preferred() {
         holds[&TaskId::new("t")],
         WaitReason::Fix {
             fix: "fixes#2".to_string(),
-            exhausted: true
+            exhausted: true,
+            note: None,
         }
     );
     assert_eq!(
         holds[&TaskId::new("u")],
         WaitReason::Fix {
             fix: "fixes#3".to_string(),
-            exhausted: false
+            exhausted: false,
+            note: None,
         }
     );
 }
@@ -164,7 +167,8 @@ fn a_before_link_becomes_a_fix_wait_reason() {
         holds[&TaskId::new("t")],
         WaitReason::Fix {
             fix: "fixes#1".to_string(),
-            exhausted: false
+            exhausted: false,
+            note: None,
         }
     );
 }

@@ -1931,6 +1931,8 @@ fn repair_rule() -> crate::queues::RepairRule {
         queue: "fixes".to_string(),
         depth: 2,
         dedupe: Some("signature".to_string()),
+        retry_rounds: None,
+        retries: None,
     }
 }
 
@@ -2036,6 +2038,37 @@ async fn a_depth_1_fix_exhausted_files_a_depth_2_repair_and_owes_no_notice(
     );
     assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
     assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+}
+
+// Local queues under retries write no retry record: the exhaustion and its repair are as before.
+#[gpui::test]
+async fn local_queues_under_retries_write_no_retry_record(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let retrying = bongos_hosted_model::SelfHealing {
+        enabled: true,
+        queue: Some("fixes".to_string()),
+        retries: true,
+        ..Default::default()
+    };
+    let rule = crate::queues::RepairRule {
+        retry_rounds: Some(retrying.retry_rounds),
+        retries: crate::queues::RetryRule::from_settings(&retrying),
+        ..repair_rule()
+    };
+    assert!(rule.retries.is_some());
+    let pulls = repair_pulls(Some(rule));
+    put_failing_fix(&bench, 1, "0190last", 1, None);
+
+    let reconciled = reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(reconciled.counted, [1]);
+    let item = stored(&bench.writer, 1);
+    assert_eq!(item.state, ItemState::Exhausted);
+    assert_eq!(item.healing.as_ref().unwrap().retry, None);
+    assert_eq!(
+        stored(&bench.writer, 2).healing.as_ref().unwrap().retry,
+        None
+    );
 }
 
 // At the repair depth the exhausted repair owes one notice and one needs-you item naming it and
@@ -2184,6 +2217,8 @@ async fn items_the_repair_rule_does_not_cover_keep_the_queue_notice(cx: &mut Tes
         queue: "heals".to_string(),
         depth: 2,
         dedupe: None,
+        retry_rounds: None,
+        retries: None,
     };
     for (rule, healing) in [
         (Some(repair_rule()), false),
@@ -2254,10 +2289,19 @@ async fn the_fix_queue_acts_as_repair_only_while_self_healing_is_on(_cx: &mut Te
 
     let off = bongos_hosted_model::SelfHealing::default();
     assert_eq!(crate::queues::RepairRule::from_settings(&off), None);
-    let mut settings = bongos_hosted_model::SelfHealing::on_for_tests("fixes");
+    let mut settings = bongos_hosted_model::SelfHealing {
+        retries: false,
+        ..bongos_hosted_model::SelfHealing::on_for_tests("fixes")
+    };
     assert_eq!(
         crate::queues::RepairRule::from_settings(&settings),
         Some(repair_rule())
+    );
+    let retrying = settings.clone().with_retries();
+    assert_eq!(
+        crate::queues::RepairRule::from_settings(&retrying).map(|rule| rule.retry_rounds),
+        Some(Some(retrying.retry_rounds)),
+        "retries on carry the rounds"
     );
     settings.repair_depth = 0;
     assert_eq!(
@@ -2450,6 +2494,7 @@ fn settle_by_trigger(
 fn failed_end() -> crate::queues::TriggerRunEnd {
     crate::queues::TriggerRunEnd::Cancelled {
         failure: Some("node failed: last".to_string()),
+        facts: None,
     }
 }
 

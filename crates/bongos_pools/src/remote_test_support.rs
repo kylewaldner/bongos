@@ -25,6 +25,9 @@ pub(crate) struct FakeRemote {
     pub(crate) unreachable: Mutex<bool>,
     /// The next swap lands, but its answer is lost on the way back.
     pub(crate) lose_next_answer: Mutex<bool>,
+    /// The next swap fails as if the remote could not be reached, writing nothing; reads and the
+    /// swaps after it are answered.
+    pub(crate) fail_next_swap: Mutex<bool>,
     /// The next swap waits for the gate to open before it is checked and applied.
     pub(crate) gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     pub(crate) swaps: Mutex<u32>,
@@ -181,6 +184,11 @@ impl FakeRemote {
         *self.unreachable.lock().unwrap() = unreachable;
     }
 
+    /// Fails the next swap (and only it) as if the remote could not be reached, writing nothing.
+    pub(crate) fn fail_next_swap(&self) {
+        *self.fail_next_swap.lock().unwrap() = true;
+    }
+
     /// Holds the next swap until the returned sender is used (or dropped).
     pub(crate) fn gate_next_swap(&self, executor: &BackgroundExecutor) -> oneshot::Sender<()> {
         let (open, gate) = oneshot::channel();
@@ -231,6 +239,9 @@ impl SharedState for FakeRemote {
             change();
         }
         if *self.unreachable.lock().unwrap() {
+            return Task::ready(Err(FakeRemote::unreachable()));
+        }
+        if std::mem::take(&mut *self.fail_next_swap.lock().unwrap()) {
             return Task::ready(Err(FakeRemote::unreachable()));
         }
         if let Some((executor, gate)) = self.gate.lock().unwrap().take() {

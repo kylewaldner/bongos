@@ -9,6 +9,7 @@
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
+pub mod attempt;
 pub mod condition;
 pub mod dead_holds;
 pub mod decl;
@@ -19,12 +20,17 @@ pub mod item_scrub;
 pub mod links;
 pub mod needs;
 pub mod queue;
+pub mod retry;
 pub mod schedule;
 pub mod scope;
 pub mod source;
 pub mod validate;
 pub mod wait_for;
 
+pub use attempt::{
+    AttemptFacts, AttemptKind, DIAGNOSIS_DEFINITIONS, DIAGNOSIS_ENGINE, LostClass, classify,
+    diagnosis_target,
+};
 pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
 pub use dead_holds::{
     DeadHold, DeadReason, PoolHold, SLOT_ENGINE_PREFIX, SlotRuns, judge as judge_dead_holds,
@@ -53,6 +59,9 @@ pub use queue::{
     LinkNote, MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, StopEntry,
     Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
     parse_pulls, parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
+};
+pub use retry::{
+    EnvironmentEnd, ExhaustReason, LOST_RUNNER, ReleaseVersion, Retried, Retry, Target, Under,
 };
 pub use schedule::{
     EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,
@@ -92,6 +101,8 @@ mod links_tests;
 mod needs_tests;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(test)]
+mod retry_tests;
 #[cfg(test)]
 mod schedule_prop_tests;
 #[cfg(test)]
