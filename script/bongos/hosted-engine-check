@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""One-way dependency guard for bongos_hosted_engine (standard library only).
+
+Rules:
+  1. No dependency table of bongos_lanes, or of a workspace crate bongos_hosted_engine depends on
+     (directly or transitively, dev-dependencies of the engine crate included), names bongos_hosted_engine.
+  2. In non-test bongos_lanes files, a `pub type` alias of an Rc/Box/Arc<dyn Fn>, or a `pub fn set_*` /
+     `pub fn on_*` taking such a callback (or `impl Fn`) and an App, is listed in hosted-engine-allow.
+     An allow entry whose item is gone prints a note and does not fail.
+  3. HostedHooks appears under crates/ only in files named hosted_hooks.rs.
+  4. Outside test files and the definition, set_process_scrub_source is called only from job_setup.rs.
+
+Test files (`*_tests.rs`, `tests.rs`, anything under a `tests` directory) are skipped by rules 2 and 4, and
+the item under a top-level `#[cfg(test)]` (test module, test-only use or fn; same line or next) is ignored;
+reading goes on after it. Only an unindented `#[cfg(test)]` is blanked.
+`use` lines are not calls. Allow-file lines: `<path>::<item> <reason>` and `scrub-caller <path> <reason>`.
+
+Usage: hosted-engine-check [ROOT] [ALLOW_FILE]. Exit 1 on a violation.
+"""
+import os
+import re
+import sys
+
+ENGINE = "bongos_hosted_engine"
+LANES = "bongos_lanes"
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ALLOW = os.path.join(HERE, "hosted-engine-allow")
+TAIL = "hosted wiring goes through bongos_hosted_engine (see CLAUDE.md, Hosted engine)"
+
+SECTION = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
+DEP_TABLE = re.compile(r"^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.(.+))?$")
+KEY = re.compile(r"""^\s*["']?([A-Za-z0-9_-]+)["']?\s*(?:=|\.)""")
+TYPE_ALIAS = re.compile(r"\bpub(?:\([^)]*\))?\s+type\s+(\w+)(?:<[^=]*>)?\s*=\s*([^;]*);")
+HOOK_FN = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+((?:set|on)_\w+)")
+CALLBACK = re.compile(r"\b(?:Rc|Box|Arc)\s*<\s*dyn\s+Fn|\bimpl\s+Fn")
+APP = re.compile(r"\bApp\b")
+PACKAGE = re.compile(r"""^.*\bpackage\s*=\s*["']([A-Za-z0-9_-]+)["']""")
+USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s")
+SCRUB = re.compile(r"(?<!fn )\bset_process_scrub_source\b")
+
+
+def is_test_file(rel):
+    name = rel.rsplit("/", 1)[-1]
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel
+
+
+def rust_files(root):
+    found = []
+    for base, dirs, files in os.walk(os.path.join(root, "crates")):
+        dirs[:] = [name for name in dirs if name != "target"]
+        for name in files:
+            if name.endswith(".rs"):
+                found.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
+    return sorted(found)
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+RAW_OPEN = re.compile(r'b?r(#*)"')
+CHAR_LIT = re.compile(r"'(?:\\[^']+|[^'\\])'")
+LEADING_ATTR = re.compile(r"\s*#\[[^\]]*\]")
+
+
+def item_end(lines, start, col=0):
+    """Index after the item that begins at lines[start][col:]: through its balanced braces, or to a `;` at
+    bracket depth 0 before any `{`. Braces in comments, strings (multi-line and raw too) and char literals
+    are ignored (best effort scanner)."""
+    depth, brackets, opened = 0, 0, False
+    block, string = 0, None  # block comment nesting; None, "" (plain) or "#"*n (raw) while inside a string
+    for index in range(start, len(lines)):
+        line = lines[index]
+        i = col if index == start else 0
+        while i < len(line):
+            char = line[i]
+            if block:
+                if line.startswith("/*", i):
+                    block += 1
+                    i += 1
+                elif line.startswith("*/", i):
+                    block -= 1
+                    i += 1
+            elif string is not None:
+                if string == "" and char == "\\":
+                    i += 1
+                elif char == '"' and line.startswith("#" * len(string), i + 1):
+                    i += len(string)
+                    string = None
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                block = 1
+                i += 1
+            else:
+                raw = RAW_OPEN.match(line, i) if (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")) else None
+                literal = CHAR_LIT.match(line, i) if char == "'" else None
+                if raw:
+                    string = raw.group(1)
+                    i = raw.end() - 1
+                elif char == '"':
+                    string = ""
+                elif literal:
+                    i = literal.end() - 1
+                elif char == "{":
+                    depth += 1
+                    opened = True
+                elif char == "}":
+                    depth -= 1
+                elif char in "([":
+                    brackets += 1
+                elif char in ")]":
+                    brackets = max(0, brackets - 1)
+                elif char == ";" and not opened and brackets == 0:
+                    return index + 1
+            i += 1
+        if opened and depth <= 0:
+            return index + 1
+    return len(lines)
+
+
+def code_lines(text, cut_tests):
+    """Lines with comment-only lines blanked. With cut_tests, the item under a top-level #[cfg(test)] is
+    blanked too (an inline `mod tests { .. }`, a `mod x_tests;` declaration, a test-only use or fn) and
+    reading goes on after it."""
+    lines = [("" if line.lstrip().startswith("//") else line) for line in text.split("\n")]
+    if not cut_tests:
+        return lines
+    out, index = [], 0
+    while index < len(lines):
+        if lines[index].startswith("#[cfg(test)]"):
+            col = len("#[cfg(test)]")
+            while True:  # skip attributes that follow on the same line
+                attr = LEADING_ATTR.match(lines[index], col)
+                if not attr:
+                    break
+                col = attr.end()
+            if lines[index][col:].strip():
+                end = item_end(lines, index, col)
+            else:
+                item = index + 1
+                while item < len(lines) and (lines[item].lstrip().startswith("#[") or not lines[item].strip()):
+                    item += 1
+                end = item_end(lines, item) if item < len(lines) else len(lines)
+            out.extend([""] * (end - index))
+            index = end
+        else:
+            out.append(lines[index])
+            index += 1
+    return out
+
+
+def dependency_names(cargo_text):
+    """Yield (name, line) for every name in a dependency table of a Cargo.toml."""
+    table = None
+    for number, line in enumerate(cargo_text.split("\n"), 1):
+        section = SECTION.match(line)
+        if section:
+            match = DEP_TABLE.match(section.group(1).strip())
+            table = match if match else None
+            if table and table.group(2):
+                yield table.group(2).strip("\"' "), number
+            continue
+        if table and not table.group(2):
+            key = KEY.match(line.split("#", 1)[0])
+            if key:
+                yield key.group(1), number
+            renamed = PACKAGE.match(line.split("#", 1)[0])
+            if renamed:
+                yield renamed.group(1), number
+
+
+def workspace_deps(root, crate):
+    path = os.path.join(root, "crates", crate, "Cargo.toml")
+    if not os.path.isfile(path):
+        return set()
+    return {name for name, _ in dependency_names(read(path)) if os.path.isfile(os.path.join(root, "crates", name, "Cargo.toml"))}
+
+
+def guarded_crates(root):
+    """bongos_lanes plus the workspace crates bongos_hosted_engine depends on, transitively."""
+    seen, queue = set(), [ENGINE]
+    while queue:
+        for dep in workspace_deps(root, queue.pop()):
+            if dep != ENGINE and dep not in seen:
+                seen.add(dep)
+                queue.append(dep)
+    seen.add(LANES)
+    return sorted(seen)
+
+
+def check_dependencies(root):
+    violations = []
+    for crate in guarded_crates(root):
+        rel = f"crates/{crate}/Cargo.toml"
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            continue
+        for name, line in dependency_names(read(path)):
+            if name.replace("-", "_") == ENGINE:
+                violations.append((rel, line, f"{crate} depends on {ENGINE}"))
+    return violations
+
+
+def signature(lines, start):
+    """Text from line index start up to the first `{` or `;` outside parentheses."""
+    text, depth = "", 0
+    for line in lines[start:]:
+        for char in line:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            elif char in "{;" and depth <= 0:
+                return text
+            text += char
+        text += "\n"
+    return text
+
+
+def hook_items(rel, text):
+    """Yield (name, line) for each hook setter or callback alias in one non-test lanes file."""
+    lines = code_lines(text, True)
+    joined = "\n".join(lines)
+    for match in TYPE_ALIAS.finditer(joined):
+        if CALLBACK.search(match.group(2)):
+            yield match.group(1), joined.count("\n", 0, match.start()) + 1
+    for index, line in enumerate(lines):
+        match = HOOK_FN.search(line)
+        if match:
+            sig = signature(lines, index)
+            if CALLBACK.search(sig) and APP.search(sig):
+                yield match.group(1), index + 1
+
+
+def load_allow(path):
+    """Return (hook keys, scrub-caller paths, malformed (line, message) list)."""
+    entries, callers, bad = set(), set(), []
+    if os.path.isfile(path):
+        for number, line in enumerate(read(path).split("\n"), 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split(None, 2)
+            if parts[0] == "scrub-caller":
+                if len(parts) < 3:
+                    bad.append((number, "scrub-caller entry needs a path and a reason"))
+                else:
+                    callers.add(parts[1])
+            elif len(parts) < 2:
+                bad.append((number, f"allow entry {parts[0]} has no reason"))
+            else:
+                entries.add(parts[0])
+    return entries, callers, bad
+
+
+def check(root, allow_path):
+    violations = [(rel, line, f"{msg}; {TAIL}") for rel, line, msg in check_dependencies(root)]
+    allowed, callers, bad = load_allow(allow_path)
+    violations += [(os.path.basename(allow_path), number, f"malformed allow line: {msg}") for number, msg in bad]
+    found, called = set(), set()
+    for rel in rust_files(root):
+        text = read(os.path.join(root, rel))
+        name = rel.rsplit("/", 1)[-1]
+        test = is_test_file(rel)
+        if rel.startswith(f"crates/{LANES}/") and not test:
+            for item, line in hook_items(rel, text):
+                key = f"{rel}::{item}"
+                found.add(key)
+                if key not in allowed:
+                    violations.append((rel, line, f"hook setter or callback alias {item} is not in hosted-engine-allow; {TAIL}"))
+        lines = code_lines(text, False)
+        if name != "hosted_hooks.rs":
+            for number, line in enumerate(lines, 1):
+                if "HostedHooks" in line:
+                    violations.append((rel, number, f"HostedHooks outside hosted_hooks.rs; {TAIL}"))
+        if not test and name != "job_setup.rs":
+            for number, line in enumerate(code_lines(text, True), 1):
+                if SCRUB.search(line) and not USE.match(line):
+                    if rel in callers:
+                        called.add(rel)
+                        continue
+                    violations.append((rel, number, f"set_process_scrub_source called outside job_setup.rs; {TAIL}"))
+    for key in sorted(allowed - found):
+        print(f"note: allow entry gone: {key}")
+    for rel in sorted(callers - called):
+        print(f"note: scrub-caller entry gone: {rel}")
+    return violations
+
+
+def main(argv):
+    args = argv[1:]
+    if len(args) > 2:
+        print("usage: hosted-engine-check [ROOT] [ALLOW_FILE]", file=sys.stderr)
+        return 2
+    root = os.path.abspath(args[0]) if args else os.path.dirname(os.path.dirname(HERE))
+    allow = args[1] if len(args) > 1 else DEFAULT_ALLOW
+    violations = check(root, allow)
+    for rel, line, message in sorted(violations):
+        print(f"{rel}:{line}: {message}")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

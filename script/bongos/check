@@ -170,6 +170,10 @@ run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
 
 run_check "hosted seam" python3 "$here/hosted-seam-check"
 
+# One-way dependency guard: hosted wiring goes through bongos_hosted_engine (hosted-engine-allow).
+run_check "hosted engine guard self-test" python3 "$here/fixtures/hosted_engine_check_test.py"
+run_check "hosted engine guard" python3 "$here/hosted-engine-check" "$BONGOS_ROOT"
+
 # Copies of the helpers bongos_core owns stay under their recorded ceilings (core-helpers-ceilings).
 run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
 run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
