@@ -8,10 +8,10 @@ use std::sync::Arc;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
+use crate::job_setup::{VERIFY_SANDBOX_PROBE, preflight, runner_checks};
 use crate::test_support::hosted::{GITHUB_AUTHORITY, project};
 use bongos_lanes::github_host::{
-    RunnerPreflight, RunnerVerify, VERIFY_SANDBOX_PROBE, preflight, runner_checks,
-    set_runner_preflight, set_runner_verify,
+    RunnerPreflight, RunnerVerify, set_runner_preflight, set_runner_verify,
 };
 
 /// A fake agent CLI: a version and every flag the runner needs, as the hosted smoke's.

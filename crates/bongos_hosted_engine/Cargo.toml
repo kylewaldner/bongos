@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_checks.workspace = true
+bongos_confine.workspace = true
 bongos_engine_host.workspace = true
 bongos_forge.workspace = true
 bongos_hosted.workspace = true
@@ -31,6 +32,7 @@ bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 futures.workspace = true
 gpui.workspace = true
+log.workspace = true
 paths.workspace = true
 serde_json.workspace = true
 settings.workspace = true
@@ -41,7 +43,6 @@ bongos_definitions_check_model.workspace = true
 bongos_project_profile_model.workspace = true
 serde.workspace = true
 bongos_chat_engine.workspace = true
-bongos_confine.workspace = true
 bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_pools_model.workspace = true
 bongos_supervision_model.workspace = true
