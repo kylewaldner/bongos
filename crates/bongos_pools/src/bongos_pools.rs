@@ -761,6 +761,8 @@ mod hosted_holds_tests;
 #[cfg(test)]
 mod hosted_pass_tests;
 #[cfg(test)]
+mod hosted_retries_replay_tests;
+#[cfg(test)]
 mod hosted_retries_tests;
 #[cfg(test)]
 mod item_scrub_tests;
