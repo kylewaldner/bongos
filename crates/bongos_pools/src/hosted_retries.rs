@@ -72,6 +72,28 @@ impl Round {
     }
 }
 
+/// Whether an engine running `own_release` may take `item`: one with no `round_release` always,
+/// one with a `round_release` only when `own_release` parses and is not older than it. An engine
+/// with no release (a dev build) or an unparsable one skips a round's root, and so does one older
+/// than the release the round must run on.
+pub fn may_take(item: &bongos_pools_model::Item, own_release: Option<&str>) -> bool {
+    let Some(required) = item
+        .healing
+        .as_ref()
+        .and_then(|healing| healing.retry.as_ref())
+        .and_then(|retry| retry.round_release.as_deref())
+    else {
+        return true;
+    };
+    let Some(own) = own_release.and_then(ReleaseVersion::parse) else {
+        return false;
+    };
+    match ReleaseVersion::parse(required) {
+        Some(required) => own >= required,
+        None => false,
+    }
+}
+
 /// Whether the chain of the root at `index` has a repair still open or claimed.
 fn live_repair(record: &QueueRecord, index: usize) -> bool {
     record.items.iter().enumerate().any(|(other, remote)| {

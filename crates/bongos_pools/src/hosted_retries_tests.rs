@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_hosted_model::{DefinitionsAt, SelfHealing};
-use bongos_pools_model::{Healing, Item, ItemState, Link, LinkKind, Retried, Retry, Stamp, Under};
+use bongos_pools_model::{
+    ClaimBy, Healing, Item, ItemState, Link, LinkKind, Retried, Retry, Stamp, Under,
+};
 use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
 use chrono::Utc;
 use gpui::TestAppContext;
 
-use crate::hosted_retries::sweep;
+use crate::hosted_retries::{may_take, sweep};
 use crate::remote_queues::{QueueRecord, RemoteItem, RemoteQueueStore, queue_key};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 
@@ -393,6 +395,169 @@ async fn a_lost_swap_or_a_failed_read_reopens_the_root_exactly_once(_cx: &mut Te
     let retry = retry_of(&after);
     assert_eq!(retry.change_rounds, 1, "one round counted");
     assert_eq!(retry.tried, [under(NEW)]);
+}
+
+/// A record whose root is open again for a round that must run on `round_release` (none: a root
+/// with no round release).
+fn open_root(round_release: Option<&str>) -> QueueRecord {
+    let mut record = chain(Retry {
+        round_release: round_release.map(str::to_string),
+        ..Retry::default()
+    });
+    record.items[0].item.state = ItemState::Open;
+    record
+}
+
+fn guarded_store(remote: &Arc<FakeRemote>, own: Option<&str>) -> RemoteQueueStore {
+    dispatcher(remote, "taker").with_release(own.map(str::to_string))
+}
+
+fn lane() -> ClaimBy {
+    ClaimBy::Lane("build-1".to_string())
+}
+
+#[test]
+fn may_take_compares_the_round_release_with_the_engine_release() {
+    let guarded = open_root(Some(NEW)).items.remove(0).item;
+    assert!(!may_take(&guarded, Some(OLD)));
+    assert!(!may_take(&guarded, Some("0.44.0-rc.1")));
+    assert!(may_take(&guarded, Some(NEW)));
+    assert!(may_take(&guarded, Some("0.45.0")));
+    assert!(!may_take(&guarded, None));
+    assert!(!may_take(&guarded, Some("nightly")));
+    assert!(!may_take(&guarded, Some("")));
+    let garbled = open_root(Some("garbage")).items.remove(0).item;
+    assert!(!may_take(&garbled, Some(NEW)));
+    assert!(!may_take(&garbled, Some("0.45.0")));
+    let free = open_root(None).items.remove(0).item;
+    assert!(may_take(&free, None));
+    assert!(may_take(&free, Some("nightly")));
+    assert!(may_take(&free, Some(OLD)));
+}
+
+#[gpui::test]
+async fn an_older_unparsable_or_no_release_skips_a_round_root_and_writes_nothing(
+    _cx: &mut TestAppContext,
+) {
+    for own in [Some(OLD), Some("nightly"), Some(""), None] {
+        let before = open_root(Some(NEW));
+        let remote = remote_with(&before);
+        let store = guarded_store(&remote, own);
+        assert!(store.take(QUEUE, lane(), "run-1").await.unwrap().is_none());
+        assert!(
+            store
+                .take_where(QUEUE, lane(), "run-1", |_| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let planned = store
+            .take_planned(QUEUE, lane(), "run-1", |_| Some("root".to_string()))
+            .await;
+        assert!(planned.taken.unwrap().is_none(), "{own:?}");
+        assert_eq!(record(&remote), before, "{own:?}");
+        assert_eq!(remote.swaps(), 0, "{own:?}: nothing written");
+    }
+}
+
+#[gpui::test]
+async fn an_equal_or_newer_release_takes_a_round_root(_cx: &mut TestAppContext) {
+    for own in [NEW, "0.45.0"] {
+        let remote = remote_with(&open_root(Some(NEW)));
+        let taken = guarded_store(&remote, Some(own))
+            .take(QUEUE, lane(), "run-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(taken.id, "root", "{own}");
+
+        let remote = remote_with(&open_root(Some(NEW)));
+        let taken = guarded_store(&remote, Some(own))
+            .take_where(QUEUE, lane(), "run-1", |_| true)
+            .await
+            .unwrap();
+        assert_eq!(taken.unwrap().id, "root", "{own}");
+
+        let remote = remote_with(&open_root(Some(NEW)));
+        let planned = guarded_store(&remote, Some(own))
+            .take_planned(QUEUE, lane(), "run-1", |_| Some("root".to_string()))
+            .await;
+        assert_eq!(planned.taken.unwrap().unwrap().id, "root", "{own}");
+    }
+}
+
+#[gpui::test]
+async fn an_item_without_a_round_release_is_taken_by_any_engine(_cx: &mut TestAppContext) {
+    for own in [Some(OLD), Some("nightly"), None] {
+        let remote = remote_with(&open_root(None));
+        let taken = guarded_store(&remote, own)
+            .take(QUEUE, lane(), "run-1")
+            .await
+            .unwrap();
+        assert_eq!(taken.unwrap().id, "root", "{own:?}");
+
+        let remote = remote_with(&open_root(None));
+        let planned = guarded_store(&remote, own)
+            .take_planned(QUEUE, lane(), "run-1", |_| Some("root".to_string()))
+            .await;
+        assert_eq!(planned.taken.unwrap().unwrap().id, "root", "{own:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_push_folding_onto_a_guarded_root_is_not_claimed_by_an_older_engine(
+    _cx: &mut TestAppContext,
+) {
+    let text = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\ndedupe = \"title\"\n";
+    let decl = bongos_pools_model::parse_queues(text)
+        .unwrap()
+        .decls
+        .remove(0);
+    let push = |store: RemoteQueueStore| {
+        let decl = decl.clone();
+        async move {
+            let dedupe = crate::queues::Dedupe {
+                decl: &decl,
+                kept: bongos_pools_model::STOPS_KEPT,
+                seed: None,
+                heal: Some(crate::queues::HealBid {
+                    engine: "taker",
+                    run: "run-heal",
+                    max_heals: 5,
+                }),
+            };
+            store
+                .enqueue_folding(
+                    QUEUE,
+                    "pushed",
+                    BTreeMap::from([("title".to_string(), "root".to_string())]),
+                    None,
+                    "desk",
+                    Some(dedupe),
+                    |_, _, _| Ok(()),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    for own in [Some(OLD), Some("nightly"), None] {
+        let remote = remote_with(&open_root(Some(NEW)));
+        let pushed = push(guarded_store(&remote, own)).await;
+        assert!(pushed.folded, "{own:?}");
+        let after = record(&remote);
+        let root = found(&after, "root");
+        assert_eq!(root.state, ItemState::Open, "{own:?}");
+        assert_eq!(root.claim, None, "{own:?}");
+        assert_eq!(after.items[0].holder, None, "{own:?}");
+    }
+    for own in [NEW, "0.45.0"] {
+        let remote = remote_with(&open_root(Some(NEW)));
+        let pushed = push(guarded_store(&remote, Some(own))).await;
+        assert!(pushed.folded, "{own}");
+        let after = record(&remote);
+        assert_eq!(found(&after, "root").state, ItemState::Claimed, "{own}");
+        assert!(after.items[0].holder.is_some(), "{own}");
+    }
 }
 
 /// The pass's definitions: the same commit and the tree [`NEW_TREE`].
