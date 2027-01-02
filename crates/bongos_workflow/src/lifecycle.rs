@@ -26,11 +26,11 @@ use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{TodoState, new_id, now};
 use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::layers::DEFINITION_FILE;
-use bongos_workflow_model::start_at::resolve_start_at;
 use bongos_workflow_model::record::{
     Attempt, EndState, NodeTier, PassLimit, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy,
     TodoRef, is_uuid_v7,
 };
+use bongos_workflow_model::start_at::resolve_start_at;
 use bongos_workflow_model::{
     Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
     LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord,
@@ -2861,17 +2861,15 @@ impl<R: Runner> Lifecycle<R> {
             .definition_commit
             .clone()
             .filter(|_| resolved.layer == Layer::Project);
-        if let Err(refusal) =
-            self.begin_attempt(
-                &mut entry,
-                1,
-                &resolved.dir,
-                definition,
-                created,
-                commit,
-                request.start_at.as_deref(),
-            )
-        {
+        if let Err(refusal) = self.begin_attempt(
+            &mut entry,
+            1,
+            &resolved.dir,
+            definition,
+            created,
+            commit,
+            request.start_at.as_deref(),
+        ) {
             if let Err(error) = self.worktrees.discard(&entry.task, &entry.worktree) {
                 log::warn!(
                     "removing the run worktree {} of a refused group run: {error}",
@@ -3751,17 +3749,15 @@ impl<R: Runner> Lifecycle<R> {
             .clone()
             // A rebalancer reads the master its start pinned whatever layer defines it.
             .filter(|_| resolved.layer == Layer::Project || is_rebalancer(&definition));
-        if let Err(refusal) =
-            self.begin_attempt(
-                &mut entry,
-                1,
-                &resolved.dir,
-                definition,
-                created,
-                commit,
-                request.start_at.as_deref(),
-            )
-        {
+        if let Err(refusal) = self.begin_attempt(
+            &mut entry,
+            1,
+            &resolved.dir,
+            definition,
+            created,
+            commit,
+            request.start_at.as_deref(),
+        ) {
             // The run never began: its empty work directory goes with it.
             if entry.setup.work_dir {
                 remove_project_work_dir(&project_dir, &id).ok();

@@ -3188,10 +3188,11 @@ fn start_at_dropped_when_template_reads_ancestor() {
     assert!(events.contains(&Event::StartNote {
         text: "handed back at the start: work reads plan".to_string(),
     }));
-    assert!(!events.iter().any(|event| matches!(
-        event,
-        Event::StartedAt { .. } | Event::NodeFinished { .. }
-    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::StartedAt { .. } | Event::NodeFinished { .. }))
+    );
     finish_all(&mut lifecycle);
     assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
     assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
