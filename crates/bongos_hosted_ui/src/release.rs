@@ -64,8 +64,7 @@ impl ReleaseSource for RepoRelease {
     }
 
     fn release(&self, task: String, acted: ActedBy, cx: &mut App) -> Task<Result<String, String>> {
-        let answer =
-            bongos_lanes::github_host::release_from_window(self.repo.clone(), task, acted, cx);
+        let answer = bongos_hosted_engine::release_from_window(self.repo.clone(), task, acted, cx);
         cx.spawn(async move |_| match answer.await {
             Ok(value) => Ok(value["message"].as_str().unwrap_or_default().to_string()),
             Err(error) => Err(format!("{error:#}")),
