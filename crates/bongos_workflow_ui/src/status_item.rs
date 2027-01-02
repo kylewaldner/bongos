@@ -1,7 +1,7 @@
 //! The status bar item of workflows (D14): how many runs need Kyle, and the nodes now running.
 //! It sits beside the Work focus item and shows nothing while no run is active. What it shows is
-//! a [`Summary`] of [`bongos_workflow::status_item`], which needs no window; the engine tells
-//! the item that runs changed with [`bongos_workflow::status_item::changed`].
+//! a [`Summary`] of [`bongos_workflow::present::status_item`], which needs no window; the engine tells
+//! the item that runs changed with [`bongos_workflow::present::status_item::changed`].
 
 use gpui::{App, Context, IntoElement, ParentElement as _, Render, Subscription, Window, div};
 use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
@@ -9,7 +9,7 @@ use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_butto
 
 use crate::actions::workflow;
 use bongos_workflow::engine::WorkflowEngine;
-use bongos_workflow::status_item::{Revision, Summary};
+use bongos_workflow::present::status_item::{Revision, Summary};
 
 /// The tone of a [`Summary`]'s text.
 pub trait SummaryTone {

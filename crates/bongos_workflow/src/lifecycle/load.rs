@@ -7,7 +7,7 @@ pub(crate) struct ObservedRun {
     /// The replayed log of the current attempt.
     pub(super) state: RunState,
     /// The branches of the run's placed fans, from the same log.
-    pub(super) branches: Vec<crate::runs_panel::BranchJob>,
+    pub(super) branches: Vec<crate::present::runs_panel::BranchJob>,
     /// What `run.toml`, the current attempt's log and the `cleared` marker looked like when they
     /// were read: the run is read again once one differs.
     pub(super) stamps: [FileStamp; 3],
@@ -17,7 +17,7 @@ pub(crate) struct ObservedRun {
 pub(super) struct ReadLog {
     pub(super) state: RunState,
     pub(super) len: u64,
-    pub(super) branches: Vec<crate::runs_panel::BranchJob>,
+    pub(super) branches: Vec<crate::present::runs_panel::BranchJob>,
 }
 
 /// The modification time and length of a file, `None` when it cannot be read.
@@ -387,7 +387,7 @@ impl<R: Runner> Lifecycle<R> {
             rev,
             setup,
         };
-        let branches = crate::runs_panel::branch_jobs(&parsed.events, &|_, _| None);
+        let branches = crate::present::runs_panel::branch_jobs(&parsed.events, &|_, _| None);
         Ok(Some((
             entry,
             spec,

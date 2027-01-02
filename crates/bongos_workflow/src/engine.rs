@@ -1212,8 +1212,8 @@ impl WorkflowEngine {
         crate::sources::register(&engine, cx);
         engine.register_project_sources(cx);
         engine.install_landing_runs(cx);
-        crate::gates::register(&engine, cx);
-        crate::run_view::observe_focus(&engine, cx);
+        crate::present::gates::register(&engine, cx);
+        crate::present::run_view::observe_focus(&engine, cx);
         engine.attach(cx);
         Some(engine)
     }

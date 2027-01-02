@@ -3,7 +3,7 @@
 //! the time, the cost and the outcomes. The task, project and state filters cycle with `t`, `p` and
 //! `s` (`c` clears them); `enter` opens the run view. The view is made only while `workflows.enabled` is true:
 //! [`init_surface`] makes it as the setting changes. What the rows hold and how they are
-//! filtered and sorted is [`RunRow`] and [`Filters`] of [`bongos_workflow::runs_panel`], which
+//! filtered and sorted is [`RunRow`] and [`Filters`] of [`bongos_workflow::present::runs_panel`], which
 //! need no window.
 
 use gpui::{
@@ -19,8 +19,8 @@ use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::actions::OFF_MESSAGE;
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::lifecycle::{RunId, RunStatus};
-use bongos_workflow::run_view::{format_cost, format_ms, unattended_text};
-use bongos_workflow::runs_panel::{Filters, RunRow, cap_label};
+use bongos_workflow::present::run_view::{format_cost, format_ms, unattended_text};
+use bongos_workflow::present::runs_panel::{Filters, RunRow, cap_label};
 use bongos_workflow::wait_arrival;
 
 /// The panel. One per workspace; every one shows the same runs.
@@ -51,15 +51,16 @@ impl RunsPanel {
                     .read(|view| RunRow::all_with(view, &|run| wait_arrival::read(engine, run, cx)))
             })
             .unwrap_or_default();
-        let rows = match cx.try_global::<bongos_workflow::runs_panel::HostedRunInfos>() {
+        let rows = match cx.try_global::<bongos_workflow::present::runs_panel::HostedRunInfos>() {
             Some(infos) => infos.apply(rows),
             None => rows,
         };
-        let rows = match cx.try_global::<bongos_workflow::runs_panel::HostedBranchRetries>() {
-            Some(retries) => retries.apply(rows),
-            None => rows,
-        };
-        match cx.try_global::<bongos_workflow::runs_panel::HostedBranchLinks>() {
+        let rows =
+            match cx.try_global::<bongos_workflow::present::runs_panel::HostedBranchRetries>() {
+                Some(retries) => retries.apply(rows),
+                None => rows,
+            };
+        match cx.try_global::<bongos_workflow::present::runs_panel::HostedBranchLinks>() {
             Some(links) => links.apply(rows),
             None => rows,
         }
