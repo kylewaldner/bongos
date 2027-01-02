@@ -1005,3 +1005,23 @@ async fn two_engines_never_both_get_the_last_heal(cx: &mut TestAppContext) {
     assert_eq!(record.items[0].item.state, ItemState::Open);
     assert!(record.items[0].item.claim.is_none());
 }
+
+// A stop a trigger fired is filed by `trigger <name>`, so with no scope it ranks first in a pull.
+#[gpui::test]
+async fn a_trigger_stop_is_filed_by_its_trigger_and_ranks_first(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut sink = sink(&bench.writer);
+    let mut facts = stop("run-1", None, "trigger failed");
+    facts.source = StopSource::Trigger {
+        trigger: "fixer".to_string(),
+    };
+
+    file(&mut sink, &facts);
+
+    let stored = items(&bench.writer);
+    let now = chrono::DateTime::parse_from_rfc3339(NOW)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(stored[0].pushed.by, "trigger fixer");
+    assert_eq!(bongos_pools_model::scope::pull_rank(&stored[0], now, 60).0, -1);
+}
