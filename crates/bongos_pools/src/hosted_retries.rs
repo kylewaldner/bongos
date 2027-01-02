@@ -12,14 +12,22 @@
 //!   release has not been tried at these definitions before.
 //! - Otherwise a root exhausted under a different definitions tree than the pass's starts a round
 //!   after that change, while `retry_on_definitions` is on, change rounds are left and the pair of
-//!   this engine's release and the new tree has not been tried. A release round is checked
-//!   first; a root starts at most one round per sweep.
+//!   this engine's release and the new tree has not been tried.
+//! - Otherwise a root whose next scheduled round is due (its `next_at` is at or before the pass's
+//!   time) starts that round while scheduled rounds are left (`retry_rounds`; 0 schedules
+//!   none). Change rounds do not limit it, and a root with no `next_at` waits for a change. The
+//!   exhaustion that ended the chain wrote the `next_at`; a parked root gets one only while both
+//!   change switches are off.
+//!
+//! A release round is checked first, then a definitions round, then a scheduled one; a root
+//! starts at most one round per sweep.
 //!
 //! A round is one swap of the record ([`start_round`]): it checks again that the root is still
-//! exhausted under what the pass read, with the same counters, then opens the root again, closes
-//! the exhausted repairs of its chain and counts the round. A lost swap decides again on the new
-//! read, so of two passes only one starts the round; a read or swap that fails opens nothing and
-//! the next pass decides again. Tasks the chain holds stay held until the root is done.
+//! exhausted under what the pass read, with the same counters and schedule (so one `next_at`
+//! starts one round), then opens the root again, closes the exhausted repairs of its chain and
+//! counts the round. A lost swap decides again on the new read, so of two passes only one starts
+//! the round; a read or swap that fails opens nothing and the next pass decides again. Tasks the
+//! chain holds stay held until the root is done.
 
 use anyhow::Result;
 use bongos_hosted_model::{DefinitionsAt, SelfHealing};
@@ -39,6 +47,7 @@ struct Seen {
     under: Under,
     rounds: u32,
     change_rounds: u32,
+    next_at: Option<u64>,
     tried: Vec<Under>,
 }
 
@@ -89,6 +98,7 @@ fn exhausted_root(record: &QueueRecord, index: usize) -> Option<Seen> {
         under: retry.under.clone().unwrap_or_default(),
         rounds: retry.rounds,
         change_rounds: retry.change_rounds,
+        next_at: retry.next_at,
         tried: retry.tried.clone(),
     })
 }
@@ -206,8 +216,44 @@ fn definitions_round(
     })
 }
 
+/// The scheduled round due for `root` at `now` (Unix seconds): its `next_at` is at or before
+/// `now` and fewer than `retry_rounds` scheduled rounds have run, whatever change rounds are
+/// left. It runs under `own_release` at the pass's `definitions` (the root's own where the pass
+/// read none). `None` otherwise.
+fn scheduled_round(
+    settings: &SelfHealing,
+    own_release: Option<&str>,
+    definitions: Option<&DefinitionsAt>,
+    root: &Seen,
+    now: u64,
+    at: &str,
+) -> Option<Round> {
+    let next_at = root.next_at?;
+    if next_at > now || root.rounds >= settings.retry_rounds {
+        return None;
+    }
+    let pair = Under {
+        release: own_release.map(str::to_string),
+        commit: definitions
+            .map(|at| at.commit.clone())
+            .or_else(|| root.under.commit.clone()),
+        tree: definitions
+            .map(|at| at.tree.clone())
+            .or_else(|| root.under.tree.clone()),
+    };
+    Some(Round {
+        kind: Retried::Schedule {
+            round: root.rounds.saturating_add(1),
+            at: at.to_string(),
+        },
+        round_release: own_release.map(str::to_string),
+        pair,
+    })
+}
+
 /// Starts `round` for `root` of `queue` in one swap of the record read: when the root is still
-/// exhausted under what the sweep read, with the same counters and no live repair, it is open
+/// exhausted under what the sweep read, with the same counters, the same `next_at` and no live
+/// repair, it is open
 /// again with no attempt and no environment ends counted, the schedule the last round wrote is
 /// cleared, each exhausted repair of its chain is closed as superseded, and the round is counted
 /// and recorded as tried (the last `change_rounds` kept). Answers whether it started the round;
@@ -234,6 +280,7 @@ async fn start_round(
                 now.under == root.under
                     && now.rounds == root.rounds
                     && now.change_rounds == root.change_rounds
+                    && now.next_at == root.next_at
             });
             if !still {
                 return Ok(None);
@@ -287,7 +334,8 @@ async fn start_round(
 
 /// Sweeps the retry records of self-healing's fix queue in `store` at `now` (Unix seconds), for
 /// an engine running `own_release` (none on a dev build) at the pass's `definitions`, under
-/// `settings`; the note lines of the rounds it started (`retried <item> after release 0.44.0`).
+/// `settings`; the note lines of the rounds it started (`retried <item> after release 0.44.0`,
+/// `retried <item> after scheduled round 2`).
 /// Nothing while retries are off. An error when the record could not be read or filled in; a
 /// round whose swap fails is logged and left for the next pass.
 pub async fn sweep(
@@ -337,6 +385,7 @@ pub async fn sweep(
     for root in &seen {
         let Some(round) = release_round(settings, own_release, definitions, root, &at)
             .or_else(|| definitions_round(settings, own_release, definitions, root, &at))
+            .or_else(|| scheduled_round(settings, own_release, definitions, root, now, &at))
         else {
             continue;
         };
