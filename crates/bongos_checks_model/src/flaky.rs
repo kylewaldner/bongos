@@ -523,8 +523,8 @@ pub const CHANGED_BY_BRANCH: &str = "test changed by the branch";
 
 /// Whether the file of the test `key` is among the `changed` paths.
 ///
-/// The key is split on spaces, `::`, `.` and `#`. The last segment may be the test function, so
-/// both the segments without it and all of them are tried as the module path; the path matches
+/// The key is split on spaces, `::`, `.` and `#`. The trailing segments may be an inline module
+/// and the test function, so every prefix of the segments is tried as the module path; the path matches
 /// when its last segment is the file stem (the directory for `mod`, `lib` and `main`) and the
 /// earlier segments appear in order among the path's components. It errs toward matching.
 pub fn changed_by_branch(key: &str, changed: &[String]) -> bool {
@@ -535,7 +535,8 @@ pub fn changed_by_branch(key: &str, changed: &[String]) -> bool {
     if segments.is_empty() {
         return false;
     }
-    let candidates = [&segments[..segments.len() - 1], &segments[..]];
+    // Every prefix may be the module path: the rest is an inline module and the test function.
+    let candidates: Vec<&[&str]> = (1..=segments.len()).map(|n| &segments[..n]).collect();
     changed.iter().any(|path| {
         let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         if let Some(last) = parts.last_mut() {
