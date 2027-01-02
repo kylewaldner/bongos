@@ -819,7 +819,7 @@ impl KeeperSources for SystemKeeperSources {
 
     fn run_live(&self, _project: &str, run: &str, cx: &App) -> bool {
         cx.try_global::<bongos_workflow::WorkflowEngine>()
-            .and_then(|engine| engine.lifecycle().state(run))
+            .and_then(|engine| engine.read(|view| view.state(run)))
             .is_some_and(|state| !state.is_over())
     }
 

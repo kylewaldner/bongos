@@ -553,11 +553,11 @@ impl RunWorld {
             repos: Vec::new(),
         };
         let run = engine
-            .lifecycle()
+            .test_lifecycle()
             .start(request, &self.dirs, &context)
             .unwrap();
         for _ in 0..20 {
-            if !engine.lifecycle().tick() {
+            if !engine.test_lifecycle().tick() {
                 break;
             }
         }
@@ -579,8 +579,7 @@ fn runner_first(first: Value) -> FakeRunner {
 
 fn events(run: &str, cx: &mut TestAppContext) -> Vec<Event> {
     let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
-    let lifecycle = engine.lifecycle();
-    lifecycle.runtime().events(run).unwrap().to_vec()
+    engine.read(|view| view.events(run).unwrap().to_vec())
 }
 
 // `bongos wait answer` from a shell answers a question an attended run really holds: the writer's
@@ -706,7 +705,7 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
     let work = NodeKey::new("work", 1);
     let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
     engine
-        .lifecycle()
+        .test_lifecycle()
         .record_prereq_waits(&|_, _| String::new());
     let parked = || engine.prereq_waits(&run).into_iter().map(|(key, _)| key);
     assert_eq!(parked().collect::<Vec<_>>(), std::slice::from_ref(&work));
@@ -753,7 +752,7 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
                 && text == "use the parser in the old module"
     )));
     for _ in 0..20 {
-        if !engine.lifecycle().tick() {
+        if !engine.test_lifecycle().tick() {
             break;
         }
     }
@@ -768,7 +767,7 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
 fn judge_halted_run(world: &RunWorld, cx: &mut TestAppContext) -> String {
     let run = world.start(true, cx);
     let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
-    let mut lifecycle = engine.lifecycle();
+    let mut lifecycle = engine.test_lifecycle();
     lifecycle
         .record_end_marker(
             &run,
@@ -838,8 +837,7 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
     let engine = cx.update(|cx| cx.global::<WorkflowEngine>().clone());
     let halted = |engine: &WorkflowEngine| {
         engine
-            .lifecycle()
-            .state(&run)
+            .read(|view| view.state(&run))
             .is_some_and(|state| state.judge_halt().is_some())
     };
     assert!(halted(&engine), "the run stays halted by its judge");
@@ -851,7 +849,7 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
         .unwrap();
     assert_eq!(answer, crate::wait_engine::passed_text(&run));
     assert_eq!(passes(&run, cx), ["ana"]);
-    let state = engine.lifecycle().state(&run).unwrap();
+    let state = engine.read(|view| view.state(&run)).unwrap();
     assert!(state.pre_passed);
     assert!(!state.halted, "the run goes on");
     assert!(

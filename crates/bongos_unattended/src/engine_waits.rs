@@ -48,10 +48,11 @@ fn runs_where(project: &str, cx: &App, keep: impl Fn(&RunState) -> bool) -> Vec<
         return Vec::new();
     };
     let runs = engine.live_runs_under(&repo.location().files);
-    let lifecycle = engine.lifecycle();
-    runs.into_iter()
-        .filter(|run| lifecycle.state(run).is_some_and(|state| keep(&state)))
-        .collect()
+    engine.read(|view| {
+        runs.into_iter()
+            .filter(|run| view.state(run).is_some_and(|state| keep(&state)))
+            .collect()
+    })
 }
 
 /// The lanes and triggers of `project` with a wait row.
@@ -194,7 +195,7 @@ impl WaitProbes for EngineWaits {
         let Some(engine) = cx.try_global::<WorkflowEngine>() else {
             return format!("Rechecked {target}.");
         };
-        let state = engine.lifecycle().state(run);
+        let state = engine.read(|view| view.state(run));
         if let Some(state) = &state
             && state.env_waits.is_empty()
             && let Some(wait) = state.prereq_waits.values().next()
@@ -239,7 +240,7 @@ pub fn keep_run_waits(project: &str, cx: &mut App) {
             || state.judge_halt().is_some()
     });
     for run in kept {
-        let Some(state) = engine.lifecycle().state(&run) else {
+        let Some(state) = engine.read(|view| view.state(&run)) else {
             continue;
         };
         live.extend(keeper.keep_run_state(project, &run, &state, cx));
@@ -265,7 +266,7 @@ pub fn keep_run(run: &str, cx: &mut App) {
     if !crate::participant(cx).is_some_and(|participant| participant.is_running(&project)) {
         return;
     }
-    let Some(state) = engine.lifecycle().state(run) else {
+    let Some(state) = engine.read(|view| view.state(run)) else {
         return;
     };
     keeper.keep_run_state(&project, run, &state, cx);
