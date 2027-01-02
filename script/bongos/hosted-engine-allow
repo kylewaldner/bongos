@@ -1,0 +1,28 @@
+# Hook setters and callback aliases in non-test bongos_lanes files that exist today (hosted-engine-check, rule 2).
+# Format: <relative path>::<item name>  <reason>. A new one needs an entry here; an entry whose item is gone prints a note.
+crates/bongos_lanes/src/dispatcher.rs::PolicyFactory	dispatcher policy factory seam, built by the caller
+crates/bongos_lanes/src/fan_seam.rs::PartsFactory	fan seam parts factory, built by the caller
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::HostedSettingsObserver	hosted hook: settings observer
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::RunnerPreflight	hosted hook: runner preflight
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::RunnerVerify	hosted hook: runner verification
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassTriggersFactory	hosted hook: pass triggers factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassHoldsFactory	hosted hook: pass holds factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::ItemGiveBackFactory	hosted hook: item give-back factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassWatchFactory	hosted hook: pass watch factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassQueuesFactory	hosted hook: pass queues factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::StopSinkFactory	hosted hook: stop sink factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealBudgetFactory	hosted hook: heal budget factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealingProbe	hosted hook: healing probe
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::StopTriggersFactory	hosted hook: stop triggers factory
+crates/bongos_lanes/src/github_host/hosted_hooks.rs::ChangedRecordsHook	hosted hook: changed records
+crates/bongos_lanes/src/group_jobs.rs::set_records_sink	records sink setter for group jobs
+crates/bongos_lanes/src/hosted_write_filter.rs::ItemScrubObserver	hosted write filter: item scrub observer
+crates/bongos_lanes/src/prepare.rs::MakeTree	prepare seam: tree maker
+crates/bongos_lanes/src/prepare.rs::FreeSpace	prepare seam: free space probe
+crates/bongos_lanes/src/remote_claims.rs::TreeOf	remote claims seam: tree lookup
+crates/bongos_lanes/src/task_trees.rs::TopLevelOf	task trees seam: top level lookup
+crates/bongos_lanes/src/task_trees.rs::OwedTasks	task trees seam: owed tasks lookup
+crates/bongos_lanes/src/task_trees.rs::ProcessEnv	task trees seam: process environment
+crates/bongos_lanes/src/test_support/fake_remote.rs::Hook	test support fake remote hook
+crates/bongos_lanes/src/work_ahead_watch.rs::UnixClock	work ahead watch seam: clock
+crates/bongos_lanes/src/work_ahead_watch.rs::TipFetch	work ahead watch seam: tip fetch
