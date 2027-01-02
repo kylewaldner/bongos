@@ -95,7 +95,7 @@ impl<R: Runner> Lifecycle<R> {
     /// shows for another); `false` for a run it does not know.
     pub fn is_test_run(&self, run: &str) -> bool {
         self.record(run)
-            .or_else(|| self.shown_record(run))
+            .or_else(|| self.shown(run).map(|run| run.record()))
             .is_some_and(RunToml::is_test_mode)
     }
 
@@ -184,8 +184,8 @@ impl<R: Runner> Lifecycle<R> {
         self.shown_runs()
             .into_iter()
             .filter(|run| {
-                self.shown_state(run)
-                    .is_some_and(|state| RunStatus::of(&state).is_active())
+                self.shown(run)
+                    .is_some_and(|run| RunStatus::of(run.state()).is_active())
             })
             .collect()
     }
@@ -200,61 +200,20 @@ impl<R: Runner> Lifecycle<R> {
     pub(crate) fn run(&self, run: &str) -> Option<ShownRun<'_>> {
         let entry = self.runs.iter().find(|entry| entry.id == run)?;
         let state = self.runtime.state(run)?;
-        Some(ShownRun::Driven(
+        Some(ShownRun(ShownInner::Driven(
             entry,
             state,
             self.runtime.definition(run),
             self.runtime.events(run).unwrap_or_default(),
-        ))
+        )))
     }
 
     /// A run shown in the views: one this process drives, else one it reads for another process.
-    pub(crate) fn shown(&self, run: &str) -> Option<ShownRun<'_>> {
-        self.run(run)
-            .or_else(|| self.observed_run(run).map(ShownRun::Observed))
-    }
-
-    /// [`Self::state`] of a shown run: for one another process drives, its log as last read.
-    pub fn shown_state(&self, run: &str) -> Option<RunState> {
-        self.shown(run).map(ShownRun::into_state)
-    }
-
-    /// The branches of a shown run's placed fans (see [`crate::runs_panel::branch_jobs`]), with no
-    /// links: for a run another process drives, from its log as last read.
-    pub fn shown_branches(&self, run: &str) -> Vec<crate::runs_panel::BranchJob> {
-        self.shown(run)
-            .map(|run| run.branches())
-            .unwrap_or_default()
-    }
-
-    /// The definition a shown run runs on.
-    pub fn shown_definition(&self, run: &str) -> Option<&Definition> {
-        self.shown(run).and_then(|run| run.definition())
-    }
-
-    /// [`Self::record`] of a shown run.
-    pub fn shown_record(&self, run: &str) -> Option<&RunToml> {
-        self.shown(run).map(|run| run.record())
-    }
-
-    /// [`Self::task_of`] of a shown run.
-    pub fn shown_task_of(&self, run: &str) -> Option<&str> {
-        self.shown(run).map(|run| run.task_of())
-    }
-
-    /// [`Self::task_checkout`] of a shown run.
-    pub fn shown_task_checkout(&self, run: &str) -> Option<&TaskCheckout> {
-        self.shown(run).map(|run| run.task_checkout())
-    }
-
-    /// [`Self::worktree`] of a shown run.
-    pub fn shown_worktree(&self, run: &str) -> Option<&RunWorktree> {
-        self.shown(run).map(|run| run.worktree())
-    }
-
-    /// [`Self::current_attempt_dir`] of a shown run.
-    pub fn shown_attempt_dir(&self, run: &str) -> Option<PathBuf> {
-        self.shown(run).map(|run| run.attempt_dir())
+    pub fn shown(&self, run: &str) -> Option<ShownRun<'_>> {
+        self.run(run).or_else(|| {
+            self.observed_run(run)
+                .map(|observed| ShownRun(ShownInner::Observed(observed)))
+        })
     }
 
     pub(super) fn observed_run(&self, run: &str) -> Option<&ObservedRun> {
@@ -265,7 +224,9 @@ impl<R: Runner> Lifecycle<R> {
 }
 
 /// A run shown in the views, read the same way whoever drives it.
-pub(crate) enum ShownRun<'a> {
+pub struct ShownRun<'a>(ShownInner<'a>);
+
+enum ShownInner<'a> {
     /// A run this process drives: its entry, its replayed state, its definition and its log.
     Driven(&'a RunEntry, RunState, Option<&'a Definition>, &'a [Event]),
     /// A run another process drives, read from its records.
@@ -274,24 +235,24 @@ pub(crate) enum ShownRun<'a> {
 
 impl<'a> ShownRun<'a> {
     fn entry(&self) -> &'a RunEntry {
-        match self {
-            ShownRun::Driven(entry, ..) => entry,
-            ShownRun::Observed(observed) => &observed.entry,
+        match &self.0 {
+            ShownInner::Driven(entry, ..) => entry,
+            ShownInner::Observed(observed) => &observed.entry,
         }
     }
 
     /// The replayed state; for an observed run, its log as last read.
     pub fn state(&self) -> &RunState {
-        match self {
-            ShownRun::Driven(_, state, ..) => state,
-            ShownRun::Observed(observed) => &observed.state,
+        match &self.0 {
+            ShownInner::Driven(_, state, ..) => state,
+            ShownInner::Observed(observed) => &observed.state,
         }
     }
 
-    pub(crate) fn into_state(self) -> RunState {
-        match self {
-            ShownRun::Driven(_, state, ..) => state,
-            ShownRun::Observed(observed) => observed.state.clone(),
+    pub fn into_state(self) -> RunState {
+        match self.0 {
+            ShownInner::Driven(_, state, ..) => state,
+            ShownInner::Observed(observed) => observed.state.clone(),
         }
     }
 
@@ -300,9 +261,9 @@ impl<'a> ShownRun<'a> {
     }
 
     pub fn definition(&self) -> Option<&'a Definition> {
-        match self {
-            ShownRun::Driven(_, _, definition, _) => *definition,
-            ShownRun::Observed(observed) => Some(&observed.definition),
+        match &self.0 {
+            ShownInner::Driven(_, _, definition, _) => *definition,
+            ShownInner::Observed(observed) => Some(&observed.definition),
         }
     }
 
@@ -324,11 +285,11 @@ impl<'a> ShownRun<'a> {
 
     /// The branches of the placed fans (see [`crate::runs_panel::branch_jobs`]), with no links.
     pub fn branches(&self) -> Vec<crate::runs_panel::BranchJob> {
-        match self {
-            ShownRun::Driven(_, _, _, events) => {
+        match &self.0 {
+            ShownInner::Driven(_, _, _, events) => {
                 crate::runs_panel::branch_jobs(events, &|_, _| None)
             }
-            ShownRun::Observed(observed) => observed.branches.clone(),
+            ShownInner::Observed(observed) => observed.branches.clone(),
         }
     }
 }

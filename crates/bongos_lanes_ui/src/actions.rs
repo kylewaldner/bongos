@@ -1472,7 +1472,7 @@ fn show_run(
 ) {
     let engine = cx
         .try_global::<bongos_workflow::WorkflowEngine>()
-        .filter(|engine| engine.lifecycle().shown_record(run).is_some())
+        .filter(|engine| engine.lifecycle().shown(run).is_some())
         .cloned();
     match engine {
         Some(engine) => {
@@ -1547,7 +1547,7 @@ pub fn open_run_notification(target: &bongos_notify::Target, cx: &mut App) -> bo
             multi.workspace().update(cx, |workspace, cx| {
                 let held = cx
                     .try_global::<bongos_workflow::WorkflowEngine>()
-                    .is_some_and(|engine| engine.lifecycle().shown_state(run).is_some());
+                    .is_some_and(|engine| engine.lifecycle().shown(run).is_some());
                 if held {
                     bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx);
                 } else {

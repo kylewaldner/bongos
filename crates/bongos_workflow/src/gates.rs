@@ -90,12 +90,11 @@ fn needs_you_with<R: Runner>(
         if lifecycle.is_test_run(&run) {
             continue;
         }
-        let (Some(state), Some(task)) =
-            (lifecycle.shown_state(&run), lifecycle.shown_task_of(&run))
-        else {
+        let Some(shown) = lifecycle.shown(&run) else {
             continue;
         };
-        for reason in reasons(&state) {
+        let (state, task) = (shown.state(), shown.task_of());
+        for reason in reasons(state) {
             found.push(NeedsYou {
                 task_id: task.to_string(),
                 reason: word(&run, reason),

@@ -496,8 +496,9 @@ fn recorded_unattended(linked: &Linked, run: &str) -> Option<UnattendedChoice> {
     linked
         .engine
         .lifecycle()
-        .shown_record(run)
+        .shown(run)
         .unwrap()
+        .record()
         .unattended
 }
 

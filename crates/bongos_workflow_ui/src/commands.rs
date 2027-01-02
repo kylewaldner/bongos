@@ -657,8 +657,8 @@ fn judge_halted_run(in_view: Option<&str>, task_id: Option<&str>, cx: &mut App) 
     };
     let halted = engine
         .lifecycle()
-        .shown_state(&run)
-        .is_some_and(|state| state.judge_halt().is_some());
+        .shown(&run)
+        .is_some_and(|run| run.state().judge_halt().is_some());
     halted.then_some(run)
 }
 

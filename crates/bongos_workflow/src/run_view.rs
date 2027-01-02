@@ -841,8 +841,9 @@ pub fn log_target(
     selected: Option<&Selection>,
 ) -> Option<PathBuf> {
     let lifecycle = engine.lifecycle();
-    let state = lifecycle.shown_state(run)?;
-    let attempt = lifecycle.shown_attempt_dir(run)?;
+    let shown = lifecycle.shown(run)?;
+    let attempt = shown.attempt_dir();
+    let state = shown.into_state();
     let matches = |key: &NodeKey| {
         selected.is_none_or(|(node, branch)| &key.node == node && &key.branch == branch)
     };
