@@ -532,7 +532,9 @@ fn a_registered_test_failing_alone_fails_the_check() {
         &failed,
         &CancelToken::default(),
         |params| {
-            if key_of(params) == RETRY {
+            if is_base(params) {
+                base_pass()
+            } else if key_of(params) == RETRY {
                 fail(RETRY)
             } else {
                 pass()
@@ -546,10 +548,10 @@ fn a_registered_test_failing_alone_fails_the_check() {
             rerun: "rerun-1".to_string()
         }
     );
-    // A test that failed alone is decided: it is not rerun further.
+    // A test that failed alone is decided: it is not rerun further at the tip.
     let retries = asked
         .iter()
-        .filter(|(params, _)| key_of(params) == RETRY)
+        .filter(|(params, _)| key_of(params) == RETRY && !is_base(params))
         .count();
     assert_eq!(retries, 1);
     assert!(outcome.blocks_accepting());
@@ -561,9 +563,20 @@ fn an_unregistered_test_failing_alone_at_the_tip_is_a_regression() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &["billing::invoice"]);
-    let (classified, asked) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
-        fail("billing::invoice")
-    });
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &CancelToken::default(),
+        |params| {
+            if is_base(params) {
+                base_pass()
+            } else {
+                fail("billing::invoice")
+            }
+        },
+    );
     let outcome = written(classified);
     assert_eq!(
         *verdict_of(&outcome, "billing::invoice"),
@@ -571,8 +584,8 @@ fn an_unregistered_test_failing_alone_at_the_tip_is_a_regression() {
             rerun: "rerun-1".to_string()
         }
     );
-    // Decided at its first tip rerun; no base rerun is asked for.
-    assert_eq!(asked.len(), 1);
+    // Decided at its first tip rerun and its first base rerun, which passed.
+    assert_eq!(asked.len(), 2);
     assert!(outcome.blocks_accepting());
     assert_eq!(status(&fx, &decl), RowStatus::Failing);
 }
@@ -610,12 +623,22 @@ fn rerun_output_text_claiming_a_pass_is_ignored() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
     let failed = failed(&fx, &[RETRY]);
-    let (classified, _) = classify(&fx, true, &decl, &failed, &CancelToken::default(), |_| {
-        Some(Answer {
-            summary: Some("PASS: every test passed".to_string()),
-            ..fail(RETRY).unwrap()
-        })
-    });
+    let (classified, _) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &CancelToken::default(),
+        |params| {
+            if is_base(params) {
+                return base_pass();
+            }
+            Some(Answer {
+                summary: Some("PASS: every test passed".to_string()),
+                ..fail(RETRY).unwrap()
+            })
+        },
+    );
     let outcome = written(classified);
     assert_eq!(
         *verdict_of(&outcome, RETRY),
@@ -973,6 +996,84 @@ fn a_test_passing_at_the_tip_and_failing_at_the_base_is_unclassified() {
 }
 
 #[test]
+fn a_test_failing_at_the_tip_and_at_every_base_rerun_fails_at_base_and_clears() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &CancelToken::default(),
+        |params| {
+            if is_base(params) {
+                Some(Answer {
+                    tree_key: BASE_TREE.to_string(),
+                    ..fail(INVOICE).unwrap()
+                })
+            } else {
+                fail(INVOICE)
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        base_asked(&asked).len(),
+        3,
+        "a tip failure is rerun at the base"
+    );
+    assert_eq!(asked.len(), 4, "the tip reruns stop at the first failure");
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        TestVerdict::FailsAtBase {
+            tip: vec!["rerun-1".into()],
+            base: vec!["rerun-2".into(), "rerun-3".into(), "rerun-4".into()],
+        }
+    );
+    assert_eq!(stored_failed(&fx).flaky.as_ref(), Some(&outcome), "written");
+    assert!(!outcome.blocks_accepting());
+    assert!(outcome.clears(&[INVOICE.to_string()]));
+    assert!(matches!(status(&fx, &decl), RowStatus::Satisfied { .. }));
+}
+
+#[test]
+fn a_base_failure_naming_no_test_never_clears_a_tip_failure() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &CancelToken::default(),
+        |params| {
+            if is_base(params) {
+                Some(Answer {
+                    tree_key: BASE_TREE.to_string(),
+                    failing: Vec::new(),
+                    ..fail(INVOICE).unwrap()
+                })
+            } else {
+                fail(INVOICE)
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "a broken base decides the test"
+    );
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified("failed at the tip, base rerun was inconclusive")
+    );
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
 fn more_unregistered_failures_than_the_cap_run_no_base_rerun_and_are_not_accepted() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();
@@ -1009,7 +1110,9 @@ fn past_the_cap_a_tip_failure_is_still_a_regression() {
         &failed,
         &CancelToken::default(),
         |params| {
-            if key_of(params) == LEDGER {
+            if is_base(params) {
+                base_pass()
+            } else if key_of(params) == LEDGER {
                 fail(LEDGER)
             } else {
                 pass()
@@ -1017,7 +1120,11 @@ fn past_the_cap_a_tip_failure_is_still_a_regression() {
         },
     );
     let outcome = written(classified);
-    assert!(base_asked(&asked).is_empty());
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "only the tip failure runs at the base"
+    );
     assert!(matches!(
         verdict_of(&outcome, LEDGER),
         TestVerdict::Regression { .. }
@@ -1610,15 +1717,20 @@ fn with_slices_on_a_pass_alone_of_a_key_the_slice_does_not_name_fails_the_slice(
 fn with_slices_on_a_new_flake_failing_its_rerun_alone_fails_the_slice() {
     let fx = fixture(Some(REGISTRY));
     let failed = failed_shard(&fx, "3", &[INVOICE]);
-    let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |_| fail(INVOICE));
+    let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
+        if is_base(params) {
+            base_pass()
+        } else {
+            fail(INVOICE)
+        }
+    });
     let outcome = written(classified);
+    // A pass alone of a key the slice does not name proves nothing, at the base too.
     assert_eq!(
         *verdict_of(&outcome, INVOICE),
-        TestVerdict::Regression {
-            rerun: "rerun-1".into()
-        }
+        unclassified("failed at the tip, base rerun was inconclusive")
     );
-    assert_eq!(asked.len(), 1, "a failing rerun decides the test");
+    assert_eq!(asked.len(), 2, "a failing rerun decides the tip");
     assert_eq!(asked[0].0, alone(INVOICE, 1, TreeKind::Tip, None));
     let stored = stored_failed(&fx);
     assert!(stored.flaky.as_ref().unwrap().blocks_accepting());
