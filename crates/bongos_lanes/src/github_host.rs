@@ -48,7 +48,7 @@ use bongos_hosted::progress::{
 };
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::triggers::HostedTriggers;
-use bongos_hosted::verify_job::{RunnerChecks, VerifyInput};
+use bongos_hosted::verify_job::RunnerChecks;
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
@@ -74,7 +74,6 @@ use crate::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority, file_at};
 
 mod give_back;
 mod hosted_hooks;
-mod job_setup;
 mod job_verbs;
 mod pass;
 mod pass_queues;
@@ -101,9 +100,6 @@ pub use hosted_hooks::{
     set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
     set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use job_setup::{VERIFY_SANDBOX_PROBE, runner_checks, verify_alerts};
-pub use job_setup::{cache_key, preflight, prepare, verify_job, warm};
 pub use job_verbs::{
     cancel_check, claim_firing_verb, clear_pause, clear_pause_from_window, clear_pause_on,
     evidence_from_window, evidence_read, healing, payload_acted, pick_under_budget, planned_pick,
@@ -762,11 +758,11 @@ pub async fn agent_check(
 
 /// The runner checks of a verify job, each run before the job's checks are read.
 pub struct RanChecks {
-    sandbox: Result<String, String>,
-    agent: Result<String, String>,
-    clones: BTreeMap<String, Result<String, FailureReason>>,
-    pushes: BTreeMap<String, Result<String, String>>,
-    profile: Result<String, String>,
+    pub sandbox: Result<String, String>,
+    pub agent: Result<String, String>,
+    pub clones: BTreeMap<String, Result<String, FailureReason>>,
+    pub pushes: BTreeMap<String, Result<String, String>>,
+    pub profile: Result<String, String>,
 }
 
 impl RunnerChecks for RanChecks {

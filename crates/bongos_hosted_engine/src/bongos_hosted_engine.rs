@@ -23,6 +23,7 @@ mod github_host_settings_tests;
 mod github_host_view_tests;
 #[cfg(test)]
 mod github_host_writers_tests;
+mod job_setup;
 #[cfg(test)]
 mod progress_write_tests;
 mod router;

@@ -1,4 +1,28 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_forge::{Forge as _, GhForge, RepoRef};
+use bongos_hosted::checkouts::{self, Repository};
+use bongos_hosted::dispatch::PassStore;
+use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded};
+use bongos_hosted::verify_job::VerifyInput;
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
+use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes::github_host::{
+    AGENT_PROBE_TRIES, AlertSyncCx, EvidenceScrubSource, PassState, RanChecks, agent_check,
+    ambient_actions_options, fan_out_of, hosted_read_async, hosted_settings_read_kept,
+    hosted_settings_readable, in_transaction, job_budget, lane_clone_keep, load,
+    plan_settings_async, preflight_hook, process_scrub, set_process_scrub_source,
+    sync_alert_record, unix_now, verify_hook, watch_hosted_settings, workflow_repository,
+};
+use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
+use bongos_project_repo_model::authority::RecordKey;
+use gpui::{App, AppContext as _, Task};
+use serde_json::{Value, json};
+use settings::Settings as _;
 
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
 /// of the declared code repositories under `<state dir>/repositories`, and the credential helper
@@ -30,7 +54,7 @@ pub fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
         // land in a document, and no log, result or refusal of a write names a private
         // repository. Set on the hosted job only (this verb), never on the desktop.
         let scrub = process_scrub().map_err(|error| anyhow!("{error}"))?;
-        cx.update(|cx| crate::hosted_support::install_write_filter(scrub.clone(), cx));
+        cx.update(|cx| bongos_lanes::hosted_support::install_write_filter(scrub.clone(), cx));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -83,7 +107,7 @@ pub fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             });
         } else {
             // With no project token records can neither land nor be read: both are refused.
-            cx.update(crate::hosted_support::install_without_token);
+            cx.update(bongos_lanes::hosted_support::install_without_token);
         }
         Ok(json!({
             "message": format!("prepared: {} code repositories", clones.len())
@@ -108,9 +132,9 @@ fn fan_conditions(
     repo: &ProjectRepo,
     loaded: &Loaded,
     cx: &App,
-) -> crate::hosted_support::Conditions {
-    crate::hosted_support::Conditions {
-        runner_label: crate::hosted_support::EngineScope::current(cx).runner,
+) -> bongos_lanes::hosted_support::Conditions {
+    bongos_lanes::hosted_support::Conditions {
+        runner_label: bongos_lanes::hosted_support::EngineScope::current(cx).runner,
         remote: bongos_work_engine::branch_sync::shares_remotely(Some(repo)),
         fan_out_setting: GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.fan_out),
         dispatch: loaded.hosted.switches.dispatch,
@@ -119,7 +143,7 @@ fn fan_conditions(
 }
 
 /// Installs the fan placement seam into the workflow engine of this hosted lane job when every
-/// placement condition holds ([`crate::fan_seam`]); otherwise every spread fan-out runs inside its
+/// placement condition holds ([`bongos_lanes::hosted_support::FanSeam`]); otherwise every spread fan-out runs inside its
 /// run. The seam's store is the remote shared state, its git each declared code repository's
 /// clone, and its forge the one the workflows run on.
 fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
@@ -128,7 +152,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         log::info!("github: spread fan-outs run inside their runs: {why}");
         return;
     }
-    let remote = match crate::hosted_support::remote_authority(repo, cx) {
+    let remote = match bongos_lanes::hosted_support::remote_authority(repo, cx) {
         Ok(Some(remote)) => remote,
         Ok(None) => return,
         Err(error) => {
@@ -149,7 +173,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         .map(|repository| (repository.name.clone(), repository.token.clone()))
         .collect();
     let state = remote.state;
-    let parts: crate::hosted_support::PartsFactory = Arc::new(move |repository: &str| {
+    let parts: bongos_lanes::hosted_support::PartsFactory = Arc::new(move |repository: &str| {
         let token = tokens
             .get(repository)
             .ok_or_else(|| format!("the code repository '{repository}' is not declared"))?;
@@ -161,40 +185,40 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
             .join(repository)
             .join(".git");
         let headless = std::env::current_exe().ok();
-        Ok(crate::hosted_support::SeamParts {
+        Ok(bongos_lanes::hosted_support::SeamParts {
             store: Box::new(PassState {
                 state: state.clone(),
                 code: None,
             }),
-            git: Box::new(crate::hosted_support::RepositoryGit::new(
+            git: Box::new(bongos_lanes::hosted_support::RepositoryGit::new(
                 git_dir,
                 Some(token),
                 headless.as_deref(),
             )),
-            clock: Box::new(crate::hosted_support::FanSystemClock),
+            clock: Box::new(bongos_lanes::hosted_support::FanSystemClock),
             forge: Arc::new(GhForge::new()),
             repo,
             call: ambient_actions_options(),
         })
     });
-    let slot = cx.default_global::<crate::hosted_support::FanSeamSlot>();
+    let slot = cx.default_global::<bongos_lanes::hosted_support::FanSeamSlot>();
     let mut lifecycle = engine.lifecycle();
     let installed = slot
         .0
         .install(lifecycle.runtime_mut(), &conditions, |label| {
-            crate::hosted_support::FanSeam::new(
-                crate::hosted_support::SeamConfig {
+            bongos_lanes::hosted_support::FanSeam::new(
+                bongos_lanes::hosted_support::SeamConfig {
                     settings,
                     label: label.to_string(),
                     driver: HostedRun::from_env(),
                     class: bongos_hosted_model::dispatch::WorkClass::Step,
-                    tick: crate::hosted_support::DEFAULT_TICK,
+                    tick: bongos_lanes::hosted_support::DEFAULT_TICK,
                     budget,
                 },
                 parts,
             )
         });
-    if installed == crate::hosted_support::Installed::New {
+    if installed == bongos_lanes::hosted_support::Installed::New {
         log::info!("github: spread fan-outs are placed in hosted jobs");
     }
 }
@@ -354,7 +378,7 @@ pub fn verify_alerts(
 /// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
 /// with the job's lines, so the workflow step fails.
 pub fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::hosted_support::remote_authority(&repo, cx);
+    let remote = bongos_lanes::hosted_support::remote_authority(&repo, cx);
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);

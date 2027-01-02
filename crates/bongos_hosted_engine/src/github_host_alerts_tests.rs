@@ -348,7 +348,7 @@ mod alerts_after_pass {
         let plan = private_with_host().build().expect("a plan");
         let origin = slug(PROJECT_REPO);
         let env = |name: &str| values.get(name).cloned();
-        bongos_lanes::github_host::verify_alerts(
+        crate::job_setup::verify_alerts(
             forge,
             store,
             settings,
