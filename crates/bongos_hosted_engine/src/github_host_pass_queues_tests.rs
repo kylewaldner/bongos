@@ -399,6 +399,130 @@ fn an_unparsable_queue_record_counts_nothing_and_is_reported() {
     );
 }
 
+/// The records of one pass holding queue `fixes`'s record with `body`.
+fn body_records(body: String) -> Records {
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Queue("fixes".into()),
+        Stored {
+            version: "q1".into(),
+            body,
+        },
+    );
+    records
+}
+
+/// The body the pools write for queue `fixes` holding `items`, each with its holder.
+fn pools_body(items: &[(Option<&str>, bongos_pools_model::Item)]) -> String {
+    let record = bongos_pools::QueueRecord {
+        sequence: 3,
+        items: items
+            .iter()
+            .map(|(holder, item)| bongos_pools::RemoteItem {
+                holder: holder.map(|holder| EngineId::new(holder).unwrap()),
+                run: None,
+                item: item.clone(),
+            })
+            .collect(),
+        needs_you: Vec::new(),
+    };
+    toml::to_string(&record).unwrap()
+}
+
+// A record as the pools write it plans the same fixes as a hand-written body of the same items:
+// the free fix is free for `build` and the taken one is not counted.
+#[test]
+fn a_record_the_pools_write_plans_the_same_fixes_as_a_hand_written_body() {
+    let items = [
+        (None, fix(1, &[], &[])),
+        (Some("hosted-build-1"), fix(2, &[], &[])),
+    ];
+    let written = body_records(pools_body(&items));
+
+    let (by_pools, pools_lines) = explained(links_project(false), &["fixes"], &written);
+    let (by_hand, hand_lines) = explained(links_project(false), &["fixes"], &fixes_records(&items));
+
+    assert_eq!(by_pools, counts(1, 0));
+    assert_eq!(pools_lines, ["fixes#1 is free for build"]);
+    assert_eq!(by_pools, by_hand);
+    assert_eq!(pools_lines, hand_lines);
+}
+
+// The health step's and the alert sync's reads of the fix queue read a record the pools write.
+#[test]
+fn a_record_the_pools_write_gives_its_ended_and_fix_items() {
+    use bongos_pools_model::ItemState;
+    let mut done = fix(1, &[], &[]);
+    done.state = ItemState::Done;
+    let body = pools_body(&[(None, done), (Some("hosted-build-1"), fix(2, &[], &[]))]);
+
+    let ended = crate::pass_seams::ended_items_of(&body).unwrap();
+    let fixes = crate::pass_seams::fix_items_of(&body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![bongos_hosted::health::EndedItem {
+            name: "fixes#1".to_string(),
+            evidence: Vec::new(),
+        }]
+    );
+    let names: Vec<(String, ItemState)> = fixes
+        .into_iter()
+        .map(|item| (item.name, item.state))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("fixes#1".to_string(), ItemState::Done),
+            ("fixes#2".to_string(), ItemState::Open),
+        ]
+    );
+}
+
+// A queue record without its `sequence` is not a record the pools write: it is skipped with the
+// line of any record that cannot be read, and counts and holds nothing.
+#[test]
+fn a_queue_record_missing_its_sequence_is_skipped_and_reported() {
+    let project = links_project(true);
+    let b = id_of(&project.1, "b");
+    let mut body: toml::Table = toml::from_str(
+        &fixes_records(&[(None, fix(1, &[(b.as_str(), "b")], &[]))])
+            [&RecordKey::Queue("fixes".into())]
+            .body,
+    )
+    .unwrap();
+    body.remove("sequence");
+    let body = toml::to_string(&body).unwrap();
+    let records = body_records(body.clone());
+
+    let (skipped, lines) = explained(project, &["fixes"], &records);
+
+    assert_eq!(skipped, counts(1, 1), "as with no record: b is not held");
+    assert_eq!(
+        lines,
+        ["queue fixes: its record could not be read and is skipped: missing field `sequence`"]
+    );
+    assert_eq!(
+        crate::pass_seams::ended_items_of(&body),
+        Err("missing field `sequence`".to_string())
+    );
+    assert!(crate::pass_seams::fix_items_of(&body).is_err());
+}
+
+// Of a free fix and a taken one (with a holder), only the free one is counted and named free.
+#[test]
+fn a_taken_fix_is_never_free_beside_a_free_one() {
+    let records = fixes_records(&[
+        (Some("hosted-build-1"), fix(1, &[], &[])),
+        (None, fix(2, &[], &[])),
+    ]);
+
+    let (counted, lines) = explained(links_project(false), &["fixes"], &records);
+
+    assert_eq!(counted, counts(1, 0));
+    assert_eq!(lines, ["fixes#2 is free for build"]);
+}
+
 // A kind whose `pulls` does not name the queue gets no work item for its fix, even with the queue
 // read for another kind.
 #[test]

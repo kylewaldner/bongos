@@ -44,8 +44,7 @@ use gpui::App;
 
 pub use job_verbs::{clear_pause_from_window, evidence_from_window, release_from_window};
 pub use pass_queues::{
-    HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
-    queue_fixes,
+    HostedQueues, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain, queue_fixes,
 };
 pub use pass_seams::{
     CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, PassState,
