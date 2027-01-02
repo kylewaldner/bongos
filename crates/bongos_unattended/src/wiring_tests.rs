@@ -347,7 +347,7 @@ fn a_taken_default_does_not_halt_a_hosted_run_but_a_stop_list_hit_does(cx: &mut 
     let source = FixedGateRules::new(GateRules::Read(Vec::new()));
     linked
         .engine
-        .lifecycle()
+        .test_lifecycle()
         .runtime_mut()
         .set_gate_rules(Box::new(source.clone()));
     let github = FakeSystem::github();
@@ -357,13 +357,13 @@ fn a_taken_default_does_not_halt_a_hosted_run_but_a_stop_list_hit_does(cx: &mut 
     linked.drive(cx);
     assert_eq!(linked.status(&asking), RunStatus::WaitingOnYou);
     assert_eq!(linked.open_gates(&asking).len(), 1);
-    let state = linked.engine.lifecycle().state(&asking).unwrap();
+    let state = linked.engine.read(|view| view.state(&asking)).unwrap();
     let dir = TempDir::new().unwrap();
     let mut halts = FakeHalts::default();
     let log = DeferredLog::of_run_dir(dir.path());
     on_change(&github, &asking, &log, &state, &[], &mut halts, at()).unwrap();
     assert_eq!(halts.halts.as_slice(), std::slice::from_ref(&asking));
-    linked.engine.lifecycle().cancel(&asking).unwrap();
+    linked.engine.test_lifecycle().cancel(&asking).unwrap();
     linked.drive(cx);
 
     // The setting is on: the wiring switches the engine and the gate closes by policy.
@@ -376,7 +376,7 @@ fn a_taken_default_does_not_halt_a_hosted_run_but_a_stop_list_hit_does(cx: &mut 
     linked.drive(cx);
     assert!(linked.open_gates(&hosted).is_empty());
     assert_ne!(linked.status(&hosted), RunStatus::WaitingOnYou);
-    let state = linked.engine.lifecycle().state(&hosted).unwrap();
+    let state = linked.engine.read(|view| view.state(&hosted)).unwrap();
     assert!(state.blocked.is_empty());
     assert!(!state.decisions.is_empty(), "a taken default is recorded");
     let dir = TempDir::new().unwrap();

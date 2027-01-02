@@ -686,14 +686,13 @@ fn store_of_run(run: &str, cx: &App) -> Option<(ProjectRepo, DecisionStore)> {
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .collect();
-    let lifecycle = engine.lifecycle();
-    let repo = repos.into_iter().find(|repo| {
-        lifecycle
-            .runs_under(&repo.location().files)
-            .iter()
-            .any(|id| id == run)
+    let repo = engine.read(|view| {
+        repos.into_iter().find(|repo| {
+            view.runs_under(&repo.location().files)
+                .iter()
+                .any(|id| id == run)
+        })
     })?;
-    drop(lifecycle);
     let store = DecisionStore::for_repo(&repo)?;
     Some((repo, store))
 }

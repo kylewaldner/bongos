@@ -936,14 +936,12 @@ fn rebuild_run_rows(run: &str, cx: &mut App) -> Option<String> {
     let engine = cx.try_global::<WorkflowEngine>().cloned()?;
     let project = engine.run_project_id(run)?;
     let ledger = ledger_of(&project, cx)?;
-    let (record, state, attempt) = {
-        let lifecycle = engine.lifecycle();
-        let (Some(record), Some(state)) = (lifecycle.record(run).cloned(), lifecycle.state(run))
-        else {
+    let (record, state, attempt) = engine.read(|view| {
+        let (Some(record), Some(state)) = (view.record(run).cloned(), view.state(run)) else {
             return None;
         };
-        (record, state, lifecycle.current_attempt_dir(run))
-    };
+        Some((record, state, view.current_attempt_dir(run)))
+    })?;
     let (events, logs) = match &attempt {
         Some(attempt) => (read_events(attempt), policy_logs(attempt, &state)),
         None => (Vec::new(), BTreeMap::new()),
@@ -1030,7 +1028,7 @@ fn rebuild_project(project: &str, cx: &mut App) {
     ) else {
         return;
     };
-    let runs = engine.lifecycle().runs_under(&repo.location().files);
+    let runs = engine.read(|view| view.runs_under(&repo.location().files));
     for run in runs {
         run_changed(&run, cx);
     }

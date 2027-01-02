@@ -84,7 +84,7 @@ impl Global for Pending {}
 
 /// The answer of a finished run's one node: its `answer` output.
 fn answer_of(engine: &WorkflowEngine, run: &str) -> Option<String> {
-    let state = engine.lifecycle().shown(run)?.into_state();
+    let state = engine.read(|view| view.shown(run).map(|shown| shown.into_state()))?;
     let result = state
         .finished
         .iter()
@@ -107,8 +107,7 @@ fn ended(engine: &WorkflowEngine, run: &str, status: RunStatus) -> Ended {
         RunStatus::Cancelled => Ended::Failed("the report's run was cancelled".to_string()),
         _ => {
             let detail = engine
-                .lifecycle()
-                .state(run)
+                .read(|view| view.state(run))
                 .and_then(|state| state.ended)
                 .and_then(|(_, failure)| failure)
                 .map(|failure| failure.detail)
@@ -176,7 +175,7 @@ pub fn run_report(project: &str, hours: Option<i64>, cx: &mut App) -> Task<Resul
     let (sender, receiver) = oneshot::channel();
     waiting.borrow_mut().insert(run.clone(), sender);
     // A run that ended before it was waited for.
-    if let Some(status) = engine.lifecycle().status(&run).filter(|status| {
+    if let Some(status) = engine.read(|view| view.status(&run)).filter(|status| {
         matches!(
             status,
             RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
