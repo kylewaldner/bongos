@@ -104,6 +104,12 @@ pub struct StopExtra {
     /// How many failing test lines were left out of `tests`.
     #[serde(default)]
     pub tests_more: u32,
+    /// The task branch the run left behind, when it left one; never part of the signature.
+    #[serde(default)]
+    pub branch: Option<bongos_pools_model::queue::TaskBranch>,
+    /// The output of the failing checks node, scrubbed; never part of the signature.
+    #[serde(default)]
+    pub failing_output: Option<String>,
 }
 
 impl StopExtra {

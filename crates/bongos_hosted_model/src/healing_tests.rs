@@ -313,3 +313,23 @@ fn a_long_test_line_is_cut() {
     let (short, _) = cap_tests(["x".repeat(TEST_LINE_CHARS)]);
     assert_eq!(short[0].len(), TEST_LINE_CHARS);
 }
+
+#[test]
+fn signature_ignores_branch_and_output() {
+    let base = plain();
+    let with = StopFacts {
+        extra: StopExtra {
+            branch: Some(bongos_pools_model::queue::TaskBranch {
+                task: "build".into(),
+                branch: "bongos/build".into(),
+                tip: "abc".into(),
+                ..Default::default()
+            }),
+            failing_output: Some("error: boom".into()),
+            ..StopExtra::default()
+        },
+        ..plain()
+    };
+    assert!(!with.extra.is_empty());
+    assert_eq!(base.signature(), with.signature());
+}

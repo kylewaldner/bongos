@@ -2238,8 +2238,13 @@ mod stop_facts {
 
     #[test]
     fn a_definition_failure_gives_its_facts() {
-        let facts =
-            stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid), None).unwrap();
+        let facts = stop_facts_of(
+            "task-1",
+            &failed(FailureReason::NodeOutputInvalid),
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(facts.run.as_deref(), Some(RUN));
         assert_eq!(facts.workflow.as_deref(), Some("ship"));
         assert_eq!(facts.task.as_deref(), Some("task-1"));
@@ -2258,7 +2263,7 @@ mod stop_facts {
 
     #[test]
     fn a_third_fix_round_gives_its_facts() {
-        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None), None).unwrap();
+        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None), None, None).unwrap();
         assert_eq!(
             facts.source,
             StopSource::Deferred {
@@ -2272,16 +2277,22 @@ mod stop_facts {
 
     #[test]
     fn a_missing_secret_is_for_a_person() {
-        let facts = stop_facts_of("task-1", &blocked("secret", None), None).unwrap();
+        let facts = stop_facts_of("task-1", &blocked("secret", None), None, None).unwrap();
         assert_eq!(facts.person_must_act(false), Some("a secret or a purchase"));
-        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret), None).unwrap();
+        let named =
+            stop_facts_of("task-1", &failed(FailureReason::MissingSecret), None, None).unwrap();
         assert_eq!(named.person_must_act(false), Some("a secret or a purchase"));
     }
 
     #[test]
     fn a_question_with_no_default_is_for_a_person() {
-        let facts =
-            stop_facts_of("task-1", &blocked("question-with-no-default", None), None).unwrap();
+        let facts = stop_facts_of(
+            "task-1",
+            &blocked("question-with-no-default", None),
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             facts.person_must_act(false),
             Some("an approval, a gate or a question with no default")
@@ -2298,7 +2309,7 @@ mod stop_facts {
             FailureReason::Overrun,
         ] {
             assert_eq!(
-                stop_facts_of("task-1", &failed(reason), None),
+                stop_facts_of("task-1", &failed(reason), None, None),
                 None,
                 "{reason}"
             );
@@ -2312,7 +2323,98 @@ mod stop_facts {
             workflow: "ship".to_string(),
             state: RunState::default(),
         };
-        assert_eq!(stop_facts_of("task-1", &last, None), None);
+        assert_eq!(stop_facts_of("task-1", &last, None, None), None);
+    }
+
+    fn failing_checks_last() -> LastRunRead {
+        let mut last = failed(FailureReason::NodeOutputInvalid);
+        last.state.ended = Some((
+            EndState::Failed,
+            Some(Failure::new(
+                FailureReason::NodeOutputInvalid,
+                Some(NodeKey::new("check", 1)),
+                "",
+            )),
+        ));
+        last.state
+            .finished
+            .push(bongos_workflow_model::record::FinishedNode {
+                key: NodeKey::new("check", 1),
+                try_number: 1,
+                result: Some(serde_json::json!({
+                    "verdict": "fail",
+                    "failing_output": "error: hunter2 broke",
+                })),
+                failure: None,
+                cost_usd: 0.0,
+                turns: None,
+                elapsed_ms: 0,
+                session_id: None,
+                tokens: None,
+                stop: Default::default(),
+                had_start: true,
+            });
+        last
+    }
+
+    fn given(tip: Option<&str>) -> crate::github_host::GivenBranch {
+        crate::github_host::GivenBranch {
+            branch: "bongos/task-1".to_string(),
+            base: Some("main".to_string()),
+            given: bongos_work_engine::branch_sync::GivenBack {
+                pushed: bongos_work_engine::branch_sync::Pushed::Pushed,
+                tip: tip.map(str::to_string),
+                snapshot: Some("snap1".to_string()),
+            },
+        }
+    }
+
+    #[test]
+    fn stop_facts_of_fills_branch_tip_snapshot_node() {
+        let scrub = bongos_hosted::evidence::Scrub::new(["hunter2"], Vec::<String>::new(), None);
+        let last = failing_checks_last();
+        let facts =
+            stop_facts_of("task-1", &last, Some(&scrub), Some(&given(Some("tip1")))).unwrap();
+        assert_eq!(
+            facts.extra.branch,
+            Some(bongos_pools_model::queue::TaskBranch {
+                task: "task-1".to_string(),
+                branch: "bongos/task-1".to_string(),
+                base: Some("main".to_string()),
+                tip: "tip1".to_string(),
+                snapshot: Some("snap1".to_string()),
+                node: Some("check".to_string()),
+                run: RUN.to_string(),
+                discarded: None,
+            })
+        );
+        let output = facts.extra.failing_output.unwrap();
+        assert!(
+            output.contains("broke") && !output.contains("hunter2"),
+            "{output}"
+        );
+        // Without a scrub the output is not filed.
+        let plain = stop_facts_of("task-1", &last, None, Some(&given(Some("tip1")))).unwrap();
+        assert_eq!(plain.extra.failing_output, None);
+        assert!(plain.extra.branch.is_some());
+    }
+
+    #[test]
+    fn stop_without_branch_is_as_today() {
+        let last = failing_checks_last();
+        let today = stop_facts_of("task-1", &last, None, None).unwrap();
+        assert_eq!(today.extra.branch, None);
+        assert_eq!(today.extra.failing_output, None);
+        // A give-back with no tip names no branch.
+        let no_tip = stop_facts_of("task-1", &last, None, Some(&given(None))).unwrap();
+        assert_eq!(no_tip, today);
+        // Old stored facts, with neither new field, still read.
+        let old = r#"{"run":"r","workflow":"w","task":"t","reason":"x","class":"task",
+            "source":"halt","evidence":null,"extra":{"subject":"s","tests":["a"],"tests_more":1}}"#;
+        let old: bongos_hosted_model::healing::StopFacts = serde_json::from_str(old).unwrap();
+        assert_eq!(old.extra.branch, None);
+        assert_eq!(old.extra.failing_output, None);
+        assert_eq!(old.extra.tests, vec!["a".to_string()]);
     }
 }
 
