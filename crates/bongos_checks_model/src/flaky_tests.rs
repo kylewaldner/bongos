@@ -277,8 +277,14 @@ fn changed_by_branch_matches_the_module_file() {
     let crate_file = keys(&["crates/x/src/billing/invoice.rs"]);
     assert!(changed_by_branch("billing::invoice::totals", &crate_file));
     assert!(changed_by_branch("billing::invoice", &crate_file));
-    assert!(changed_by_branch("billing::invoice::tests::totals", &crate_file));
-    assert!(!changed_by_branch("billing::receipt::tests::totals", &crate_file));
+    assert!(changed_by_branch(
+        "billing::invoice::tests::totals",
+        &crate_file
+    ));
+    assert!(!changed_by_branch(
+        "billing::receipt::tests::totals",
+        &crate_file
+    ));
     assert!(!changed_by_branch("billing::receipt::totals", &crate_file));
     let tests_file = keys(&["crates/bongos_checks/src/flaky_run_tests.rs"]);
     assert!(changed_by_branch("flaky_run_tests::foo", &tests_file));
