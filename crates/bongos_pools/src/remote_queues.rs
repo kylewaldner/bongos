@@ -272,6 +272,59 @@ pub(crate) fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
     None
 }
 
+/// How long a settled item of the self-healing fix queue is kept: 7 days.
+pub const SETTLED_KEEP_SECONDS: u64 = 7 * 24 * 3600;
+
+/// For each item of `record`, in order, whether it is due for removal at `now`: done or closed,
+/// not held, ended (a stamp that parses) at least `keep_seconds` ago, and not owed a needs-you
+/// item. Only whole settled repair chains go: an item that is the subject of a kept item, or whose
+/// chain root is kept, stays.
+fn prunable(record: &QueueRecord, now: UnixSeconds, keep_seconds: u64) -> Vec<bool> {
+    let cutoff = i64::try_from(now.saturating_sub(keep_seconds)).unwrap_or(i64::MAX);
+    let mut due: Vec<bool> = record
+        .items
+        .iter()
+        .map(|remote| {
+            let item = &remote.item;
+            matches!(item.state, ItemState::Done | ItemState::Closed)
+                && remote.holder.is_none()
+                && item
+                    .ended
+                    .as_ref()
+                    .and_then(|ended| crate::triggers::parse_stamp(&ended.at))
+                    .is_some_and(|at| at.timestamp() <= cutoff)
+                && !record.needs_you.contains(&item.id)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for index in 0..due.len() {
+            if !due[index] {
+                continue;
+            }
+            let item = &record.items[index].item;
+            let subject_of_kept = record.items.iter().enumerate().any(|(other, remote)| {
+                !due[other]
+                    && remote.item.queue == item.queue
+                    && remote
+                        .item
+                        .healing
+                        .as_ref()
+                        .and_then(|healing| healing.subject.as_ref())
+                        == Some(&item.id)
+            });
+            let root_kept = root_index(record, item).is_some_and(|root| !due[root]);
+            if subject_of_kept || root_kept {
+                due[index] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return due;
+        }
+    }
+}
+
 /// The diagnosis reason `item` exhausted with when a diagnosis blamed something (a park): it
 /// waits for a person or a retry round, and files no repair. `None` for any other exhaustion.
 fn parked(item: &Item) -> Option<&ExhaustReason> {
@@ -1196,6 +1249,39 @@ impl RemoteQueueStore {
             }
         }
         Ok(deleted)
+    }
+
+    /// Removes from `queue` the settled items that ended at least `keep_seconds` ago, and
+    /// answers how many it removed ([`prunable`] says which): nothing is written when none is
+    /// due. The tasks the removed fixes still hold are released first.
+    pub async fn prune_settled(&self, queue: &str, keep_seconds: u64) -> Result<usize> {
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let record = record_in(&fresh, &key)?;
+        let now = self.now_seconds();
+        let due: Vec<Item> = prunable(&record, now, keep_seconds)
+            .into_iter()
+            .zip(&record.items)
+            .filter_map(|(prune, remote)| prune.then(|| remote.item.clone()))
+            .collect();
+        if due.is_empty() {
+            return Ok(0);
+        }
+        self.release_held_of(&due).await;
+        let pruned = self
+            .change(queue, "pruning", |record| {
+                let drop = prunable(record, now, keep_seconds);
+                let count = drop.iter().filter(|prune| **prune).count();
+                let mut flags = drop.into_iter();
+                record.items.retain(|_| !flags.next().unwrap_or(false));
+                Ok((count > 0).then_some(count))
+            })
+            .await?;
+        Ok(pruned.unwrap_or(0))
     }
 
     /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on

@@ -1000,10 +1000,11 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
     /// parked roots into the declared queues.
     fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, bongos_hosted::health::WriteError> {
         if !self.self_healing.retries_on() {
+            self.prune_fix_queue();
             return Ok(Vec::new());
         }
         let own_release = crate::remote_queues::own_release();
-        smol::block_on(crate::hosted_retries::sweep(
+        let swept = smol::block_on(crate::hosted_retries::sweep(
             &self.store,
             &self.decls,
             self.definitions.as_ref(),
@@ -1011,7 +1012,29 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
             own_release.as_deref(),
             now,
         ))
-        .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")))
+        .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")));
+        self.prune_fix_queue();
+        swept
+    }
+}
+
+impl PassItemGiveBack {
+    /// Removes the settled items of the self-healing fix queue that ended more than
+    /// [`crate::remote_queues::SETTLED_KEEP_SECONDS`] ago; a failure is logged and leaves the
+    /// sweep as it was.
+    fn prune_fix_queue(&self) {
+        let Some(queue) = fix_pass_queue(&self.self_healing) else {
+            return;
+        };
+        let pruned = smol::block_on(
+            self.store
+                .prune_settled(&queue, crate::remote_queues::SETTLED_KEEP_SECONDS),
+        );
+        match pruned {
+            Ok(0) => {}
+            Ok(count) => log::info!("queues: pruned {count} settled items of queue {queue}"),
+            Err(error) => log::warn!("queues: pruning the settled items of {queue}: {error:#}"),
+        }
     }
 }
 

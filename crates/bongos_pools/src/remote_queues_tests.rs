@@ -2447,3 +2447,194 @@ async fn a_failed_swap_under_retries_writes_no_retry_record(_cx: &mut TestAppCon
     assert_eq!(retry_of(&remote, "id-1"), None);
     assert!(record.needs_you.is_empty());
 }
+
+const DAY: u64 = 24 * 3600;
+
+/// Enqueues `id` and makes it `state` by hand, repairing `subject` when given; a done or closed
+/// one ended `ended_ago` seconds before the clock's now.
+async fn put_settled(
+    desk: &RemoteQueueStore,
+    clock: &Clock,
+    id: &str,
+    state: ItemState,
+    subject: Option<&str>,
+    ended_ago: u64,
+) {
+    desk.enqueue(QUEUE, id, fields(id), "kim").await.unwrap();
+    let at = crate::triggers::stamp(
+        &chrono::DateTime::<chrono::Utc>::from_timestamp(
+            i64::try_from(clock.seconds() - ended_ago).unwrap(),
+            0,
+        )
+        .unwrap(),
+    );
+    desk.change_items(QUEUE, "setting up", |items| {
+        let item = items.iter_mut().find(|item| item.id == id).unwrap();
+        item.state = state;
+        item.healing = subject.map(|subject| Healing {
+            depth: 2,
+            subject: Some(subject.to_string()),
+            ..Healing::default()
+        });
+        item.ended = matches!(state, ItemState::Done | ItemState::Closed).then(|| {
+            bongos_pools_model::Ended {
+                by: "queues".to_string(),
+                at: at.clone(),
+                why: "run r-1 succeeded".to_string(),
+            }
+        });
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+}
+
+fn ids(remote: &FakeRemote) -> Vec<String> {
+    record(remote)
+        .unwrap()
+        .items
+        .iter()
+        .map(|remote| remote.item.id.clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn prune_settled_removes_done_and_closed_items_settled_eight_days_ago(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "old-done", ItemState::Done, None, 8 * DAY).await;
+    put_settled(&desk, &clock, "keep-open", ItemState::Open, None, 0).await;
+    put_settled(
+        &desk,
+        &clock,
+        "old-closed",
+        ItemState::Closed,
+        None,
+        8 * DAY,
+    )
+    .await;
+    put_settled(&desk, &clock, "keep-last", ItemState::Open, None, 0).await;
+    let before = record(&remote).unwrap();
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 2);
+
+    let after = record(&remote).unwrap();
+    assert_eq!(ids(&remote), ["keep-open", "keep-last"]);
+    assert_eq!(
+        after.items,
+        [before.items[1].clone(), before.items[3].clone()]
+    );
+    assert_eq!(after.sequence, before.sequence + 1);
+}
+
+#[gpui::test]
+async fn prune_settled_keeps_done_and_closed_items_settled_six_days_ago(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "recent-done", ItemState::Done, None, 6 * DAY).await;
+    put_settled(
+        &desk,
+        &clock,
+        "recent-closed",
+        ItemState::Closed,
+        None,
+        6 * DAY,
+    )
+    .await;
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 0);
+    assert_eq!(ids(&remote), ["recent-done", "recent-closed"]);
+
+    clock.advance(2 * DAY);
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 2);
+    assert!(ids(&remote).is_empty());
+}
+
+#[gpui::test]
+async fn prune_settled_keeps_open_claimed_and_exhausted_items_however_old(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "open", ItemState::Open, None, 0).await;
+    put_settled(&desk, &clock, "claimed", ItemState::Open, None, 0).await;
+    put_settled(&desk, &clock, "exhausted", ItemState::Exhausted, None, 0).await;
+    put_settled(&desk, &clock, "gone", ItemState::Done, None, 30 * DAY).await;
+    desk.take_where(
+        QUEUE,
+        ClaimBy::Lane("build-1".to_string()),
+        "run-1",
+        |item| item.id == "claimed",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    clock.advance(30 * DAY);
+    let kept = record(&remote).unwrap().items;
+    assert_eq!(kept[1].item.state, ItemState::Claimed);
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 1);
+
+    let after = record(&remote).unwrap().items;
+    assert_eq!(after, [kept[0].clone(), kept[1].clone(), kept[2].clone()]);
+}
+
+#[gpui::test]
+async fn prune_settled_keeps_a_settled_repair_whose_chain_root_is_kept(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "root", ItemState::Exhausted, None, 0).await;
+    put_settled(
+        &desk,
+        &clock,
+        "repair",
+        ItemState::Done,
+        Some("root"),
+        9 * DAY,
+    )
+    .await;
+    put_settled(&desk, &clock, "old-root", ItemState::Closed, None, 9 * DAY).await;
+    put_settled(
+        &desk,
+        &clock,
+        "old-repair",
+        ItemState::Done,
+        Some("old-root"),
+        9 * DAY,
+    )
+    .await;
+    put_settled(&desk, &clock, "new-root", ItemState::Done, None, DAY).await;
+    put_settled(
+        &desk,
+        &clock,
+        "new-repair",
+        ItemState::Done,
+        Some("new-root"),
+        9 * DAY,
+    )
+    .await;
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 2);
+
+    assert_eq!(ids(&remote), ["root", "repair", "new-root", "new-repair"]);
+}
+
+#[gpui::test]
+async fn prune_settled_with_nothing_due_writes_nothing(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    put_settled(&desk, &clock, "open", ItemState::Open, None, 0).await;
+    put_settled(&desk, &clock, "recent", ItemState::Done, None, DAY).await;
+    let before = record(&remote).unwrap();
+
+    assert_eq!(desk.prune_settled(QUEUE, 7 * DAY).await.unwrap(), 0);
+
+    assert_eq!(record(&remote).unwrap(), before);
+}
