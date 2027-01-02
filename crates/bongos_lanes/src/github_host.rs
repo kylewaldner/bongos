@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ::settings::Settings as _;
-use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
+use anyhow::{Context as _, Result, bail};
+use bongos_forge::{CallOptions, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
     PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored,
@@ -37,13 +37,10 @@ use bongos_hosted::evidence::{
     Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
     build as build_evidence, evidence_name,
 };
-use bongos_hosted::finish::{
-    Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
-};
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded};
 use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
 use bongos_hosted::progress::{
-    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
+    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress,
 };
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::triggers::HostedTriggers;
@@ -52,8 +49,7 @@ use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
 use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
-use bongos_hosted_model::note::{EndClass, HostedRun};
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::Progress;
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo, SharedWrites};
@@ -69,9 +65,8 @@ use bongos_workflow_model::FailureReason;
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
-use crate::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority, file_at};
+use crate::hosted_support::file_at;
 
-mod give_back;
 mod hosted_hooks;
 mod pass_queues;
 mod pass_seams;
@@ -79,11 +74,6 @@ mod plan;
 mod settings;
 mod writers;
 
-pub use give_back::{give_back, last_runs_of};
-#[cfg(any(test, feature = "test-support"))]
-pub use give_back::{give_back_over, record_changed_over};
-#[cfg(any(test, feature = "test-support"))]
-pub use give_back::{kept_halted, write_changed_record, write_pause_on};
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
     ItemGiveBackFactory, ItemGiveBackRequest, PassHolds, PassHoldsFactory, PassHoldsRequest,

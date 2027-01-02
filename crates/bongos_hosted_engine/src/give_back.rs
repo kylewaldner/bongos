@@ -1,4 +1,27 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
+use bongos_hosted::evidence::Scrub;
+use bongos_hosted::finish::{
+    Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
+};
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted::progress::cancel_name;
+use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
+use bongos_hosted_model::note::{EndClass, HostedRun};
+use bongos_lanes::github_host::{
+    GiveBackEvidence, LastRunRead, ambient_actions_options, changed_records_on, evidence_now,
+    evidence_source_of, hosted_read_async, hosted_settings_shown, in_transaction, kind_of_engine,
+    process_evidence_writer, process_scrub, stop_facts_of, stop_sink, stop_triggers, tests_scrub,
+    unix_now,
+};
+use bongos_lanes::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority};
+use bongos_project_repo::ProjectRepo;
+use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
+use gpui::{App, Task};
+use serde_json::{Value, json};
 
 /// What `github give-back` is asked: who calls it and how the job ended.
 struct GiveBackAsk {
@@ -88,9 +111,9 @@ pub fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead>
 /// The state a halted or deferred job's release keeps: halted, with the owner's prepared commit
 /// and finished work as the engine kept them.
 pub fn kept_halted(
-    kept: Option<&crate::hosted_support::KeptState>,
-) -> crate::hosted_support::KeptState {
-    crate::hosted_support::KeptState {
+    kept: Option<&bongos_lanes::hosted_support::KeptState>,
+) -> bongos_lanes::hosted_support::KeptState {
+    bongos_lanes::hosted_support::KeptState {
         state: bongos_lanes_model::OwnerState::Halted,
         prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
         finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
@@ -111,11 +134,11 @@ struct HostGiveBack {
     ahead: Result<Option<Held>, String>,
     local: Vec<String>,
     targets: BTreeMap<String, PushTarget>,
-    kept: BTreeMap<String, crate::hosted_support::KeptState>,
+    kept: BTreeMap<String, bongos_lanes::hosted_support::KeptState>,
     max_attempts: u32,
     max_limit_ends: u32,
     max_give_backs: u32,
-    waiter: crate::hosted_support::ExecutorWaiter,
+    waiter: bongos_lanes::hosted_support::ExecutorWaiter,
     forge: GhForge,
     call: CallOptions,
     repository: Option<RepoRef>,
@@ -211,7 +234,7 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn halted_unheld(&mut self, task: &str) -> Result<bool, String> {
-        smol::block_on(crate::hosted_support::halted_unheld(
+        smol::block_on(bongos_lanes::hosted_support::halted_unheld(
             self.remote.state.as_ref(),
             &bongos_lanes_model::TaskId::new(task.to_string()),
         ))
@@ -219,7 +242,7 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn hold(&mut self, task: &str, item: &str) -> Result<bool, String> {
-        smol::block_on(crate::hosted_support::hold_halted(
+        smol::block_on(bongos_lanes::hosted_support::hold_halted(
             self.remote.state.as_ref(),
             &bongos_lanes_model::TaskId::new(task.to_string()),
             item,
@@ -246,7 +269,7 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn release_ahead(&mut self, leaf: &str) -> Result<bool, String> {
-        smol::block_on(crate::hosted_support::release_work_ahead(
+        smol::block_on(bongos_lanes::hosted_support::release_work_ahead(
             self.remote.state.as_ref(),
             &self.remote.engine,
             &self.lane,
@@ -302,7 +325,7 @@ impl GiveBackSeams for HostGiveBack {
                     .get(task)
                     .map(|push| (push.target.clone(), push.branch.clone()));
                 let task_name = task.to_string();
-                let tree: crate::hosted_support::TreeOf = std::sync::Arc::new(move || {
+                let tree: bongos_lanes::hosted_support::TreeOf = std::sync::Arc::new(move || {
                     let target = target.clone();
                     let task = task_name.clone();
                     Box::pin(async move {
@@ -351,7 +374,7 @@ impl GiveBackSeams for HostGiveBack {
             }
             Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
         };
-        smol::block_on(crate::hosted_support::release_claim(
+        smol::block_on(bongos_lanes::hosted_support::release_claim(
             self.remote.state.as_ref(),
             &self.remote.engine,
             &self.lane,
@@ -522,19 +545,19 @@ pub fn write_changed_record(
 
 /// The give-back over this host's seams for a claim already read, with no task branch to push
 /// and no forge to ask: what the give-back verb runs, past what it reads from the app.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn give_back_over(
     remote: RemoteAuthority,
     lane: bongos_lanes_model::LaneId,
     held: Result<Option<Held>, String>,
-    kept: BTreeMap<String, crate::hosted_support::KeptState>,
+    kept: BTreeMap<String, bongos_lanes::hosted_support::KeptState>,
     last_runs: BTreeMap<String, LastRunRead>,
     tests_scrub: Option<Scrub>,
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
     triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     evidence: Option<GiveBackEvidence>,
-    waiter: crate::hosted_support::ExecutorWaiter,
+    waiter: bongos_lanes::hosted_support::ExecutorWaiter,
     request: &GiveBackRequest,
 ) -> Result<bongos_hosted::finish::GaveBack, bongos_hosted::finish::GiveBackError> {
     let mut seams = HostGiveBack {
@@ -569,20 +592,20 @@ pub fn give_back_over(
 /// [`GiveBackSeams::record_changed`] over this host's seams for `task`, pushed to `target`'s
 /// `branch`, with the changed-file records on or off: what the give-back asks once the push
 /// succeeded.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn record_changed_over(
     remote: RemoteAuthority,
     task: &str,
     target: bongos_work_engine::branch_sync::SyncTarget,
     branch: &str,
     changed_records: bool,
-    waiter: crate::hosted_support::ExecutorWaiter,
+    waiter: bongos_lanes::hosted_support::ExecutorWaiter,
 ) -> Result<bool, String> {
     let push = PushTarget {
         target,
         branch: branch.to_string(),
         work: None,
-        guard: crate::hosted_support::snapshot_guard_of(None),
+        guard: bongos_lanes::hosted_support::snapshot_guard_of(None),
         base: None,
     };
     let mut seams = HostGiveBack {
@@ -624,13 +647,13 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
         Ok(ask) => ask,
         Err(error) => return Task::ready(Err(error)),
     };
-    let remote = crate::hosted_support::remote_authority(&repo, cx);
-    let runner = crate::hosted_support::EngineScope::current(cx).runner;
+    let remote = bongos_lanes::hosted_support::remote_authority(&repo, cx);
+    let runner = bongos_lanes::hosted_support::EngineScope::current(cx).runner;
     let run = HostedRun::from_env();
     let executor = cx.background_executor().clone();
     let local_state = repo
         .state()
-        .map(|state| state.read(crate::hosted_support::read_pick_state));
+        .map(|state| state.read(bongos_lanes::hosted_support::read_pick_state));
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -654,26 +677,30 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
             None => None,
         };
         let state = local_state.clone().unwrap_or_default();
-        let held =
-            crate::hosted_support::lane_holding(remote.state.as_ref(), &remote.engine, &lane)
-                .await
-                .map_err(|error| error.to_string())
-                .map(|held| {
-                    held.map(|(task, claim)| {
-                        let succeeded = state.owners.get(&task).is_some_and(|owner| {
-                            owner.state == bongos_lanes_model::OwnerState::Done
-                        });
-                        let this_run =
-                            runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
-                        Held {
-                            task: task.0,
-                            usage_ends: claim.note.as_ref().map_or(0, |note| note.usage_ends),
-                            run: claim.run,
-                            this_run,
-                            succeeded,
-                        }
-                    })
-                });
+        let held = bongos_lanes::hosted_support::lane_holding(
+            remote.state.as_ref(),
+            &remote.engine,
+            &lane,
+        )
+        .await
+        .map_err(|error| error.to_string())
+        .map(|held| {
+            held.map(|(task, claim)| {
+                let succeeded = state
+                    .owners
+                    .get(&task)
+                    .is_some_and(|owner| owner.state == bongos_lanes_model::OwnerState::Done);
+                let this_run =
+                    runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                Held {
+                    task: task.0,
+                    usage_ends: claim.note.as_ref().map_or(0, |note| note.usage_ends),
+                    run: claim.run,
+                    this_run,
+                    succeeded,
+                }
+            })
+        });
         let local: Vec<String> = state
             .lanes
             .get(&lane)
@@ -692,23 +719,26 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
             .map(|job| job.run_id.clone());
         // The leaf the lane works ahead of its parent, if any: its branch is pushed and its
         // record released as a task claim is.
-        let ahead =
-            crate::hosted_support::lane_holding_ahead(remote.state.as_ref(), &remote.engine, &lane)
-                .await
-                .map_err(|error| error.to_string())
-                .map(|ahead| {
-                    ahead.map(|(leaf, claim)| {
-                        let this_run =
-                            runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
-                        Held {
-                            task: leaf.0,
-                            run: claim.run,
-                            this_run,
-                            succeeded: false,
-                            usage_ends: 0,
-                        }
-                    })
-                });
+        let ahead = bongos_lanes::hosted_support::lane_holding_ahead(
+            remote.state.as_ref(),
+            &remote.engine,
+            &lane,
+        )
+        .await
+        .map_err(|error| error.to_string())
+        .map(|ahead| {
+            ahead.map(|(leaf, claim)| {
+                let this_run =
+                    runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                Held {
+                    task: leaf.0,
+                    run: claim.run,
+                    this_run,
+                    succeeded: false,
+                    usage_ends: 0,
+                }
+            })
+        });
         let mut tasks = local.clone();
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
@@ -733,12 +763,12 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
                     bongos_lanes_model::from_work_tree(
                         &tree,
                         &project,
-                        &crate::hosted_support::live_facts(&tree, cx),
+                        &bongos_lanes::hosted_support::live_facts(&tree, cx),
                     )
                 });
             for task in &tasks {
                 let id = bongos_lanes_model::TaskId::new(task.clone());
-                if let Some(owner_kept) = crate::hosted_support::KeptState::at_release(
+                if let Some(owner_kept) = bongos_lanes::hosted_support::KeptState::at_release(
                     state.owners.get(&id),
                     graph.as_ref(),
                     &id,
@@ -752,7 +782,7 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
                 };
                 let is_local = local.contains(task);
                 let work = is_local
-                    .then(|| crate::hosted_support::job_work(&lane, cx))
+                    .then(|| bongos_lanes::hosted_support::job_work(&lane, cx))
                     .flatten();
                 let run_dir = local_run.as_deref().filter(|_| is_local).and_then(|run| {
                     let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
@@ -761,16 +791,18 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
                 });
                 let guard = match (&work, local_run.as_deref()) {
                     (Some(_), Some(run)) => {
-                        crate::hosted_support::give_back_guard(run, run_dir.as_deref())
+                        bongos_lanes::hosted_support::give_back_guard(run, run_dir.as_deref())
                     }
                     (Some(_), None) => {
                         log::warn!(
                             "github: a give-back of the lane's job has no run; its snapshot \
                              guards no documents"
                         );
-                        crate::hosted_support::snapshot_guard_of(None)
+                        bongos_lanes::hosted_support::snapshot_guard_of(None)
                     }
-                    (None, _) => crate::hosted_support::snapshot_guard_of(run_dir.as_deref()),
+                    (None, _) => {
+                        bongos_lanes::hosted_support::snapshot_guard_of(run_dir.as_deref())
+                    }
                 };
                 let base = bongos_work_engine::branch_sync::task_default_branch(task, cx);
                 targets.insert(
@@ -819,7 +851,9 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
                 sources,
                 scrub: process_scrub(),
                 now: unix_now(),
-                waiter: Arc::new(crate::hosted_support::ExecutorWaiter::new(executor.clone())),
+                waiter: Arc::new(bongos_lanes::hosted_support::ExecutorWaiter::new(
+                    executor.clone(),
+                )),
             })
         } else {
             None
@@ -845,7 +879,7 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
             max_attempts: settings.timing.max_attempts,
             max_limit_ends: settings.timing.max_limit_ends,
             max_give_backs: settings.timing.max_give_backs,
-            waiter: crate::hosted_support::ExecutorWaiter::new(executor),
+            waiter: bongos_lanes::hosted_support::ExecutorWaiter::new(executor),
             forge: GhForge::new(),
             call: ambient_actions_options(),
             repository: repository.clone(),
