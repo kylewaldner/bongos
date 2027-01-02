@@ -593,8 +593,6 @@ async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
 /// dispatcher pass deletes it ([`assert_inbox_cleared`]). The record's `needs_you` marks are only
 /// the delivery marks of those items, cleared once written.
 fn assert_healed(replay: &Replay, fixes: &[Fix]) {
-    let record = replay.record();
-    assert!(record.needs_you.is_empty(), "every inbox item written");
     for fix in fixes {
         let repair = replay.repair_of(&fix.id);
         assert!(
@@ -613,6 +611,14 @@ fn assert_healed(replay: &Replay, fixes: &[Fix]) {
             "a fix below the repair depth asks nobody"
         );
     }
+    assert_settled(replay, fixes);
+}
+
+/// What holds with or without the inbox items: every needs-you mark written, every item done or
+/// closed with no holder, no task held, each fix rounded once.
+fn assert_settled(replay: &Replay, fixes: &[Fix]) {
+    let record = replay.record();
+    assert!(record.needs_you.is_empty(), "every inbox item written");
     for remote in &record.items {
         assert!(
             matches!(remote.item.state, ItemState::Done | ItemState::Closed),
@@ -749,9 +755,7 @@ async fn a_crash_between_a_fix_done_and_its_task_release_is_released_by_the_next
     );
     assert_eq!(replay.remote.swaps(), swaps);
     assert_inbox_cleared(&replay, &fixes);
-    for fix in &fixes {
-        assert_eq!(held_for(&replay.remote, &fix.task), None, "{}", fix.task);
-    }
+    assert_settled(&replay, &fixes);
 }
 
 #[gpui::test]
