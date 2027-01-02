@@ -57,6 +57,7 @@ pub mod remote;
 pub mod repo_access;
 pub mod repo_trees;
 pub mod reports;
+pub mod run_documents;
 pub mod run_end_checks;
 pub mod run_sections;
 pub mod runner_claude;
@@ -144,6 +145,7 @@ pub fn init(cx: &mut App) {
     landing::register(cx);
     builtin_run::register(cx);
     sandbox_switch::register(cx);
+    present::register(cx);
     engine::init(cx);
 }
 
