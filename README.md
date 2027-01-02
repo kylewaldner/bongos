@@ -2792,13 +2792,15 @@ off every stop, watcher and trigger behaves as before.
 
   `queue` is required with `enabled`. The queue is declared in `definitions/queues/queues.toml` and
   de-duplicates on the stop's signature; the stops it is filed with name the fields `run`,
-  `workflow`, `task`, `reason`, `class`, `evidence`, `run_name`, `failing_tests` and `signature`:
+  `workflow`, `task`, `reason`, `class`, `evidence`, `run_name`, `failing_tests` and `signature`, and
+  a diagnosis (see "Retries" below) files `target`, `reason`, `subject` and `signature`, so the
+  declaration gives `target` and `subject` too and leaves `class` optional:
 
   ```toml
   [[queue]]
   name = "fixes"
   dedupe = "signature"
-  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, signature = { type = "text" } }
+  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text", optional = true }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, target = { type = "text", optional = true }, subject = { type = "text", optional = true }, signature = { type = "text" } }
   ```
 
   The other keys of `[self_healing]`:

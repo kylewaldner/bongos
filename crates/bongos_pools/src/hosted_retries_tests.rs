@@ -1309,6 +1309,22 @@ async fn a_definitions_diagnosis_uses_no_attempt_parks_and_files_one_plain_item(
     assert_eq!(filed_in(&remote, QUEUE).len(), 1);
 }
 
+/// The fix queue as the README declares it.
+const README_FIXES: &str = "[[queue]]\nname = \"fixes\"\ndedupe = \"signature\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\", optional = true }, evidence = { type = \"text\", optional = true }, run_name = { type = \"text\", optional = true }, failing_tests = { type = \"text\", optional = true }, target = { type = \"text\", optional = true }, subject = { type = \"text\", optional = true }, signature = { type = \"text\" } }\n";
+
+#[gpui::test]
+async fn a_fix_queue_declared_as_the_readme_documents_takes_a_diagnosis(_cx: &mut TestAppContext) {
+    let settings = settings();
+    let remote = parked_on(Target::Definitions, &settings);
+
+    let lines = sweep_decls(&remote, &queues(README_FIXES), &settings).await;
+
+    assert_eq!(lines, ["filed the diagnosis of fixes#1 as fixes#3"]);
+    let filed = filed_in(&remote, QUEUE);
+    assert_eq!(filed.len(), 1, "exactly one item");
+    assert_plain_diagnosis(&filed[0], "definitions");
+}
+
 #[gpui::test]
 async fn an_engine_diagnosis_with_no_engine_queue_files_nothing_and_shows_the_target(
     _cx: &mut TestAppContext,
