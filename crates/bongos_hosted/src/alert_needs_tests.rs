@@ -381,6 +381,19 @@ fn alert_needs_other_holds_are_no_need() {
 }
 
 #[test]
+fn alert_needs_a_stated_reset_pause_past_the_limit_is_not_a_need() {
+    let records = Records::new();
+    let settings = settings(false);
+    let mut input = inputs(&records, &settings);
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 3 * 24 * 60,
+        first_seen_age_minutes: settings.timing.max_pause_minutes + 60,
+        stated_reset: true,
+    });
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
 fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
     let records = Records::new();
     let settings = settings(false);
@@ -390,18 +403,21 @@ fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit,
+        stated_reset: false,
     });
     assert!(collect(&input).needs.is_empty(), "within its limit");
 
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 0,
         first_seen_age_minutes: limit + 100,
+        stated_reset: false,
     });
     assert!(collect(&input).needs.is_empty(), "ended");
 
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit + 1,
+        stated_reset: false,
     });
     let collected = collect(&input);
     assert_eq!(
@@ -471,6 +487,7 @@ fn alert_needs_several_needs_at_once_sorted_by_kind_then_subject() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 10,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 5,
+        stated_reset: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -578,6 +595,7 @@ fn alert_needs_automatic_stops_are_never_needs() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 20,
         first_seen_age_minutes: 5,
+        stated_reset: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -972,6 +990,7 @@ fn alert_needs_window_routes_are_on_in_collect_and_named_in_the_body() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 1,
+        stated_reset: false,
     });
     let collected = collect(&input);
     assert_eq!(

@@ -827,7 +827,7 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
         return;
     };
     let limit = input.settings.timing.max_pause_minutes;
-    if pause.ends_in_minutes <= 0 || pause.first_seen_age_minutes <= limit {
+    if pause.ends_in_minutes <= 0 || pause.stated_reset || pause.first_seen_age_minutes <= limit {
         return;
     }
     let ends_at = input
