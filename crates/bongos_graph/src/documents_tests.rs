@@ -1054,7 +1054,7 @@ impl bongos_workflow::project_writes::DocumentsSource for MainSource {
 #[gpui::test]
 async fn a_hosted_document_lands_scrubbed_on_the_remote_main(cx: &mut TestAppContext) {
     use bongos_workflow::builtin_document_write::{ViewWrite, write_in_view};
-    use bongos_workflow::documents_view::{materialize, remove_view};
+    use bongos_workflow::present::documents_view::{materialize, remove_view};
     use bongos_workflow::project_writes::{
         clear_write_filter, set_document_sink, set_write_filter,
     };
