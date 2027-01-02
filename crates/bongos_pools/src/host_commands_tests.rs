@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use crate::broker_tests::{POLL, World, ask, lease, need, pool, watch};
 use crate::host_commands::{
     POOLS_OFF, POOLS_SCHEMA, PoolCommand, QUEUE_ITEMS_SCHEMA, QueueCommand, TRIGGERS_SCHEMA, by_of,
-    pool_reply, queue_reply, settle, trigger_reply,
+    list_reply, pool_reply, queue_reply, settle, trigger_reply,
 };
 use crate::queue_links_tests::{bench, put, source};
 use crate::queues_tests::{FIXES, book, fields, items, queues};
@@ -441,6 +441,30 @@ fn the_payload_the_command_line_sends_is_read() {
         }
     );
     assert!(serde_json::from_value::<QueueCommand>(json!({ "verb": "frob" })).is_err());
+}
+
+// Under a remote authority the list is the record's items, whatever this process's own store holds.
+#[test]
+fn a_list_given_a_remote_record_shows_its_items_and_not_the_stores() {
+    let root = TempDir::new().unwrap();
+    let queues = queues("p", &queue_writer(&root), &book("p", FIXES));
+    push(&queues, "local", None, false);
+    let mut remote = queues.items("fixes").unwrap().remove(0);
+    remote.id = "remote-item".to_string();
+    remote.seq = 7;
+
+    let shown = list_reply(
+        &queues,
+        Some("fixes".to_string()),
+        None,
+        Some(&[remote.clone()]),
+    )
+    .unwrap();
+    assert_eq!(refs(&shown["items"]), ["fixes#7"]);
+    let other = list_reply(&queues, Some("other".to_string()), None, Some(&[remote])).unwrap();
+    assert!(refs(&other["items"]).is_empty());
+    let own = list_reply(&queues, None, None, None).unwrap();
+    assert_eq!(refs(&own["items"]), ["fixes#1"]);
 }
 
 // Close and requeue take `<queue>#<seq>` or an item id; a closed item is open again with no
