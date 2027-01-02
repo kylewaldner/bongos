@@ -63,7 +63,8 @@ use gpui::{App, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
 
-use bongos_lanes::github_host::{PassState, in_transaction, load};
+use crate::plan::load;
+use bongos_lanes::github_host::{PassState, in_transaction};
 use bongos_lanes::hosted_support::LaneProfiles;
 
 /// The folder of the state directory that holds the branch jobs' work directories.

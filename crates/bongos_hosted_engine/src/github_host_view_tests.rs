@@ -404,9 +404,9 @@ fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
 // lane's progress and its fan branches' links show without waiting for a pass.
 #[gpui::test]
 fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAppContext) {
+    use crate::plan::remote_records_with_status;
     use crate::view::desktop_hosted_view;
     use bongos_hosted_model::fan::request_record;
-    use bongos_lanes::github_host::remote_records_with_status;
     use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
     use bongos_project_repo_model::authority::Provenance;
 

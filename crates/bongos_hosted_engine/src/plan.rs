@@ -15,16 +15,17 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_model::ProjectFile;
 use gpui::App;
 
-use super::{
-    HOSTED_FILE, PlanSettings, Records, TRIGGERS_DEFINITIONS_FILE, fix_items_of, project_file_path,
+use bongos_hosted::dispatch::Records;
+use bongos_lanes::github_host::{
+    HOSTED_FILE, PlanSettings, TRIGGERS_DEFINITIONS_FILE, fix_items_of, project_file_path,
     push_branches, records_of, triggers_text_at, unix_now,
 };
-use crate::hosted_support::{LANES_FILE, LANES_FOLDER, file_at};
+use bongos_lanes::hosted_support::{LANES_FILE, LANES_FOLDER, file_at};
 
 /// The profiles of `repo` at `commit` (`definitions/profiles/<slug>/profile.toml`); one that does
 /// not parse is left out, as the profile crate leaves it out ([`load_at`] reads the same files
 /// and parses them in [`plan_from_files`]).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
     Ok(profile_texts_at(repo, commit)
         .await?
@@ -356,7 +357,7 @@ pub async fn read_status_records(
 /// The records the held view reads besides the pass record: every task record of the plan,
 /// `hosted/pause`, `hosted/pause-cleared` and the fix queue's record.
 async fn held_keys(repo: &ProjectRepo, fix_queue: Option<&str>) -> Result<Vec<RecordKey>> {
-    let (lanes, _tree) = crate::hosted_support::load_with_tree(repo.location(), usize::MAX)
+    let (lanes, _tree) = bongos_lanes::hosted_support::load_with_tree(repo.location(), usize::MAX)
         .await
         .context("reading the plan's tasks")?;
     let mut keys = status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()));
@@ -475,7 +476,7 @@ pub fn status_task_keys(
         return Vec::new();
     }
     ids.into_iter()
-        .filter_map(|id| crate::hosted_support::task_key(&id).ok())
+        .filter_map(|id| bongos_lanes::hosted_support::task_key(&id).ok())
         .collect()
 }
 
@@ -624,7 +625,7 @@ pub fn api_limits(cx: &App) -> bongos_hosted::requirements_api::ApiLimits {
 
 #[cfg(test)]
 mod tests {
-    use super::super::push_branches;
+    use bongos_lanes::github_host::push_branches;
 
     #[test]
     fn the_push_branches_are_those_the_push_triggers_watch() {

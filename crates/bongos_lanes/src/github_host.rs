@@ -70,7 +70,6 @@ use crate::hosted_support::file_at;
 mod hosted_hooks;
 mod pass_queues;
 mod pass_seams;
-mod plan;
 mod settings;
 mod writers;
 
@@ -95,15 +94,6 @@ pub use pass_seams::{
     ambient_actions_options, ended_items_of, fix_items_of, health_step, records_of, watchers_step,
     workflow_repository,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use plan::profiles_at;
-pub use plan::{
-    PlanBuildError, api_limits, fan_cap, fix_items_in, held_read, held_view_of, live_counts, load,
-    load_at, max_pause_minutes, plan_from_files, planned_kinds, read_records_with_status,
-    read_status_records,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use plan::{project_workflow_hashes, remote_records_with_status, status_task_keys};
 pub use settings::{
     PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,
     job_budget, job_budget_async, plan_settings, plan_settings_async, watch_hosted_settings,

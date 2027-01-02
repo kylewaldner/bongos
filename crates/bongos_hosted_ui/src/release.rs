@@ -53,7 +53,7 @@ impl ReleaseSource for RepoRelease {
     }
 
     fn held_read(&self) -> Result<HeldView, String> {
-        smol::block_on(bongos_lanes::github_host::held_read(&self.repo))
+        smol::block_on(bongos_hosted_engine::held_read(&self.repo))
             .map_err(|error| format!("reading the tasks kept halted: {error:#}"))
     }
 
