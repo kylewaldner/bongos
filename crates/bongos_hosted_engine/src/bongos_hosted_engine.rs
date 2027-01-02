@@ -23,6 +23,7 @@ mod github_host_settings_tests;
 mod github_host_view_tests;
 #[cfg(test)]
 mod github_host_writers_tests;
+mod give_back;
 mod job_setup;
 mod job_verbs;
 mod pass;

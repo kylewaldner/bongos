@@ -296,8 +296,8 @@ mod person_writes {
     use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
     use serde_json::json;
 
+    use crate::give_back::write_pause_on;
     use crate::job_verbs::{clear_pause_on, payload_acted, release_halted_on};
-    use bongos_lanes::github_host::write_pause_on;
     use bongos_lanes::test_support::FakeRemote;
     use bongos_lanes::test_support::InstantWaiter;
     use bongos_lanes::test_support::fake_remote::{held_halted, task_claim};

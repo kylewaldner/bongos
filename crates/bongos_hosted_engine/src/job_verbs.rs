@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::give_back::last_runs_of;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_hosted::dispatch::PassStore;
 use bongos_hosted::evidence::evidence_name;
@@ -8,7 +9,7 @@ use bongos_hosted::progress::cancel_requested;
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes::github_host::{
     PassState, heal_in_flight, hosted_read_async, hosted_settings_shown, in_transaction,
-    job_budget, last_runs_of, unix_now,
+    job_budget, unix_now,
 };
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;

@@ -139,9 +139,9 @@ mod held_by_fix {
     use bongos_hosted::evidence::Scrub;
     use bongos_workflow_model::record::FinishedNode;
 
+    use crate::give_back::{give_back_over, kept_halted};
     use bongos_lanes::github_host::{
-        EvidenceSource, LastRunRead, evidence_input, give_back_over, kept_halted, scrub_of,
-        tests_scrub_of,
+        EvidenceSource, LastRunRead, evidence_input, scrub_of, tests_scrub_of,
     };
     use bongos_lanes::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
@@ -626,9 +626,8 @@ mod changed_records {
     use gpui::TestAppContext;
     use tempfile::TempDir;
 
-    use bongos_lanes::github_host::{
-        changed_records_on, record_changed_over, set_changed_records, write_changed_record,
-    };
+    use crate::give_back::{record_changed_over, write_changed_record};
+    use bongos_lanes::github_host::{changed_records_on, set_changed_records};
     use bongos_lanes::remote_claims::{ExecutorWaiter, RemoteAuthority};
     use bongos_lanes::test_support::FakeRemote;
     use bongos_lanes::test_support::InstantWaiter;
