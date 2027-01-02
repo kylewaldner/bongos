@@ -728,7 +728,8 @@ fn healing_text(line: &str) -> String {
 #[test]
 fn hosted_self_healing_retry_keys_default_when_absent() {
     let healing = HostedSettings::parse(EXAMPLE).unwrap().self_healing;
-    assert!(!healing.retries);
+    assert!(healing.retries);
+    assert!(!healing.retries_on(), "self-healing itself is off");
     assert_eq!(healing.environment_failures, 5);
     assert_eq!(healing.retry_first_delay_minutes, 60);
     assert_eq!(healing.retry_factor, 2);
@@ -777,16 +778,27 @@ fn hosted_self_healing_retry_keys_parse_and_check_types() {
 }
 
 #[test]
-fn hosted_self_healing_retries_true_is_refused_with_the_exact_message() {
-    let found = errors(&healing_text("retries = true"));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].line, 3);
-    assert_eq!(
-        found[0].message,
-        "self-healing retries are not yet available in this release"
-    );
-    let parsed = HostedSettings::parse(&healing_text("retries = false")).unwrap();
+fn hosted_self_healing_retries_default_on_under_enabled() {
+    let parsed = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"")).unwrap();
+    assert!(parsed.self_healing.retries);
+    assert!(parsed.self_healing.retries_on());
+    let explicit = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"\nretries = true")).unwrap();
+    assert!(explicit.self_healing.retries_on());
+}
+
+#[test]
+fn hosted_self_healing_retries_false_is_honored() {
+    let parsed = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"\nretries = false")).unwrap();
     assert!(!parsed.self_healing.retries);
+    assert!(!parsed.self_healing.retries_on());
+}
+
+#[test]
+fn hosted_self_healing_retries_are_off_while_self_healing_is_off() {
+    let parsed = HostedSettings::parse(&healing_text("retries = true")).unwrap();
+    assert!(!parsed.self_healing.enabled);
+    assert!(!parsed.self_healing.retries_on());
+    assert!(!HostedSettings::parse(EXAMPLE).unwrap().self_healing.retries_on());
 }
 
 #[test]
@@ -803,7 +815,8 @@ fn hosted_an_old_self_healing_table_parses_unchanged_with_the_new_defaults() {
         ..SelfHealing::default()
     };
     assert_eq!(parsed.self_healing, expected);
-    assert!(!parsed.self_healing.retries);
+    assert!(parsed.self_healing.retries);
+    assert!(!parsed.self_healing.retries_on());
 }
 
 #[test]
@@ -815,7 +828,13 @@ fn self_healing_retries_on_needs_enabled_and_retries() {
         ..SelfHealing::default()
     };
     assert!(!retries_only.retries_on());
-    assert!(!SelfHealing::on_for_tests("heals").retries_on());
+    assert!(!retries_only.enabled);
+    assert!(SelfHealing::on_for_tests("heals").retries_on());
+    let retries_off = SelfHealing {
+        retries: false,
+        ..SelfHealing::on_for_tests("heals")
+    };
+    assert!(!retries_off.retries_on());
     assert!(
         SelfHealing::on_for_tests("heals")
             .with_retries()

@@ -376,7 +376,8 @@ pub struct SelfHealing {
     pub evidence_max_kib: u32,
     /// How many stops are kept.
     pub stops_kept: u32,
-    /// Whether failed runs are retried on a schedule; only read while `enabled`.
+    /// Whether failed runs are retried on a schedule; on unless the file sets `retries = false`,
+    /// and only read while `enabled`.
     pub retries: bool,
     /// How many environment failures in a row stop a run for good; at least 1.
     pub environment_failures: u32,
@@ -415,7 +416,7 @@ impl Default for SelfHealing {
             evidence_every_minutes: 10,
             evidence_max_kib: 256,
             stops_kept: 20,
-            retries: false,
+            retries: true,
             environment_failures: 5,
             retry_first_delay_minutes: 60,
             retry_factor: 2,
@@ -430,7 +431,7 @@ impl Default for SelfHealing {
 
 impl SelfHealing {
     /// Self-healing on, filing in `queue`, every other setting at its default. For the tests
-    /// of code that reads the table, since the file itself cannot turn it on yet.
+    /// of code that reads the table.
     pub fn on_for_tests(queue: &str) -> SelfHealing {
         SelfHealing {
             enabled: true,
@@ -439,7 +440,7 @@ impl SelfHealing {
         }
     }
 
-    /// The same settings with retries on. For tests only, since the file cannot turn them on yet.
+    /// The same settings with retries on, whatever they were. For tests.
     pub fn with_retries(self) -> SelfHealing {
         SelfHealing {
             retries: true,
@@ -1420,12 +1421,6 @@ impl HostedSettings {
                     format!("{key} is out of range: it must be {least} to {most}"),
                 );
             }
-        }
-        if healing.retries {
-            problem(
-                &["self_healing.retries"],
-                "self-healing retries are not yet available in this release".to_string(),
-            );
         }
         if self.approvals.unattended && !healing.enabled {
             problem(
