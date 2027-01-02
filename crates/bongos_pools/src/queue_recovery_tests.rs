@@ -2223,7 +2223,10 @@ async fn the_fix_queue_acts_as_repair_only_while_self_healing_is_on(_cx: &mut Te
 
     let off = bongos_hosted_model::SelfHealing::default();
     assert_eq!(crate::queues::RepairRule::from_settings(&off), None);
-    let mut settings = bongos_hosted_model::SelfHealing::on_for_tests("fixes");
+    let mut settings = bongos_hosted_model::SelfHealing {
+        retries: false,
+        ..bongos_hosted_model::SelfHealing::on_for_tests("fixes")
+    };
     assert_eq!(
         crate::queues::RepairRule::from_settings(&settings),
         Some(repair_rule())

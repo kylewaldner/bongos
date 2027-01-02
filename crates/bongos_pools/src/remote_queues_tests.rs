@@ -1955,6 +1955,85 @@ fn with_retry(item: &Item, retry: Retry) -> Item {
     item
 }
 
+/// Makes the taken fix `id-1` of the queue `state`, with a retry record that retried when
+/// `retried` is set, and puts an inbox item for it on the remote.
+async fn settle_for_inbox(
+    remote: &FakeRemote,
+    desk: &RemoteQueueStore,
+    state: ItemState,
+    retried: bool,
+) {
+    desk.change_items(QUEUE, "settling", |items| {
+        items[0].state = state;
+        items[0].claim = None;
+        let healing = items[0].healing.as_mut().unwrap();
+        healing.retry = Some(Retry {
+            retried: retried.then(|| bongos_pools_model::retry::Retried::Release {
+                release: "r2".to_string(),
+                at: "then".to_string(),
+            }),
+            ..diagnosed()
+        });
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    remote.put(
+        crate::remote_queues::needs_you_key("id-1").unwrap(),
+        "needs you",
+    );
+}
+
+#[gpui::test]
+async fn settle_healed_leaves_the_needs_you_item_of_a_fix_that_did_not_heal(
+    _cx: &mut TestAppContext,
+) {
+    for (state, retried) in [(ItemState::Exhausted, true), (ItemState::Done, false)] {
+        let remote = Arc::new(FakeRemote::default());
+        let desk = store(&remote, "desk", &Clock::new());
+        taken_fix(&desk, true, &[]).await;
+        settle_for_inbox(&remote, &desk, state, retried).await;
+
+        assert_eq!(desk.settle_healed(QUEUE).await.unwrap(), 0, "{state:?}");
+
+        assert!(
+            remote
+                .body(&crate::remote_queues::needs_you_key("id-1").unwrap())
+                .is_some(),
+            "{state:?} retried {retried}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_second_settle_healed_pass_reads_the_held_tasks_once_and_writes_nothing(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    taken_fix(&desk, true, &[("t1", true)]).await;
+    put_halted_for(&remote, "t1", "fixes#1");
+    settle_for_inbox(&remote, &desk, ItemState::Done, true).await;
+    let task = task_key(&TaskId::new("t1")).unwrap();
+
+    assert_eq!(desk.settle_healed(QUEUE).await.unwrap(), 1);
+    assert!(released_by_fix(&remote, "t1"));
+    assert_eq!(
+        remote.body(&crate::remote_queues::needs_you_key("id-1").unwrap()),
+        None
+    );
+
+    let swaps = remote.swaps();
+    let reads = remote.reads_of(&task);
+    assert_eq!(desk.settle_healed(QUEUE).await.unwrap(), 0);
+    assert_eq!(remote.swaps(), swaps, "nothing written");
+    assert_eq!(
+        remote.reads_of(&task),
+        reads + 1,
+        "the task is read once, in the batch, and not swapped"
+    );
+}
+
 /// A retry record of an item a diagnosis exhausted.
 fn diagnosed() -> Retry {
     Retry {

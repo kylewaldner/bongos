@@ -36,11 +36,9 @@ const RUN: &str = "6502";
 
 /// The repair rule over `fixes` with retries on (`retries`) or off.
 pub(crate) fn rule(retries: bool) -> RepairRule {
-    let settings = SelfHealing::on_for_tests(QUEUE);
-    let settings = if retries {
-        settings.with_retries()
-    } else {
-        settings
+    let settings = SelfHealing {
+        retries,
+        ..SelfHealing::on_for_tests(QUEUE)
     };
     RepairRule::from_settings(&settings).unwrap()
 }

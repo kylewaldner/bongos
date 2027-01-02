@@ -403,9 +403,10 @@ fn link_target(reference: Option<String>, own: Option<String>) -> Result<LinkTar
     }
 }
 
-/// What `queue list` answers. With links on and a task graph, the items carry their reasons,
-/// planned over `plan_items` (a remote authority's record) or else every item of the project.
-fn list_reply(
+/// What `queue list` answers: the items of `plan_items` (a remote authority's record, read fresh)
+/// or else those of this process's store. With links on and a task graph, the items carry their
+/// reasons, planned over `plan_items` or else every item of the project.
+pub(crate) fn list_reply(
     queues: &Queues,
     queue: Option<String>,
     state: Option<String>,
@@ -413,9 +414,16 @@ fn list_reply(
 ) -> Result<Value> {
     check_state(state.as_deref())?;
     let retry_rounds = queues.retry_rounds();
-    let items = match &queue {
-        Some(queue) => queues.items(queue)?,
-        None => queues.all_items()?,
+    // Under a remote authority the items are the record's, read fresh; this process's own store
+    // holds none of them.
+    let items = match (plan_items, &queue) {
+        (Some(record), queue) => record
+            .iter()
+            .filter(|item| queue.as_ref().is_none_or(|queue| &item.queue == queue))
+            .cloned()
+            .collect(),
+        (None, Some(queue)) => queues.items(queue)?,
+        (None, None) => queues.all_items()?,
     };
     let reasons = match queues.task_graph().filter(|_| queues.links_on()) {
         Some(graph) => Some(match plan_items {
@@ -1123,9 +1131,9 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                 closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }
-        // Under a remote authority the plan is read over the record: one view per queue, and with
-        // a queue that cannot be read, over this store's items.
-        QueueCommand::List { queue, state } if links_on && remote.is_some() => {
+        // Under a remote authority the list is the record's: one view per queue, and with a queue
+        // that cannot be read, this store's items.
+        QueueCommand::List { queue, state } if remote.is_some() => {
             Ok(cx.foreground_executor().spawn(async move {
                 let mut record: Vec<Item> = Vec::new();
                 let mut complete = true;

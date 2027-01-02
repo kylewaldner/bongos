@@ -2792,13 +2792,15 @@ off every stop, watcher and trigger behaves as before.
 
   `queue` is required with `enabled`. The queue is declared in `definitions/queues/queues.toml` and
   de-duplicates on the stop's signature; the stops it is filed with name the fields `run`,
-  `workflow`, `task`, `reason`, `class`, `evidence`, `run_name`, `failing_tests` and `signature`:
+  `workflow`, `task`, `reason`, `class`, `evidence`, `run_name`, `failing_tests` and `signature`, and
+  a diagnosis (see "Retries" below) files `target`, `reason`, `subject` and `signature`, so the
+  declaration gives `target` and `subject` too and leaves `class` optional:
 
   ```toml
   [[queue]]
   name = "fixes"
   dedupe = "signature"
-  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, signature = { type = "text" } }
+  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text", optional = true }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, target = { type = "text", optional = true }, subject = { type = "text", optional = true }, signature = { type = "text" } }
   ```
 
   The other keys of `[self_healing]`:
@@ -2859,6 +2861,70 @@ off every stop, watcher and trigger behaves as before.
   earlier releases do not know. Update every engine of a project's shared remote queue together:
   the PCs and the `bongos-headless` release the hosted jobs install (`[release]` in `project.toml`,
   `release_source` in `github.toml`). Do not let old and new versions of hosts share one queue.
+
+#### Retries of an exhausted fix
+
+With `[self_healing] enabled`, retries are on unless the table sets `retries = false`. They are about
+the fix item of a stop, not the task: an item that runs out of tries is not left for a person at
+once, and a lost runner is never held against a fix.
+
+- **What counts as a try.** A run that lost its runner or was cancelled counts no attempt; it is an
+  environment end, and the item says `attempt N lost its runner`. So do a usage or hosting rate
+  limit, no network, an unreachable remote, a full disk, no worktree and an unavailable MCP server.
+  After `environment_failures` such ends the item is exhausted (`exhausted (environment)`), still
+  with its attempts unused. A job that reaches the provider's time limit, and any failure of the fix
+  itself, counts as a try as before; at the queue's `max_attempts` the item is exhausted
+  (`exhausted (fix)`).
+- **Diagnosis names.** A fix that finds the fault is not its own declares it as a failure of its
+  workflow: the workflow lists the name under `[failure_reasons]` and a program node ends with
+  `{"bongos_failure": "<name>"}`. `diagnosis-definitions` blames the project's definitions and
+  `diagnosis-engine` blames bongos itself. A diagnosis counts no attempt and files no repair: the
+  item is parked (`exhausted (diagnosis)`) and the next dispatcher pass files one item for it. A
+  definitions diagnosis goes to the fix queue, with the fields `target`, `reason` (the diagnosis
+  name), `subject` (the parked item) and `signature`, which is why the declaration above lists
+  `target` and `subject` and leaves `class` optional. An engine diagnosis goes to `engine_queue`;
+  with none set nothing is filed and the parked item shows its target. The same diagnosis never
+  files a second item.
+- **When the item is retried.** The item holds its tasks while it waits. It is opened again, by the
+  dispatcher's pass, when
+  - a newer release of bongos than the one it was exhausted under runs the pass (`retry_on_release`),
+  - the project's definitions changed (`retry_on_definitions`; the tree of `definitions/` decides, so a
+    new commit with the same tree retries nothing), or
+  - its next scheduled round is due: the first `retry_first_delay_minutes` after it was exhausted, each
+    next one `retry_factor` times later, at most `retry_rounds` of them.
+
+  A release or definitions round is started once for a release and tree that were not tried; at most
+  `change_rounds` of them start. A parked item waits for a change only while `retry_on_release` or
+  `retry_on_definitions` is on; with both off it gets scheduled rounds. A round must be
+  run on the release it started under or a newer one. When no round is left the item is spent
+  (`retries spent, waits for a person`).
+- **The keys.**
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `retries` | `true` | retries on, while `enabled` |
+  | `environment_failures` | `5` | environment ends that exhaust an item; at least 1 |
+  | `retry_first_delay_minutes` | `60` | the wait before the first scheduled round; at least 5 |
+  | `retry_factor` | `2` | what each wait is multiplied by, 1 to 10 |
+  | `retry_rounds` | `4` | scheduled rounds one item gets, 0 to 20; 0 schedules none |
+  | `retry_on_release` | `true` | a new release opens an exhausted item again |
+  | `retry_on_definitions` | `true` | changed definitions open an exhausted item again |
+  | `change_rounds` | `8` | rounds a release or definitions change may start, 0 to 50 |
+  | `engine_queue` | none | the queue an engine diagnosis is filed in |
+
+- **The words.** `queue list` (`--json` has them as `healing.retry_text`, and the state itself as
+  `healing.retry`), the needs-you item and the held lines of `github status` and the window say, in
+  this order: `attempt N lost its runner`; `exhausted (fix|environment|diagnosis)`; `exhausted under
+  release X, definitions Y`; then `next retry at <time>, round N of M, or at the next release or
+  definitions change`, `waits for a new release or definitions` (no scheduled round is left or a
+  diagnosis parked it) or `retries spent, waits for a person`. An item opened again says `retried after
+  release X` or `retried after definitions <tree>` (and `runs on release X or newer` while a round is
+  waiting for a release).
+- **Freeing a task.** A person need not wait: `github: release task` in the window, or
+  `bongos github release <task>` on any machine, releases a task held by a fix item, and the next
+  free lane takes it.
+- **Settling.** When a fix ends done, the pass releases every task its chain holds and removes the
+  inbox items of the healed stops, with no step by a person.
 
 #### Unattended approvals
 

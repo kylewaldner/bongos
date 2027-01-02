@@ -221,6 +221,22 @@ pub fn hosted_release(build: bongos_version::Build, version: &str) -> Option<Str
     (build == bongos_version::Build::Release).then(|| version.to_string())
 }
 
+/// The environment variable a debug build reads, in place of the release it lacks, as the release
+/// its hosted retries run under (`X.Y.Z`); a release build never reads it.
+pub const DEV_RELEASE_ENV: &str = "BONGOS_DEV_RELEASE";
+
+/// The release this binary's hosted retries run under: [`hosted_release`] of this binary, and on a
+/// debug build with none the value of [`DEV_RELEASE_ENV`] when it is a release version.
+pub fn own_release() -> Option<String> {
+    let release = hosted_release(bongos_version::build(), bongos_version::version());
+    if release.is_some() || !cfg!(debug_assertions) {
+        return release;
+    }
+    std::env::var(DEV_RELEASE_ENV)
+        .ok()
+        .filter(|value| bongos_pools_model::ReleaseVersion::parse(value).is_some())
+}
+
 /// What an exhaustion is followed under while self-healing's retries are on: what the engine
 /// runs (`under`) and the time now by its clock, in Unix seconds.
 struct RetryContext {
@@ -403,7 +419,7 @@ impl RemoteQueueStore {
             repair: Mutex::new(None),
             item_scrub: Mutex::new(None),
             hosted_run: Mutex::new(None),
-            release: hosted_release(bongos_version::build(), bongos_version::version()),
+            release: own_release(),
             definitions: Mutex::new(None),
         }
     }
@@ -1098,6 +1114,86 @@ impl RemoteQueueStore {
         Ok(written)
     }
 
+    /// Finishes what a crash or a later retry round left undone for the settled fixes of `queue`,
+    /// for a pass to call while self-healing is on: releases the tasks each done or closed fix
+    /// still holds ([`RemoteQueueStore::release_held_tasks`], which changes nothing for a task
+    /// already free), and deletes the needs-you inbox items (`inbox/self-healing-<item id>`) of
+    /// each fix a retry round healed, its own and those of the repairs filed for it. Answers how
+    /// many inbox items were deleted. An item that fails to delete is left for the next pass.
+    pub async fn settle_healed(&self, queue: &str) -> Result<usize> {
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let items: Vec<Item> = record_in(&fresh, &key)?
+            .items
+            .into_iter()
+            .map(|remote| remote.item)
+            .collect();
+        self.release_held_of(&items).await;
+        let mut healed: Vec<&str> = items
+            .iter()
+            .filter(|item| {
+                item.state == ItemState::Done
+                    && item
+                        .healing
+                        .as_ref()
+                        .and_then(|healing| healing.retry.as_ref())
+                        .is_some_and(|retry| retry.retried.is_some())
+            })
+            .map(|item| item.id.as_str())
+            .collect();
+        let mut at = 0;
+        while at < healed.len() {
+            let subject = healed[at];
+            at += 1;
+            for item in &items {
+                let of_subject = item
+                    .healing
+                    .as_ref()
+                    .is_some_and(|healing| healing.subject.as_deref() == Some(subject));
+                if of_subject && !healed.contains(&item.id.as_str()) {
+                    healed.push(item.id.as_str());
+                }
+            }
+        }
+        let keys: Vec<RecordKey> = healed
+            .iter()
+            .filter_map(|id| needs_you_key(id).ok())
+            .collect();
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let found = self
+            .state
+            .read_fresh(&keys)
+            .await
+            .context("reading the needs-you items")?;
+        let mut deleted = 0;
+        for key in keys {
+            let Some(record) = found.get(&key) else {
+                continue;
+            };
+            let write = RecordWrite {
+                key: key.clone(),
+                expected: Some(record.version.clone()),
+                body: None,
+            };
+            match self.state.swap(vec![write]).await {
+                Ok(_) => deleted += 1,
+                // Changed or deleted meanwhile: the next pass looks again.
+                Err(StateError::Contention { .. }) => {}
+                Err(error) => {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("deleting the needs-you item {}", key.ref_name())));
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on
     /// `engine` under run id `run`), in one swap of the record read: `done` makes the item done
     /// (`ended` by `by` with `why`) and releases the tasks it held, otherwise it is open again for
@@ -1173,15 +1269,48 @@ impl RemoteQueueStore {
     /// stopped task it comes before ([`release_held`]). Nothing for any other item. A release that
     /// fails is logged and the item stays settled; the task stays held for a later pass.
     pub async fn release_held_tasks(&self, item: &Item) {
-        if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed) {
-            return;
-        }
-        let name = bongos_pools_model::links::item_name(item);
-        for link in &item.before {
-            if link.kind != LinkKind::Task || !link.stopped {
+        self.release_held_of(std::slice::from_ref(item)).await;
+    }
+
+    /// [`RemoteQueueStore::release_held_tasks`] for many items: the task records of every stopped
+    /// link of the settled self-healing items are read in one batch, and only a task still kept
+    /// halted and held by its item is released, so tasks freed long ago cost no more reads.
+    async fn release_held_of(&self, items: &[Item]) {
+        let mut wanted: Vec<(RecordKey, String, String)> = Vec::new();
+        for item in items {
+            if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed)
+            {
                 continue;
             }
-            let task = TaskId::new(&link.id);
+            let name = bongos_pools_model::links::item_name(item);
+            for link in &item.before {
+                if link.kind != LinkKind::Task || !link.stopped {
+                    continue;
+                }
+                if let Ok(key) = bongos_lanes::remote_claims::task_key(&TaskId::new(&link.id)) {
+                    wanted.push((key, link.id.clone(), name.clone()));
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        let keys: Vec<RecordKey> = wanted.iter().map(|(key, ..)| key.clone()).collect();
+        let found = match self.state.read_fresh(&keys).await {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("queues: reading the tasks held by settled fixes: {error:#}");
+                return;
+            }
+        };
+        for (key, id, name) in wanted {
+            let held = found.get(&key).is_some_and(|record| {
+                bongos_lanes::remote_claims::halted_held_by(&record.body, &name)
+            });
+            if !held {
+                continue;
+            }
+            let task = TaskId::new(&id);
             let released = release_held(
                 self.state.as_ref(),
                 &task,
@@ -1191,10 +1320,7 @@ impl RemoteQueueStore {
             )
             .await;
             if let Err(error) = released {
-                log::warn!(
-                    "queues: releasing task {} held by fix {name}: {error:#}",
-                    link.id
-                );
+                log::warn!("queues: releasing task {id} held by fix {name}: {error:#}");
             }
         }
     }
