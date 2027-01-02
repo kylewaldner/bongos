@@ -21,13 +21,13 @@ use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint
 use futures::executor::block_on;
 use tempfile::TempDir;
 
+use crate::pass_queues::{HostedQueues, graph_with_verdicts, hosted_explain};
 use crate::plan::{profiles_at, project_workflow_hashes};
 use crate::test_support::hosted::{
     GITHUB_AUTHORITY, NoStore, RecordingTriggers, main_commit, project, silent_lane,
 };
 use bongos_lanes::github_host::{
-    HostedQueues, PassHolds, PassWatchRules, graph_with_verdicts, hosted_explain, task_facts,
-    watcher_files_at, with_record_results,
+    PassHolds, PassWatchRules, task_facts, watcher_files_at, with_record_results,
 };
 use bongos_lanes::test_support::FakeRemote;
 

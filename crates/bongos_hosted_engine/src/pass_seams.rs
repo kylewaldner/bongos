@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::pass_queues::QueueView;
 use anyhow::Result;
 use bongos_forge::{CallOptions, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
@@ -13,7 +14,7 @@ use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::triggers::HostedTriggers;
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::plan::HostedPlan;
-use bongos_lanes::github_host::{ItemGiveBack, PassHolds, PassTriggers, PassWatchRules, QueueView};
+use bongos_lanes::github_host::{ItemGiveBack, PassHolds, PassTriggers, PassWatchRules};
 use bongos_project_repo_model::authority::{RecordKey, RecordKind, RetryPolicy};
 use bongos_supervision_model::pass::Thresholds;
 use bongos_supervision_model::watchers::Declaration;

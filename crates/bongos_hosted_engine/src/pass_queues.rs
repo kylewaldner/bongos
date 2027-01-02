@@ -1,4 +1,10 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use bongos_hosted::dispatch::{Records, Stored};
+use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_work_engine::pr_watch;
 
 /// The task graph of `tree` with the pull request `verdicts` laid on: `None` when they change no
 /// result (the graph loaded from the tree is the one to pick over).
@@ -14,7 +20,7 @@ pub fn graph_with_verdicts(
         return None;
     }
     let slug = tree.projects.first()?.slug.clone();
-    let live = crate::hosted_support::live_facts_on_disk(&tree);
+    let live = bongos_lanes::hosted_support::live_facts_on_disk(&tree);
     bongos_lanes_model::from_work_tree(&tree, &slug, &live)
 }
 
@@ -121,7 +127,7 @@ enum PathsCheck<'a> {
     /// The records were read; these are the groups in flight.
     Read {
         groups: &'a [bongos_pools_model::links::GroupInFlight],
-        facts: &'a crate::hosted_support::GraphFacts<'a>,
+        facts: &'a bongos_lanes::hosted_support::GraphFacts<'a>,
     },
 }
 
@@ -153,7 +159,7 @@ fn paths_note(item: &bongos_pools_model::Item, check: &PathsCheck) -> String {
 /// read, and then no record counts.
 fn read_changed(
     records: &Records,
-) -> Result<BTreeMap<bongos_lanes_model::TaskId, crate::hosted_support::Changed>, String> {
+) -> Result<BTreeMap<bongos_lanes_model::TaskId, bongos_lanes::hosted_support::Changed>, String> {
     let mut out = BTreeMap::new();
     let mut found: Vec<(&str, &Stored)> = records
         .iter()
@@ -172,7 +178,7 @@ fn read_changed(
             })?;
         out.insert(
             bongos_lanes_model::TaskId::new(task),
-            crate::hosted_support::Changed {
+            bongos_lanes::hosted_support::Changed {
                 files: record.files,
                 truncated: record.truncated,
             },
@@ -246,7 +252,7 @@ pub fn queue_fixes(
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
     let changed = queues.fix_scope.then(|| read_changed(records));
-    let facts = crate::hosted_support::GraphFacts::new(graph)
+    let facts = bongos_lanes::hosted_support::GraphFacts::new(graph)
         .with_parked(parked)
         .with_moving(moving)
         .with_changed(changed.clone().and_then(Result::ok));
@@ -266,7 +272,7 @@ pub fn queue_fixes(
             facts: &facts,
         },
     };
-    fixes.holds = crate::hosted_support::fix_holds(&plan);
+    fixes.holds = bongos_lanes::hosted_support::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
         let item = &entry.item;
@@ -385,7 +391,7 @@ pub fn assignment_item(
 /// so a lane is started for it; the lane job's own take decides which engine gets it. The fix
 /// lines of each plan are kept in `queues.lines`.
 pub fn hosted_explain(
-    lanes: crate::hosted_support::LoadedLanes,
+    lanes: bongos_lanes::hosted_support::LoadedLanes,
     tree: bongos_work_model::store::WorkTree,
     merged: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
     state: bongos_lanes_model::LanesState,
@@ -410,7 +416,7 @@ pub fn hosted_explain(
         for (key, stored) in records {
             if let RecordKey::WorkAhead(child) = key
                 && let Ok(ahead) =
-                    toml::from_str::<crate::hosted_support::WorkAheadClaim>(&stored.body)
+                    toml::from_str::<bongos_lanes::hosted_support::WorkAheadClaim>(&stored.body)
                 && ahead.lane.is_some()
                 && let Some(engine) = ahead.engine.clone()
             {
@@ -421,7 +427,8 @@ pub fn hosted_explain(
             let RecordKey::Task(id) = key else {
                 continue;
             };
-            let Ok(claim) = toml::from_str::<crate::hosted_support::TaskClaim>(&stored.body) else {
+            let Ok(claim) = toml::from_str::<bongos_lanes::hosted_support::TaskClaim>(&stored.body)
+            else {
                 continue;
             };
             let task = TaskId::new(id.clone());
@@ -446,11 +453,15 @@ pub fn hosted_explain(
                         .map(|leaf| leaf.id.clone()),
                 );
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
-            } else if claim.released_done(crate::hosted_support::leaves_now(graph, &task).as_ref())
+            } else if claim
+                .released_done(bongos_lanes::hosted_support::leaves_now(graph, &task).as_ref())
             {
                 claimed.insert(
                     task,
-                    WaitReason::Other(format!("{id} is {}", crate::hosted_support::DONE_TEXT)),
+                    WaitReason::Other(format!(
+                        "{id} is {}",
+                        bongos_lanes::hosted_support::DONE_TEXT
+                    )),
                 );
             }
         }
@@ -488,7 +499,7 @@ pub fn hosted_explain(
                         (declared.name.clone(), count)
                     })
                     .collect();
-                let mut options = crate::hosted_support::pick_options_with(
+                let mut options = bongos_lanes::hosted_support::pick_options_with(
                     None,
                     &state,
                     graph,
