@@ -41,11 +41,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::fix_facts::{fix_holds, queue_plan};
 use anyhow::{Context as _, Result};
 use bongos_lanes::{
     ExtensionPick, Holds, JobChange, JobEngine, LaneAfterJob, PickContext, PickExtension,
-    StopCause, fix_holds, instance_room, pick_context, queue_plan, read_state, run_failure,
-    stop_lanes_in, task_active_run, transaction_project,
+    StopCause, instance_room, pick_context, read_state, run_failure, stop_lanes_in,
+    task_active_run, transaction_project,
 };
 use bongos_lanes_model::{
     AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,

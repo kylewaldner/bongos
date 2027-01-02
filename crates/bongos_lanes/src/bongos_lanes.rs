@@ -32,8 +32,6 @@ mod engine_scope;
 mod env;
 mod exporter;
 pub mod fan_seam;
-#[allow(dead_code)]
-mod fix_facts;
 mod gate_notify;
 pub mod github_host;
 mod group_facts;
@@ -114,7 +112,6 @@ pub use dry_run::{
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
-pub use fix_facts::{GraphFacts, fix_holds, queue_plan, queue_plan_parked};
 pub use gate_notify::{notify_open_gates, observe_gates, record_open_gates};
 pub use group_jobs::{GroupJobs, group_job_request};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
@@ -286,8 +283,6 @@ mod env_tests;
 mod exporter_tests;
 #[cfg(test)]
 mod fan_seam_tests;
-#[cfg(test)]
-mod fix_facts_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]

@@ -31,6 +31,7 @@
 pub mod broker;
 pub mod checks;
 mod declare;
+pub mod fix_facts;
 pub mod flaky_queue;
 mod goals;
 mod guards;
@@ -741,6 +742,8 @@ pub fn workflow_reference_diagnostics_over(
 mod broker_tests;
 #[cfg(test)]
 mod checks_tests;
+#[cfg(test)]
+mod fix_facts_tests;
 #[cfg(test)]
 mod flaky_queue_tests;
 #[cfg(test)]

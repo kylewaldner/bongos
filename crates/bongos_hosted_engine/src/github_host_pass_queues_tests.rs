@@ -799,7 +799,7 @@ fn with_fix_scope_off_changed_records_are_not_read() {
     );
     assert!(fixes.stale_changed.is_empty());
     let groups = bongos_pools_model::links::TaskFacts::groups_in_flight(
-        &bongos_lanes::GraphFacts::new(&graph),
+        &bongos_pools::fix_facts::GraphFacts::new(&graph),
     );
     assert_eq!(groups[0].changed, None);
     assert!(!groups[0].truncated);
