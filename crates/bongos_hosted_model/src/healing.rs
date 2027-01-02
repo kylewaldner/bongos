@@ -27,12 +27,6 @@ const AUTOMATIC_REASONS: &[&str] = &[
     "cancelled",
     "usage limit",
     "usage limit reached",
-    "stalled",
-    "stall",
-    "overrun",
-    "lost swap",
-    "swap lost",
-    "landing contended",
 ];
 
 fn normalize(word: &str) -> String {
