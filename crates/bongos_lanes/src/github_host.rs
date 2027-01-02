@@ -3525,7 +3525,7 @@ pub(crate) struct HostHealth {
 /// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
 /// that has not ended also names (that evidence is still in use, so it is never deleted).
 pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
-    let (ended, in_use) = split_items(body)?;
+    let (ended, in_use) = split_items(body).map_err(|error| error.message().to_string())?;
     Ok(ended
         .iter()
         .map(|item| bongos_hosted::health::EndedItem {
@@ -3549,9 +3549,11 @@ fn evidence_of(item: &bongos_pools_model::Item) -> Vec<String> {
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), and the evidence
 /// records the others (open, claimed or exhausted) name.
-fn split_items(body: &str) -> Result<(Vec<bongos_pools_model::Item>, BTreeSet<String>), String> {
+fn split_items(
+    body: &str,
+) -> Result<(Vec<bongos_pools_model::Item>, BTreeSet<String>), toml::de::Error> {
     use bongos_pools_model::ItemState;
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let view = toml::from_str::<QueueView>(body)?;
     let (ended, open): (Vec<_>, Vec<_>) = view
         .items
         .into_iter()
@@ -3562,8 +3564,8 @@ fn split_items(body: &str) -> Result<(Vec<bongos_pools_model::Item>, BTreeSet<St
 }
 
 /// The evidence records of a fix queue's record `body` that an item that has not ended names.
-pub(crate) fn live_evidence_of(body: &str) -> Result<BTreeSet<String>, String> {
-    split_items(body).map(|(_, in_use)| in_use)
+pub(crate) fn live_evidence_of(body: &str) -> Option<BTreeSet<String>> {
+    split_items(body).ok().map(|(_, in_use)| in_use)
 }
 
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
@@ -3775,7 +3777,7 @@ impl HealthSeams for HostHealth {
         ended_items_of(body)
     }
 
-    fn live_evidence(&mut self, _queue: &str, body: &str) -> Result<BTreeSet<String>, String> {
+    fn live_evidence(&mut self, _queue: &str, body: &str) -> Option<BTreeSet<String>> {
         live_evidence_of(body)
     }
 

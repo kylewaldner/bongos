@@ -446,18 +446,19 @@ impl HealthSeams for Fake {
             .collect())
     }
 
-    fn live_evidence(&mut self, _queue: &str, body: &str) -> Result<BTreeSet<String>, String> {
-        Ok(body
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                let _name = words.next()?;
-                let state = words.next()?;
-                (!["done", "closed"].contains(&state)).then_some(words)
-            })
-            .flatten()
-            .map(str::to_string)
-            .collect())
+    fn live_evidence(&mut self, _queue: &str, body: &str) -> Option<BTreeSet<String>> {
+        Some(
+            body.lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let _name = words.next()?;
+                    let state = words.next()?;
+                    (!["done", "closed"].contains(&state)).then_some(words)
+                })
+                .flatten()
+                .map(str::to_string)
+                .collect(),
+        )
     }
 
     fn give_back_item(

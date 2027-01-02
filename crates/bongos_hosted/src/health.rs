@@ -172,10 +172,10 @@ pub trait HealthSeams {
         Err("no queue reader".to_string())
     }
     /// The evidence records, as `hosted/evidence-<run id>`, that an item of the fix queue `queue`
-    /// that has not ended (open, claimed or exhausted) names, read from `body`; `Err` when they
+    /// that has not ended (open, claimed or exhausted) names, read from `body`; `None` when they
     /// cannot be read.
-    fn live_evidence(&mut self, _queue: &str, _body: &str) -> Result<BTreeSet<String>, String> {
-        Err("no queue reader".to_string())
+    fn live_evidence(&mut self, _queue: &str, _body: &str) -> Option<BTreeSet<String>> {
+        None
     }
     /// Releases `task`, kept halted and held by the fix item `item`, in one swap at the version
     /// read (a lost swap reads again); `Ok(false)` when the record is not halted and held by
@@ -788,14 +788,11 @@ fn sweep_evidence(
     let Some(queue_record) = input.records.get(&RecordKey::Queue(queue.clone())) else {
         return;
     };
-    let live = match seams.live_evidence(queue, &queue_record.body) {
-        Ok(live) => live,
-        Err(error) => {
-            report.notes.push(format!(
-                "health: the fix queue {queue} could not be read for live evidence ({error}); no evidence is deleted this pass"
-            ));
-            return;
-        }
+    let Some(live) = seams.live_evidence(queue, &queue_record.body) else {
+        report.notes.push(format!(
+            "health: the queue {queue} could not be read for the evidence sweep; no evidence is deleted this pass"
+        ));
+        return;
     };
     let settled: BTreeSet<&str> = ended
         .iter()
