@@ -4714,7 +4714,7 @@ fn choose_among(
     free: impl Fn(&str) -> bool,
 ) -> Option<(usize, Item)> {
     let plan = queue_plan(graph, items);
-    let mut candidates: Vec<(u8, &str, usize, u64, &Item)> = Vec::new();
+    let mut candidates: Vec<(i8, &str, usize, u64, &Item)> = Vec::new();
     for (index, (_, queue)) in pulled.iter().enumerate() {
         if only.is_some_and(|only| only != index) {
             continue;
@@ -5630,6 +5630,6 @@ impl LiveSource for QueueClaimsSource {
 }
 
 /// The tier of `item` in a pull at `now`: [`pull_rank`]'s first part, or 0 when no rank is kept.
-fn rank_tier(item: &Item, now: Option<chrono::DateTime<chrono::Utc>>) -> u8 {
+fn rank_tier(item: &Item, now: Option<chrono::DateTime<chrono::Utc>>) -> i8 {
     now.map_or(0, |now| pull_rank(item, now, UNPLACED_GRACE_MINUTES).0)
 }

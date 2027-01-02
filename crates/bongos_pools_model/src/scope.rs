@@ -201,11 +201,17 @@ pub fn placed(item: &Item) -> bool {
     placed_lists(&item.areas, &item.paths)
 }
 
-/// The key a pull sorts items by, smallest first. Tier 0 is a placed item or an unplaced one
-/// pushed at least `grace` minutes before `now`; tier 1 is any other unplaced item. Within a
+/// Whether a trigger filed the item (its pusher is `trigger <name>`).
+pub fn trigger_filed(item: &Item) -> bool {
+    item.pushed.by.starts_with("trigger ")
+}
+
+/// The key a pull sorts items by, smallest first. Tier -1 is a trigger-filed item, first whatever
+/// its age; tier 0 is a placed item or an unplaced one pushed at least `grace` minutes before
+/// `now`; tier 1 is any other unplaced item. Within a
 /// tier items go by push time, then sequence number. A push time that does not parse as RFC 3339
 /// counts as not past the grace. `now` is passed in; no clock is read.
-pub fn pull_rank(item: &Item, now: DateTime<Utc>, grace: u64) -> (u8, &str, u64) {
+pub fn pull_rank(item: &Item, now: DateTime<Utc>, grace: u64) -> (i8, &str, u64) {
     let past_grace = i64::try_from(grace)
         .ok()
         .and_then(Duration::try_minutes)
@@ -214,6 +220,12 @@ pub fn pull_rank(item: &Item, now: DateTime<Utc>, grace: u64) -> (u8, &str, u64)
             Some(now.signed_duration_since(pushed) >= grace)
         })
         .unwrap_or(false);
-    let tier = if placed(item) || past_grace { 0 } else { 1 };
+    let tier = if trigger_filed(item) {
+        -1
+    } else if placed(item) || past_grace {
+        0
+    } else {
+        1
+    };
     (tier, item.pushed.at.as_str(), item.seq)
 }

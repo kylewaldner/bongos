@@ -179,6 +179,22 @@ fn unplaced_past_grace_sorts_by_age_with_placed() {
 }
 
 #[test]
+fn trigger_filed_unplaced_item_ranks_before_a_placed_one() {
+    let mut trigger = at(1, "2026-01-01T11:59:00Z", &[]);
+    trigger.pushed.by = "trigger fixer".to_string();
+    let placed_item = at(2, "2026-01-01T11:00:00Z", &["ui"]);
+    assert_eq!(pull_rank(&trigger, now(), 60).0, -1);
+    assert_eq!(order(&[placed_item, trigger]), vec![1, 2]);
+}
+
+#[test]
+fn non_trigger_unplaced_item_within_grace_stays_tier_one() {
+    let mut it = at(1, "2026-01-01T11:59:00Z", &[]);
+    it.pushed.by = "someone".to_string();
+    assert_eq!(pull_rank(&it, now(), 60).0, 1);
+}
+
+#[test]
 fn unparseable_push_time_is_not_past_grace() {
     let it = at(1, "t0", &[]);
     assert_eq!(pull_rank(&it, now(), 60), (1, "t0", 1));

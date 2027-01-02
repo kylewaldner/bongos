@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bongos_hosted_model::SelfHealing;
 use bongos_hosted_model::healing::{
     Filed, HealBegin, HealBudget, HealClaim, NoStopTriggers, StopFacts, StopFired, StopSink,
-    StopTriggers,
+    StopSource, StopTriggers,
 };
 
 use crate::queue_links::Links;
@@ -169,13 +169,18 @@ impl PoolsStopSink {
             depth: STOP_DEPTH,
             person,
         };
+        // A stop a trigger fired is filed as the trigger's own item, so a pull ranks it first.
+        let filed_by = match &stop.source {
+            StopSource::Trigger { trigger } => format!("trigger {trigger}"),
+            _ => FILED_BY.to_string(),
+        };
         self.queues
             .push_shared_bidding(
                 &self.queue,
                 Self::fields(stop),
                 None,
                 links,
-                FILED_BY,
+                &filed_by,
                 Some(seed),
                 heal,
             )
