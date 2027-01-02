@@ -1218,7 +1218,11 @@ fn alert_needs_a_depth_two_repair_shows_the_retry_record_of_its_root() {
         .iter()
         .find(|need| need.subject == "fixes#3")
         .expect("the repair's need");
-    assert!(need.reason.ends_with(&format!("; {RETRY}")), "{}", need.reason);
+    assert!(
+        need.reason.ends_with(&format!("; {RETRY}")),
+        "{}",
+        need.reason
+    );
     assert!(need.evidence.contains(&format!("retry: {RETRY}")));
     assert!(
         need.evidence
