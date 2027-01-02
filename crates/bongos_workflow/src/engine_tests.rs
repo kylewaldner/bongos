@@ -147,6 +147,28 @@ fn a_cancel_with_an_end_notes_its_reason_and_one_without_notes_none(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_cancel_at_a_usage_limit_notes_the_usage_limit(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = attached(&world, sleeping_runner(), cx);
+    let run = linked.start(with_workflow("single"), cx);
+    let payload = crate::WorkflowPayload {
+        run: Some(run.clone()),
+        end: Some(crate::remote::END_USAGE_LIMIT.to_string()),
+        ..Default::default()
+    };
+    let answer = cx.update(|cx| {
+        crate::remote::execute(crate::remote::WorkflowVerb::Cancel, payload, false, cx)
+    });
+    assert_eq!(answer, Ok("Workflow run cancelled".to_string()));
+    advance(cx, 2);
+    assert_eq!(linked.status(&run), RunStatus::Cancelled);
+    assert_eq!(
+        linked.engine.cancel_reason(&run),
+        Some(FailureReason::UsageLimit)
+    );
+}
+
+#[gpui::test]
 fn quit_stops_the_running_process_before_the_app_goes(cx: &mut TestAppContext) {
     let world = World::new();
     let linked = attached(&world, sleeping_runner(), cx);
