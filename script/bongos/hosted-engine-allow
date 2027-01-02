@@ -8,7 +8,6 @@ crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassWatchFactory	hosted hoo
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassQueuesFactory	hosted hook: pass queues factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::StopSinkFactory	hosted hook: stop sink factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealBudgetFactory	hosted hook: heal budget factory
-crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealingProbe	hosted hook: healing probe
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::StopTriggersFactory	hosted hook: stop triggers factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::ChangedRecordsHook	hosted hook: changed records
 crates/bongos_lanes/src/group_jobs.rs::set_records_sink	records sink setter for group jobs
