@@ -1228,7 +1228,7 @@ async fn a_depth_2_repair_exhausted_on_the_remote_writes_one_needs_you_item_nami
 }
 
 /// The needs-you inbox body of repair `id-2` of `id-1`, exhausted on a store whose rule carries
-/// `retry_rounds`, the repair holding `retry` when given.
+/// `retry_rounds`, the root holding `retry` when given.
 async fn needs_you_body_under(
     retry_rounds: Option<u32>,
     retry: Option<bongos_pools_model::retry::Retry>,
@@ -1246,9 +1246,10 @@ async fn needs_you_body_under(
     let repair = put_fix(&desk, QUEUE, "id-2", 2, Some("id-1"), true).await;
     let repair = desk
         .change_items(QUEUE, "retry", |items| {
-            let item = items.iter_mut().find(|item| item.id == "id-2").unwrap();
-            item.healing.as_mut().unwrap().retry = retry.clone();
-            Ok(Some(item.clone()))
+            // The retry record is written on the root of the repair chain.
+            let root = items.iter_mut().find(|item| item.id == "id-1").unwrap();
+            root.healing.get_or_insert_with(Default::default).retry = retry.clone();
+            Ok(items.iter().find(|item| item.id == "id-2").cloned())
         })
         .await
         .unwrap()
