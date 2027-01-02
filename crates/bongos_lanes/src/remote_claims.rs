@@ -181,6 +181,52 @@ pub struct TaskClaim {
     /// take-overs, so the hosted row still shows it while a lane works the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<ActedBy>,
+    /// The fix item whose run works on the task's branch while the task is kept halted and held
+    /// by it ([`take_for_heal`]); no lane of any engine takes the task meanwhile
+    /// ([`Skip::Healing`]). Cleared by the fix's end ([`end_heal`]) or a person's release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healer: Option<Healer>,
+    /// Where a fix that ended on the task's branch handed the task back to its own run
+    /// ([`HealEnd::HandBack`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_back: Option<HandBack>,
+}
+
+/// The fix run that owns a task's branch: the item (`<queue>#<seq>`), its run, the branch tip it
+/// started from and when it took the branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Healer {
+    pub item: String,
+    pub run: String,
+    pub tip: String,
+    pub at: UnixSeconds,
+}
+
+/// What a fix that ended on a task's branch left for the task's next run: the item, the node the
+/// run starts at (`None`: from its start) and whether the base's wait was spent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandBack {
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_spent: bool,
+}
+
+/// How a fix run on a task's branch ended, for [`end_heal`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HealEnd {
+    /// The fix pushed: the task is released to its own run, tries kept, with `hand_back`
+    /// naming where it goes on.
+    HandBack {
+        node: Option<String>,
+        base_spent: bool,
+    },
+    /// The fix's result was discarded: the task is released to its own run from its start, tries
+    /// kept.
+    Release,
+    /// The fix failed: the task stays kept halted and held by the item for its next attempt.
+    Keep,
 }
 
 /// A task's result on its remote record: its kind, address and state.
@@ -939,6 +985,9 @@ pub enum Skip {
     /// The task was released with all its work finished; it waits to merge and no lane of any
     /// engine takes it again.
     Done,
+    /// A fix item's run works on the task's branch ([`TaskClaim::healer`]); no lane of any engine
+    /// takes it until the fix ends.
+    Healing { item: String },
     /// The task has no ref name, or its ref cannot be read; it is left alone.
     Unreadable(String),
 }
@@ -970,7 +1019,7 @@ impl Skipped {
         match &self.skip {
             Skip::Owned { engine, .. } => engine.as_ref(),
             Skip::Retained { engine, .. } => Some(engine),
-            Skip::Halted | Skip::Done | Skip::Unreadable(_) => None,
+            Skip::Halted | Skip::Done | Skip::Healing { .. } | Skip::Unreadable(_) => None,
         }
     }
 
@@ -981,7 +1030,9 @@ impl Skipped {
             Skip::Owned { .. } | Skip::Retained { .. } => WaitReason::Held {
                 reason: self.text(),
             },
-            Skip::Halted | Skip::Done | Skip::Unreadable(_) => WaitReason::Other(self.text()),
+            Skip::Halted | Skip::Done | Skip::Healing { .. } | Skip::Unreadable(_) => {
+                WaitReason::Other(self.text())
+            }
         }
     }
 
@@ -1012,6 +1063,9 @@ impl Skipped {
                 self.task
             ),
             Skip::Done => format!("{} is {DONE_TEXT}", self.task),
+            Skip::Healing { item } => {
+                format!("{} is being fixed on its branch by {item}", self.task)
+            }
             Skip::Unreadable(why) => format!("{} cannot be claimed: {why}", self.task),
         }
     }
@@ -1164,6 +1218,16 @@ fn decide_passing(
                 continue;
             }
         };
+        // A fix run owns the task's branch: no lane of any engine starts the task beside it.
+        if let Some(healer) = &claim.healer {
+            skipped.push(Skipped::new(
+                task,
+                Skip::Healing {
+                    item: healer.item.clone(),
+                },
+            ));
+            continue;
+        }
         // A record with no owner was released: the lane takes it over, unless its work was all
         // finished (it waits to merge, for every lane but one a person gave the task at a PC),
         // or it was halted and the lane is hosted (halted work is a person's to take over).
@@ -2087,6 +2151,7 @@ pub async fn release_held(
             let next = TaskClaim {
                 state: None,
                 note: Some(note),
+                healer: None,
                 ..current
             };
             match toml::to_string(&next) {
@@ -2112,15 +2177,7 @@ pub async fn release_held(
 /// Whether the task record `body` is kept halted with its note held by the fix item `item`: the
 /// record [`release_held`] would write. A body that does not parse is not.
 pub fn halted_held_by(body: &str, item: &str) -> bool {
-    toml::from_str::<TaskClaim>(body).is_ok_and(|claim| {
-        claim
-            .kept()
-            .is_some_and(|kept| kept.state == OwnerState::Halted)
-            && claim
-                .note
-                .as_ref()
-                .is_some_and(|note| note.held_by.as_deref() == Some(item))
-    })
+    toml::from_str::<TaskClaim>(body).is_ok_and(|claim| halted_held(&claim, item))
 }
 
 /// Whether `task`'s record is one nobody owns, kept halted and held by no fix item: what a lane
@@ -2216,6 +2273,169 @@ pub async fn hold_halted(
     Ok(written)
 }
 
+/// Whether `claim` is kept halted with its note held by `item`.
+fn halted_held(claim: &TaskClaim, item: &str) -> bool {
+    claim
+        .kept()
+        .is_some_and(|kept| kept.state == OwnerState::Halted)
+        && claim
+            .note
+            .as_ref()
+            .is_some_and(|note| note.held_by.as_deref() == Some(item))
+}
+
+/// One swap of `key` at the version read, writing what `next` makes of its record; gives up on
+/// an absent or unreadable record and whenever `next` answers `None`.
+async fn swap_task_record(
+    state: &dyn SharedState,
+    key: &RecordKey,
+    next: impl Fn(TaskClaim) -> Option<TaskClaim>,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(key),
+        |fresh| {
+            let Some(record) = fresh.get(key) else {
+                return Decision::GiveUp;
+            };
+            let Ok(current) = toml::from_str::<TaskClaim>(&record.body) else {
+                return Decision::GiveUp;
+            };
+            let Some(next) = next(current) else {
+                return Decision::GiveUp;
+            };
+            match toml::to_string(&next) {
+                Ok(body) => Decision::Writes(vec![RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                }]),
+                Err(_) => Decision::GiveUp,
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
+/// Takes the branch of `task`, kept halted and held by the fix item `item`, for `item`'s run
+/// `run` starting from the branch tip `tip` at `at`: one swap of the task's ref at the version
+/// read writes [`TaskClaim::healer`], so no lane of any engine starts the task meanwhile. A
+/// record that is absent, owned, not halted, held by another item or healed by another item is
+/// left alone (`Ok(false)`); one healed by `item` already (a lost run's retake) names the new
+/// run. A lost swap reads again ([`swap_with_retry`]); a failed one takes nothing.
+#[allow(clippy::too_many_arguments)]
+pub async fn take_for_heal(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    run: &str,
+    tip: &str,
+    at: UnixSeconds,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let healer = Healer {
+        item: item.to_string(),
+        run: run.to_string(),
+        tip: tip.to_string(),
+        at,
+    };
+    let taken = swap_task_record(
+        state,
+        &key,
+        |current| {
+            let free = current
+                .healer
+                .as_ref()
+                .is_none_or(|healer| healer.item == item);
+            (halted_held(&current, item) && free).then(|| TaskClaim {
+                healer: Some(healer.clone()),
+                ..current
+            })
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    if taken {
+        log::info!("lanes: the branch of {task} is held by fix {item} (run {run})");
+    }
+    Ok(taken)
+}
+
+/// Ends the fix run `run` of `item` on `task`'s branch with `outcome`: one swap of the task's ref
+/// at the version read clears [`TaskClaim::healer`] when it names `item` and `run`, and
+/// - [`HealEnd::HandBack`] writes the record released as [`release_held`] does, but with its
+///   tries kept, and `hand_back` naming the node;
+/// - [`HealEnd::Release`] writes it released the same way, with no `hand_back`;
+/// - [`HealEnd::Keep`] leaves it kept halted and held by `item` for its next attempt.
+///
+/// A record whose healer is gone (a person released it) or names another run is left alone
+/// (`Ok(false)`). A lost swap reads again ([`swap_with_retry`]).
+pub async fn end_heal(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    run: &str,
+    outcome: HealEnd,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let ended = swap_task_record(
+        state,
+        &key,
+        |current| {
+            let ours = current
+                .healer
+                .as_ref()
+                .is_some_and(|healer| healer.item == item && healer.run == run);
+            if !ours {
+                return None;
+            }
+            let kept = TaskClaim {
+                healer: None,
+                ..current
+            };
+            let hand_back = match &outcome {
+                HealEnd::Keep => return Some(kept),
+                HealEnd::Release => None,
+                HealEnd::HandBack { node, base_spent } => Some(HandBack {
+                    item: item.to_string(),
+                    node: node.clone(),
+                    base_spent: *base_spent,
+                }),
+            };
+            let note = kept.note.clone().map(|note| HostedNote {
+                limit_ends: 0,
+                usage_ends: 0,
+                give_backs: 0,
+                held_by: None,
+                ..note
+            });
+            Some(TaskClaim {
+                state: None,
+                note,
+                hand_back,
+                ..kept
+            })
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    if ended {
+        log::info!("lanes: fix {item} (run {run}) ended on the branch of {task}: {outcome:?}");
+    }
+    Ok(ended)
+}
+
 /// What a person's release of a task kept halted did: it was written, or it was refused and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HaltedRelease {
@@ -2307,6 +2527,7 @@ fn halted_release_write(
         note: None,
         run: None,
         released: Some(acted.clone()),
+        healer: None,
         ..current
     };
     let body = toml::to_string(&next)
