@@ -35,7 +35,6 @@ pub mod fan_seam;
 #[allow(dead_code)]
 mod fix_facts;
 mod gate_notify;
-mod github_branch;
 pub mod github_host;
 mod group_facts;
 pub mod group_finish;
@@ -256,7 +255,6 @@ pub fn init(cx: &mut App) {
     register_needs_you(cx);
     register_host(cx);
     read_modes::register(cx);
-    github_host::register(cx);
     observe_gates(cx);
     run_notify::init(cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);

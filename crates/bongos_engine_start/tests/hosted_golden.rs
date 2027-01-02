@@ -490,6 +490,7 @@ fn init(cx: &mut TestAppContext, pools: bool) {
         bongos_unattended::init(cx);
         bongos_supervision::init(cx);
         bongos_supervision::init_writer(false, Arc::new(bongos_core::time::FakeClock::new()), cx);
+        bongos_hosted_engine::init(cx);
         if !pools {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |content| {

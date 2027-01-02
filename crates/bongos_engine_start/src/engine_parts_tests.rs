@@ -32,6 +32,7 @@ const WINDOW: &[Part] = &[
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
+    Part::HostedEngine,
     Part::EngineHost,
     Part::WorkSeams,
     Part::LandingGroup,
@@ -58,6 +59,7 @@ const HOST: &[Part] = &[
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
+    Part::HostedEngine,
     Part::EngineHost,
     Part::NotifyHost,
     Part::CacheFacts,
@@ -86,6 +88,7 @@ const ALL: &[Part] = &[
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
+    Part::HostedEngine,
     Part::EngineHost,
     Part::Authority,
     Part::WindowHosting,
@@ -359,6 +362,73 @@ fn a_part_started_before_what_it_needs_panics_naming_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "HostedEngine needs SupervisionWriter started first")]
+fn the_hosted_engine_started_before_the_supervision_writer_panics_naming_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        run(
+            &[
+                Part::Lanes,
+                Part::Pools,
+                Part::ProjectProfile,
+                Part::Supervision,
+                Part::HostedEngine,
+                Part::SupervisionWriter,
+            ],
+            &mut |_, _: &mut App| {},
+            cx,
+        );
+    });
+}
+
+#[test]
+fn the_hosted_engine_requirement_error_names_it() {
+    assert_eq!(
+        requirement_error(Part::HostedEngine, Part::SupervisionWriter),
+        "HostedEngine needs SupervisionWriter started first"
+    );
+}
+
+/// Runs `role`'s order with stand-in bodies, but the hosted engine's own, and checks the `github`
+/// host command and read mode are served after it. The other parts' real bodies register
+/// process-wide state a test must not touch (see the note above the tables).
+fn github_is_served_after_the_start_of(role: EngineRole, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(bongos_engine_host::HostCommands::handler("github", cx).is_none());
+        assert!(!bongos_engine_host::ReadModes::is_registered("github", cx));
+        run(
+            order(role),
+            &mut |part, cx: &mut App| {
+                if part == Part::HostedEngine {
+                    bongos_hosted_engine::init(cx);
+                }
+            },
+            cx,
+        );
+        assert!(
+            bongos_engine_host::HostCommands::handler("github", cx).is_some(),
+            "{role:?} serves the github host command"
+        );
+        assert!(
+            bongos_engine_host::ReadModes::is_registered("github", cx),
+            "{role:?} serves the github read mode"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_windows_start_serves_the_github_command_and_read_mode(cx: &mut TestAppContext) {
+    github_is_served_after_the_start_of(EngineRole::Window, cx);
+}
+
+#[gpui::test]
+fn the_hosts_start_serves_the_github_command_and_read_mode(cx: &mut TestAppContext) {
+    github_is_served_after_the_start_of(EngineRole::Host, cx);
+}
+
+#[gpui::test]
 fn a_part_started_after_what_it_needs_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         run(
@@ -431,6 +501,7 @@ const PART_CALLS: &[&str] = &[
     "bongos_unattended::init(",
     "bongos_supervision::init",
     "bongos_engine_host::init(",
+    "bongos_hosted_engine::init(",
     "bongos_authority::init(",
 ];
 
