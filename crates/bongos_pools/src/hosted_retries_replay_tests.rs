@@ -568,6 +568,13 @@ async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
         assert!(released_by_fix(&replay.remote, &fix.task), "{}", fix.task);
     }
     assert_healed(replay, fixes);
+    assert!(
+        replay
+            .sweep_on(&replay.dispatcher, &definitions(), NEW)
+            .await
+            .is_empty()
+    );
+    assert_inbox_cleared(replay, fixes);
     let swaps = replay.remote.swaps();
     assert!(
         replay
@@ -582,9 +589,9 @@ async fn heal_on_the_new_release(replay: &Replay, fixes: &[Fix]) {
 /// rounded once; and what is still on the remote for a person.
 ///
 /// The needs-you inbox item each exhausted repair wrote in the failed run
-/// (`inbox/self-healing-<repair id>`) is still there: nothing removes it once the round heals the
-/// fix. That is a known gap, asserted here as what is true, not as done. The record's
-/// `needs_you` marks are only the delivery marks of those items, cleared once written.
+/// (`inbox/self-healing-<repair id>`) is still there right after the done settle: the next
+/// dispatcher pass deletes it ([`assert_inbox_cleared`]). The record's `needs_you` marks are only
+/// the delivery marks of those items, cleared once written.
 fn assert_healed(replay: &Replay, fixes: &[Fix]) {
     let record = replay.record();
     assert!(record.needs_you.is_empty(), "every inbox item written");
@@ -617,6 +624,21 @@ fn assert_healed(replay: &Replay, fixes: &[Fix]) {
     for fix in fixes {
         assert_eq!(held_for(&replay.remote, &fix.task), None, "{}", fix.task);
         assert_eq!(replay.retry(&fix.id).change_rounds, 1, "{}", fix.name);
+    }
+}
+
+/// After a dispatcher pass on the healed queue, the needs-you items filed for the healed fixes
+/// and their repairs are gone.
+fn assert_inbox_cleared(replay: &Replay, fixes: &[Fix]) {
+    for fix in fixes {
+        let repair = replay.repair_of(&fix.id);
+        for id in [&repair.id, &fix.id] {
+            assert!(
+                replay.remote.body(&needs_you_key(id).unwrap()).is_none(),
+                "the healed {} no longer asks anybody ({id})",
+                fix.name
+            );
+        }
     }
 }
 
@@ -674,12 +696,10 @@ async fn a_failed_round_swap_on_the_newer_release_is_started_by_the_next_pass(
     heal_on_the_new_release(&replay, &fixes).await;
 }
 
-/// Documents a gap: after a crash between a fix's done swap and its task's release, no pass
-/// releases the task. A sweep does not, nor do the other fixes' settles; it stays held until
-/// [`RemoteQueueStore::release_held_tasks`] is called on the done fix (here by hand, standing in
-/// for a pass that does not exist yet) or a person releases it.
+/// After a crash between a fix's done swap and its task's release, the task stays held through
+/// the other fixes' settles; the next dispatcher pass (a sweep) releases it.
 #[gpui::test]
-async fn a_crash_between_a_fix_done_and_its_task_release_leaves_the_task_held_until_released_by_hand(
+async fn a_crash_between_a_fix_done_and_its_task_release_is_released_by_the_next_pass(
     _cx: &mut TestAppContext,
 ) {
     let replay = Replay::new();
@@ -693,26 +713,11 @@ async fn a_crash_between_a_fix_done_and_its_task_release_leaves_the_task_held_un
     // The done settle lands; the engine stops before the task's release is written.
     replay.done_then(&new, &fixes[0], true).await;
 
-    let root = replay.item(&fixes[0].id);
-    assert_eq!(root.state, ItemState::Done);
+    assert_eq!(replay.item(&fixes[0].id).state, ItemState::Done);
     assert_eq!(
         held_for(&replay.remote, &fixes[0].task),
         Some(fixes[0].name.clone()),
         "still held: only the release clears it"
-    );
-    let swaps = replay.remote.swaps();
-    assert!(
-        replay
-            .sweep_on(&replay.dispatcher, &definitions(), NEW)
-            .await
-            .is_empty(),
-        "a done fix starts no round"
-    );
-    assert_eq!(replay.remote.swaps(), swaps);
-    assert_eq!(
-        held_for(&replay.remote, &fixes[0].task),
-        Some(fixes[0].name.clone()),
-        "a sweep releases no task"
     );
 
     // The other fixes' done settles release only their own tasks.
@@ -723,15 +728,30 @@ async fn a_crash_between_a_fix_done_and_its_task_release_leaves_the_task_held_un
     assert_eq!(
         held_for(&replay.remote, &fixes[0].task),
         Some(fixes[0].name.clone()),
-        "no production pass releases a done fix's task"
+        "no settle releases a done fix's task but its own"
     );
 
-    // Only a call of the release on the done fix frees it, and a second call changes nothing.
-    new.release_held_tasks(&root).await;
+    // A pass frees it and starts no round, and a second pass changes nothing.
+    assert!(
+        replay
+            .sweep_on(&replay.dispatcher, &definitions(), NEW)
+            .await
+            .is_empty(),
+        "a done fix starts no round"
+    );
     assert!(released_by_fix(&replay.remote, &fixes[0].task));
-    new.release_held_tasks(&root).await;
-    assert!(released_by_fix(&replay.remote, &fixes[0].task));
-    assert_healed(&replay, &fixes);
+    let swaps = replay.remote.swaps();
+    assert!(
+        replay
+            .sweep_on(&replay.dispatcher, &definitions(), NEW)
+            .await
+            .is_empty()
+    );
+    assert_eq!(replay.remote.swaps(), swaps);
+    assert_inbox_cleared(&replay, &fixes);
+    for fix in &fixes {
+        assert_eq!(held_for(&replay.remote, &fix.task), None, "{}", fix.task);
+    }
 }
 
 #[gpui::test]
@@ -826,8 +846,8 @@ fn definitions_line(fix: &Fix) -> String {
 /// Asserts the changed tree rounded the parked `fix` once, with nothing filed again and its task
 /// still held; then the fix is done and its task released.
 ///
-/// The park asked a person (`inbox/self-healing-<fix id>`), and that inbox item is still there
-/// after the heal: nothing removes it. A known gap, asserted as what is true, not as done.
+/// The park asked a person (`inbox/self-healing-<fix id>`); that inbox item is still there right
+/// after the done settle, and the next dispatcher pass deletes it.
 async fn released_by_the_tree_change(replay: &Replay, fix: &Fix) {
     let root = replay.item(&fix.id);
     assert_eq!((root.state, root.attempts), (ItemState::Open, 0));
@@ -863,7 +883,20 @@ async fn released_by_the_tree_change(replay: &Replay, fix: &Fix) {
             .remote
             .body(&needs_you_key(&fix.id).unwrap())
             .is_some(),
-        "the person asked about the park is still asked after the heal"
+        "the person asked about the park is still asked until the next pass"
+    );
+    assert!(
+        replay
+            .sweep_on(&replay.dispatcher, &changed(), OLD)
+            .await
+            .is_empty()
+    );
+    assert!(
+        replay
+            .remote
+            .body(&needs_you_key(&fix.id).unwrap())
+            .is_none(),
+        "the next pass deletes the park's inbox item"
     );
 }
 

@@ -1098,6 +1098,88 @@ impl RemoteQueueStore {
         Ok(written)
     }
 
+    /// Finishes what a crash or a later retry round left undone for the settled fixes of `queue`,
+    /// for a pass to call while self-healing is on: releases the tasks each done or closed fix
+    /// still holds ([`RemoteQueueStore::release_held_tasks`], which changes nothing for a task
+    /// already free), and deletes the needs-you inbox items (`inbox/self-healing-<item id>`) of
+    /// each fix a retry round healed, its own and those of the repairs filed for it. Answers how
+    /// many inbox items were deleted. An item that fails to delete is left for the next pass.
+    pub async fn settle_healed(&self, queue: &str) -> Result<usize> {
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let items: Vec<Item> = record_in(&fresh, &key)?
+            .items
+            .into_iter()
+            .map(|remote| remote.item)
+            .collect();
+        for item in &items {
+            self.release_held_tasks(item).await;
+        }
+        let mut healed: Vec<&str> = items
+            .iter()
+            .filter(|item| {
+                item.state == ItemState::Done
+                    && item
+                        .healing
+                        .as_ref()
+                        .and_then(|healing| healing.retry.as_ref())
+                        .is_some_and(|retry| retry.retried.is_some())
+            })
+            .map(|item| item.id.as_str())
+            .collect();
+        let mut at = 0;
+        while at < healed.len() {
+            let subject = healed[at];
+            at += 1;
+            for item in &items {
+                let of_subject = item
+                    .healing
+                    .as_ref()
+                    .is_some_and(|healing| healing.subject.as_deref() == Some(subject));
+                if of_subject && !healed.contains(&item.id.as_str()) {
+                    healed.push(item.id.as_str());
+                }
+            }
+        }
+        let keys: Vec<RecordKey> = healed
+            .iter()
+            .filter_map(|id| needs_you_key(id).ok())
+            .collect();
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let found = self
+            .state
+            .read_fresh(&keys)
+            .await
+            .context("reading the needs-you items")?;
+        let mut deleted = 0;
+        for key in keys {
+            let Some(record) = found.get(&key) else {
+                continue;
+            };
+            let write = RecordWrite {
+                key: key.clone(),
+                expected: Some(record.version.clone()),
+                body: None,
+            };
+            match self.state.swap(vec![write]).await {
+                Ok(_) => deleted += 1,
+                // Changed or deleted meanwhile: the next pass looks again.
+                Err(StateError::Contention { .. }) => {}
+                Err(error) => {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("deleting the needs-you item {}", key.ref_name())));
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on
     /// `engine` under run id `run`), in one swap of the record read: `done` makes the item done
     /// (`ended` by `by` with `why`) and releases the tasks it held, otherwise it is open again for
