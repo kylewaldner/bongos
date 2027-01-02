@@ -2410,7 +2410,7 @@ mod stop_facts {
         assert_eq!(no_tip, today);
         // Old stored facts, with neither new field, still read.
         let old = r#"{"run":"r","workflow":"w","task":"t","reason":"x","class":"task",
-            "source":"Halt","evidence":null,"extra":{"subject":"s","tests":["a"],"tests_more":1}}"#;
+            "source":"halt","evidence":null,"extra":{"subject":"s","tests":["a"],"tests_more":1}}"#;
         let old: bongos_hosted_model::healing::StopFacts = serde_json::from_str(old).unwrap();
         assert_eq!(old.extra.branch, None);
         assert_eq!(old.extra.failing_output, None);
