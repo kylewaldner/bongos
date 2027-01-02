@@ -12,6 +12,7 @@
 //! event-log builders, and `hold_reference` (same gate) frozen copies of the hold predicates.
 
 pub mod branch_files;
+pub mod branch_jobs;
 pub mod definition;
 pub mod env;
 pub mod failing_tests;

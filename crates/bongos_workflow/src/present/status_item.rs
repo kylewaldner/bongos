@@ -3,7 +3,8 @@
 //! The item itself is a view, outside this crate, which observes [`Revision`]; with
 //! [`crate::ViewHooks`] installed a change also runs the views' `changed` hook.
 
-use gpui::{App, Global};
+#[cfg(test)]
+use gpui::App;
 
 use crate::lifecycle::Lifecycle;
 use crate::present::gates;
@@ -61,21 +62,16 @@ impl Summary {
     }
 }
 
-/// Bumped whenever the engine reports a change, so the item refreshes.
-#[derive(Default)]
-pub struct Revision(u64);
-
-impl Global for Revision {}
+pub use crate::view_hooks::Revision;
 
 /// Tells every item that the runs changed.
+#[cfg(test)]
 pub(crate) fn changed(cx: &mut App) {
-    let next = cx.default_global::<Revision>().0 + 1;
-    cx.set_global(Revision(next));
     crate::view_hooks::ViewHooks::call_changed(cx);
 }
 
 /// How many times [`changed`] ran: tests compare it before and after.
 #[cfg(test)]
 pub(crate) fn revision(cx: &App) -> u64 {
-    cx.try_global::<Revision>().map_or(0, |revision| revision.0)
+    crate::view_hooks::revision(cx)
 }

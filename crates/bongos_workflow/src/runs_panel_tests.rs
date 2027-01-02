@@ -2,7 +2,7 @@
 
 use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey};
 
-use crate::present::runs_panel::{BranchStage, branch_jobs};
+use bongos_workflow_model::branch_jobs::{BranchJob, BranchStage, branch_jobs};
 
 fn each(index: u32) -> NodeKey {
     NodeKey::new("each", 1).in_branch("split", index)
@@ -117,9 +117,7 @@ fn a_given_back_branch_reads_its_reason() {
     );
 }
 
-fn row_with(
-    branches: Vec<crate::present::runs_panel::BranchJob>,
-) -> crate::present::runs_panel::RunRow {
+fn row_with(branches: Vec<BranchJob>) -> crate::present::runs_panel::RunRow {
     crate::present::runs_panel::RunRow {
         run: "r1".to_string(),
         task_id: "t1".to_string(),

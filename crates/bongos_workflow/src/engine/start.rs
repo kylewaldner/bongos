@@ -145,8 +145,8 @@ impl WorkflowEngine {
         };
         if changed {
             NeedsYouRegistry::changed(cx);
-            crate::present::status_item::changed(cx);
-            crate::present::run_view::refresh_views(cx);
+            crate::view_hooks::ViewHooks::call_changed(cx);
+            crate::view_hooks::ViewHooks::call_refresh_views(cx);
         }
     }
 }
@@ -259,7 +259,7 @@ impl WorkflowEngine {
             return Ok(());
         };
         let none = |binding: &crate::runtime::RunBinding| {
-            crate::present::documents_view::remove_view(&binding.run_dir);
+            crate::run_documents::remove_view(&binding.run_dir);
             Ok(())
         };
         if !WorkflowsSettings::get_global(cx).project_writes {
@@ -295,19 +295,17 @@ impl WorkflowEngine {
             };
         // The reads are blocking git reads on the app's thread: the view must exist before the
         // run's first node starts, and `materialize` takes a synchronous source.
-        if let Err(failure) = crate::present::documents_view::materialize(
+        if let Err(failure) = crate::run_documents::materialize(
             &binding.run_dir,
             &trees,
             source.as_ref(),
             &task_folder,
             !node.children.is_empty(),
         ) {
-            crate::present::documents_view::remove_view(&binding.run_dir);
+            crate::run_documents::remove_view(&binding.run_dir);
             // A hosted job's refusal names no document, task, run directory or worktree.
             return Err(match crate::project_writes::write_filter(cx) {
-                Some(filter) => filter.text(&crate::present::documents_view::hosted_failure_text(
-                    &failure,
-                )),
+                Some(filter) => filter.text(&crate::run_documents::hosted_failure_text(&failure)),
                 None => failure.to_string(),
             });
         }
