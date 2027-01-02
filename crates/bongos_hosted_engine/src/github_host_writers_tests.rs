@@ -805,7 +805,7 @@ mod evidence_reads {
     use bongos_hosted::evidence::evidence_name;
     use bongos_project_repo_model::authority::RecordKey;
 
-    use bongos_lanes::github_host::read_evidence;
+    use crate::job_verbs::read_evidence;
     use bongos_lanes::test_support::FakeRemote;
 
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";

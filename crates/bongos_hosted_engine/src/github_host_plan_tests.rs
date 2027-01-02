@@ -17,11 +17,12 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::job_setup::{preflight, prepare};
+use crate::job_verbs::pick_under_budget;
 use crate::test_support::hosted::{GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project};
 use crate::view::hosted_view;
 use bongos_lanes::github_host::{
-    PlanSettings, RunnerPreflight, load_at, pick_under_budget, plan_from_files,
-    publish_hosted_view, set_runner_preflight,
+    PlanSettings, RunnerPreflight, load_at, plan_from_files, publish_hosted_view,
+    set_runner_preflight,
 };
 
 #[gpui::test]

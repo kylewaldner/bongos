@@ -296,9 +296,8 @@ mod person_writes {
     use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
     use serde_json::json;
 
-    use bongos_lanes::github_host::{
-        clear_pause_on, payload_acted, release_halted_on, write_pause_on,
-    };
+    use crate::job_verbs::{clear_pause_on, payload_acted, release_halted_on};
+    use bongos_lanes::github_host::write_pause_on;
     use bongos_lanes::test_support::FakeRemote;
     use bongos_lanes::test_support::InstantWaiter;
     use bongos_lanes::test_support::fake_remote::{held_halted, task_claim};
@@ -609,7 +608,7 @@ mod run_live {
     use bongos_workflow_model::record::{EndState, RunState};
     use gpui::TestAppContext;
 
-    use bongos_lanes::github_host::{run_is_live, state_is_live};
+    use crate::job_verbs::{run_is_live, state_is_live};
 
     // The answer of `github run-live` is read from the run's state: live with a state and no end,
     // not live once it ended, not live when the engine does not know the run.

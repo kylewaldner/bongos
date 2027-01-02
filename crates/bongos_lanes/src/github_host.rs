@@ -44,7 +44,6 @@ use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded};
 use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
 use bongos_hosted::progress::{
     Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
-    cancel_requested,
 };
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::triggers::HostedTriggers;
@@ -74,7 +73,6 @@ use crate::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority, file_at};
 
 mod give_back;
 mod hosted_hooks;
-mod job_verbs;
 mod pass_queues;
 mod pass_seams;
 mod plan;
@@ -97,12 +95,6 @@ pub use hosted_hooks::{
     set_heal_budget, set_healing_probe, set_item_give_back, set_pass_holds, set_pass_queues,
     set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
     set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
-};
-pub use job_verbs::{
-    cancel_check, claim_firing_verb, clear_pause, clear_pause_from_window, clear_pause_on,
-    evidence_from_window, evidence_read, healing, payload_acted, pick_under_budget, planned_pick,
-    read_evidence, release_from_window, release_halted_on, release_task, run_is_live,
-    run_live_answer, state_is_live,
 };
 pub use pass_queues::{
     HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
