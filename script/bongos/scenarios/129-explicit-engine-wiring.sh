@@ -39,7 +39,7 @@ WINDOW_LOG_129="$HOME/$BONGOS_LOG_PATH"
 GIT_ID_129=(-c user.name=bongos -c user.email=bongos@example.invalid)
 
 # The parts both roles start, in their one relative order.
-BOTH_129="ApprovalsWatch InboxEngine Work Workflow Checks Lanes Notify Authority Mcp Graph Pools GroupJobs ProjectProfile ProjectCheck Unattended Supervision SupervisionWriter EngineHost"
+BOTH_129="ApprovalsWatch InboxEngine Work Workflow Checks Lanes Notify Authority Mcp Graph Pools GroupJobs ProjectProfile ProjectCheck Unattended Supervision SupervisionWriter HostedEngine EngineHost"
 # The parts only a window starts, and only an engine host starts.
 WINDOW_ONLY_129="ApprovalSigner WindowHosting WorkSeams LandingGroup RecordsSink"
 HOST_ONLY_129="HostedSetup NotifyHost CacheFacts"

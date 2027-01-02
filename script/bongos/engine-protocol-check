@@ -30,9 +30,11 @@ VERB_ALLOWED = {
 }
 
 # The crates of the exit-code table: lanes, hosted setup, engine command line, engine start,
-# authority command line, the engine host, and the hosted and headless crates. crates/cli is excluded.
+# authority command line, the engine host, the hosted engine, and the hosted and headless crates.
+# crates/cli is excluded.
 EXIT_CRATES = (
     "bongos_lanes",
+    "bongos_hosted_engine",
     "bongos_hosted_setup",
     "bongos_engine_cli",
     "bongos_engine_start",

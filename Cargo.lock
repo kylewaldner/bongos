@@ -2556,6 +2556,7 @@ dependencies = [
  "bongos_forge",
  "bongos_graph",
  "bongos_hosted",
+ "bongos_hosted_engine",
  "bongos_hosted_setup",
  "bongos_inbox_engine",
  "bongos_lanes",
@@ -2826,6 +2827,36 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "util",
+]
+
+[[package]]
+name = "bongos_hosted_engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_checks",
+ "bongos_engine_host",
+ "bongos_forge",
+ "bongos_hosted",
+ "bongos_hosted_model",
+ "bongos_lanes",
+ "bongos_lanes_model",
+ "bongos_pools",
+ "bongos_project_profile",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_supervision",
+ "bongos_work_engine",
+ "bongos_workflow",
+ "bongos_workflow_model",
+ "futures 0.3.32",
+ "gpui",
+ "paths",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]

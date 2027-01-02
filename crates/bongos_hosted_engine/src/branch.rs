@@ -63,8 +63,8 @@ use gpui::{App, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
 
-use crate::github_host::{PassState, in_transaction, load};
-use crate::hosted_support::LaneProfiles;
+use bongos_lanes::github_host::{PassState, in_transaction, load};
+use bongos_lanes::hosted_support::LaneProfiles;
 
 /// The folder of the state directory that holds the branch jobs' work directories.
 const WORK_DIR: &str = "fan-branches";
@@ -116,7 +116,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         Ok(job) => job,
         Err(error) => return Task::ready(Err(error)),
     };
-    let remote = crate::hosted_support::remote_authority(&repo, cx);
+    let remote = bongos_lanes::hosted_support::remote_authority(&repo, cx);
     let engine = WorkflowEngine::ensure(cx);
     let profiles = LaneProfiles::source(cx);
     let definitions_dir = WorkflowsSettings::get_global(cx).definitions_dir.clone();
@@ -137,7 +137,12 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             system.settled().await;
         }
         let engine = engine.context("workflows are off (workflows.enabled)")?;
-        let loaded = load(&repo, true, crate::github_host::plan_settings_async(&cx)).await?;
+        let loaded = load(
+            &repo,
+            true,
+            bongos_lanes::github_host::plan_settings_async(&cx),
+        )
+        .await?;
         let project = repo.location().id.clone();
         let label_env = label_env_of(loaded.plan.kinds.iter().filter_map(|kind| {
             let lane = LaneId::parse(&format!("{}-1", kind.name))?;
@@ -227,7 +232,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         let settings = loaded.hosted.clone();
         // What a program or checks branch reports is scrubbed of the job's secrets and private
         // names, as `github prepare` set it up; without it such a branch reports nothing.
-        let scrub = crate::github_host::process_scrub().ok();
+        let scrub = bongos_lanes::github_host::process_scrub().ok();
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let end = fan_branch::run_branch(
@@ -829,5 +834,5 @@ impl BranchHost for HostBranch {
 }
 
 #[cfg(test)]
-#[path = "github_branch_tests.rs"]
+#[path = "branch_tests.rs"]
 mod tests;

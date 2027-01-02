@@ -291,6 +291,7 @@ bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_ui = { path = "crates/bongos_graph_ui" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }
 bongos_hosted = { path = "crates/bongos_hosted" }
+bongos_hosted_engine = { path = "crates/bongos_hosted_engine" }
 bongos_hosted_model = { path = "crates/bongos_hosted_model" }
 bongos_hosted_setup = { path = "crates/bongos_hosted_setup" }
 bongos_project_repo = { path = "crates/bongos_project_repo" }
