@@ -66,13 +66,16 @@ pub struct WorkflowPayload {
     /// `Start` runs unattended (`on`) or attended (`off`) by the starter's choice: the
     /// `--unattended` flag of `bongos run`. `None` is the project's setting.
     pub unattended: Option<OnOff>,
-    /// Why a `Cancel` is asked: `job-time-limit` for the hosted job's deadline. `None` is a
-    /// person's cancel.
+    /// Why a `Cancel` is asked: `job-time-limit` for the hosted job's deadline, `usage-limit` for
+    /// a trigger run the job's usage limit cut. `None` is a person's cancel.
     pub end: Option<String>,
 }
 
 /// The `end` word of a cancel at the hosted job's deadline.
 pub const END_JOB_TIME_LIMIT: &str = "job-time-limit";
+
+/// The `end` word of a cancel of a trigger run cut by the hosted job's usage limit.
+pub const END_USAGE_LIMIT: &str = "usage-limit";
 
 /// A yes or no flag as the command line writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +304,7 @@ pub fn execute(
             .map_err(refused),
         WorkflowVerb::Cancel => match payload.end.as_deref() {
             Some(END_JOB_TIME_LIMIT) => engine.cancel_ending(&run, FailureReason::JobTimeLimit, cx),
+            Some(END_USAGE_LIMIT) => engine.cancel_ending(&run, FailureReason::UsageLimit, cx),
             _ => engine.cancel(&run, cx),
         }
         .map(|()| "Workflow run cancelled".to_string())

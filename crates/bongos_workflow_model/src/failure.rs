@@ -165,10 +165,13 @@ pub enum FailureReason {
     /// A step asked for a token the run's workflow version is not granted, or the grants could
     /// not be read. The detail names the token and why. Never retried automatically.
     TokenNotHeld,
+    /// The forge or the git host refused the run's access token (a 401 or 403, or a push refused
+    /// for the workflow permission). A person must change the token; never the definition.
+    ForgeAccessRefused,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 63] = [
+    pub const ALL: [FailureReason; 64] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -232,6 +235,7 @@ impl FailureReason {
         Self::RecordRefused,
         Self::RecordContended,
         Self::TokenNotHeld,
+        Self::ForgeAccessRefused,
     ];
 
     /// The text the run view and the run record show.
@@ -300,6 +304,7 @@ impl FailureReason {
             Self::RecordRefused => "record refused",
             Self::RecordContended => "record contended",
             Self::TokenNotHeld => "token not held",
+            Self::ForgeAccessRefused => "forge access refused",
         }
     }
 
@@ -378,7 +383,8 @@ impl FailureReason {
             | Self::RunnerLost
             | Self::HostingRateLimit
             | Self::MissingSecret
-            | Self::RepositoryUnavailable => FailureClass::Environment,
+            | Self::RepositoryUnavailable
+            | Self::ForgeAccessRefused => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,
