@@ -930,9 +930,13 @@ impl EnvironmentHandler {
         let worktree_only = RunFacts {
             lane_dirs: BTreeMap::new(),
             lane: None,
-            ..facts
+            ..facts.clone()
         };
-        let reading = self.run_reading(&worktree_only, cx);
+        let mut reading = self.run_reading(&worktree_only, cx);
+        if reading.floor.is_none() {
+            // The lane's floor locations (its target, say) count before each node too.
+            reading.floor = self.run_reading(&facts, cx).floor;
+        }
         if !reading.mounts.is_empty() {
             return NodeGo::Wait(Failure::new(
                 FailureReason::MountMissing,
