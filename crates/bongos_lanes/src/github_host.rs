@@ -71,7 +71,6 @@ mod hosted_hooks;
 mod pass_queues;
 mod pass_seams;
 mod settings;
-mod writers;
 
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
@@ -100,12 +99,6 @@ pub use settings::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
-pub use writers::{
-    EVIDENCE_OFF, EvidenceFlight, EvidenceSource, FORCED_EVIDENCE_WAITS, GiveBackEvidence,
-    SharedEvidence, SharedWriter, begin_evidence, begin_write, evidence_input, evidence_now,
-    evidence_source_of, evidence_write, kind_of_engine, process_evidence_writer, progress,
-    run_write, unix_now,
-};
 
 /// The namespace of the host command and the name of the read mode.
 pub const GITHUB_NAMESPACE: &str = "github";
