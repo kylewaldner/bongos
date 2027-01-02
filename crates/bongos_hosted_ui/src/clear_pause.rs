@@ -76,8 +76,7 @@ impl ClearPauseSource for RepoClearPause {
     }
 
     fn clear(&self, acted: ActedBy, cx: &mut App) -> Task<Result<String, String>> {
-        let answer =
-            bongos_lanes::github_host::clear_pause_from_window(self.repo.clone(), acted, cx);
+        let answer = bongos_hosted_engine::clear_pause_from_window(self.repo.clone(), acted, cx);
         cx.spawn(async move |_| match answer.await {
             Ok(value) => Ok(value["message"].as_str().unwrap_or_default().to_string()),
             Err(error) => Err(format!("{error:#}")),
