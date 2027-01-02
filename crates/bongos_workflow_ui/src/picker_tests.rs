@@ -125,12 +125,7 @@ fn a_different_pick_leaves_the_task_as_it_is(cx: &mut TestAppContext) {
     // Starting it runs `two` and still leaves the todo's own `workflow` as it was.
     let run = linked.start(review.request(), cx);
     assert_eq!(
-        linked
-            .engine
-            .test_lifecycle()
-            .record(&run)
-            .unwrap()
-            .workflow,
+        linked.engine.lifecycle().record(&run).unwrap().workflow,
         "two"
     );
     let todos_after = linked.writes.leaf().file.unwrap().todos;
@@ -187,7 +182,7 @@ fn a_missing_input_blocks_enter_until_it_is_supplied(cx: &mut TestAppContext) {
     };
     assert_eq!(request.workflow.as_deref(), Some("needspr"));
     let run = linked.start(request, cx);
-    let lifecycle = linked.engine.test_lifecycle();
+    let lifecycle = linked.engine.lifecycle();
     assert_eq!(lifecycle.record(&run).unwrap().inputs[0].source, "override");
     drop(lifecycle);
 

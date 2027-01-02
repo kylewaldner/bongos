@@ -126,12 +126,11 @@ pub struct GateToast;
 pub(crate) fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed { run, .. } = event;
     let notices = {
-        let (test_run, state) = engine.read(|view| (view.is_test_run(run), view.state(run)));
-        notices_of(
+        let lifecycle = engine.lifecycle();
+        run_notices(
+            &lifecycle,
             &mut cx.default_global::<AnnouncedGlobal>().0,
             run,
-            test_run,
-            state,
         )
     };
     for notice in notices {
@@ -146,25 +145,10 @@ pub fn run_notices<R: Runner>(
     announced: &mut Announced,
     run: &str,
 ) -> Vec<Notice> {
-    notices_of(
-        announced,
-        run,
-        lifecycle.is_test_run(run),
-        lifecycle.state(run),
-    )
-}
-
-/// The toasts of a run whose test-mode flag and state are read: none for a test-mode run.
-fn notices_of(
-    announced: &mut Announced,
-    run: &str,
-    test_run: bool,
-    state: Option<RunState>,
-) -> Vec<Notice> {
-    if test_run {
+    if lifecycle.is_test_run(run) {
         return Vec::new();
     }
-    match state {
+    match lifecycle.state(run) {
         Some(state) => announced.notices(run, &state),
         None => Vec::new(),
     }

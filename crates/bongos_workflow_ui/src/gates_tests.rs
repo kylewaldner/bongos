@@ -72,7 +72,7 @@ fn the_engine_tells_the_sources_and_toasts_once(cx: &mut TestAppContext) {
         .update(|cx| engine.start_in(with_workflow("gatedone"), &world.tree, cx))
         .unwrap();
     for _ in 0..3 {
-        engine.test_lifecycle().tick();
+        engine.lifecycle().tick();
         cx.update(|cx| engine.publish(cx));
     }
     let collected = cx.update(|cx| bongos_work::NeedsYouRegistry::collect(cx));
