@@ -401,6 +401,7 @@ fn group_jobs_hold_on_group_holds_its_finish() {
     let fix = WaitReason::Fix {
         fix: "fixes#3".to_string(),
         exhausted: false,
+        note: None,
     };
     opts.holds.insert(id("g"), fix.clone());
     let pick = candidates_on(

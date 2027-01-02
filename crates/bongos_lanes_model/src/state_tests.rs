@@ -669,3 +669,52 @@ fn progress_of_a_lane_working_a_leaf_ahead_carries_its_marker() {
     );
     assert_eq!(toml::from_str::<Progress>("").unwrap().work_ahead, None);
 }
+
+#[test]
+fn an_exhausted_fix_reason_shows_its_retry_note() {
+    let reason = WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted: true,
+        note: Some(
+            "exhausted (fix); next retry at 2027-01-01 14:20 UTC, round 2 of 4, or at the next \
+             release or definitions change"
+                .to_string(),
+        ),
+    };
+    assert_eq!(
+        reason.to_string(),
+        "held by exhausted fix fixes#3: exhausted (fix); next retry at 2027-01-01 14:20 UTC, \
+         round 2 of 4, or at the next release or definitions change"
+    );
+}
+
+#[test]
+fn a_fix_reason_without_a_note_shows_the_plain_text() {
+    let held = WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted: true,
+        note: None,
+    };
+    assert_eq!(held.to_string(), "held by exhausted fix fixes#3");
+    let before = WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted: false,
+        note: None,
+    };
+    assert_eq!(before.to_string(), "fix fixes#3 comes before it");
+    assert!(!serde_json::to_string(&held).unwrap().contains("note"));
+}
+
+#[test]
+fn an_old_fix_reason_parses_with_no_note() {
+    let reason: WaitReason =
+        serde_json::from_str(r#"{"fix":{"fix":"fixes#3","exhausted":true}}"#).unwrap();
+    assert_eq!(
+        reason,
+        WaitReason::Fix {
+            fix: "fixes#3".to_string(),
+            exhausted: true,
+            note: None,
+        }
+    );
+}

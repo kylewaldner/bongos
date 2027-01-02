@@ -531,6 +531,19 @@ pub struct PauseRecord {
     pub since: Option<u64>,
 }
 
+/// The text a default pause (a usage limit with no reset time) puts in its reason.
+pub const DEFAULT_PAUSE_MARKER: &str = "no reset time: default pause";
+
+impl PauseRecord {
+    /// Whether the pause ends at a reset time the usage limit stated, not at a guessed default.
+    pub fn is_stated_reset(&self) -> bool {
+        !self
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains(DEFAULT_PAUSE_MARKER))
+    }
+}
+
 /// The body of `hosted/pause-cleared`: the pause that was cleared and who cleared it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PauseCleared {
@@ -1213,6 +1226,7 @@ pub fn pause_input(records: &Records, seen: Option<&PauseSeen>, now: u64) -> Opt
         .map(|(record, seen)| PauseInput {
             ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
             first_seen_age_minutes: minutes_between(seen.at, now),
+            stated_reset: record.is_stated_reset(),
         })
 }
 

@@ -1501,7 +1501,8 @@ async fn engine_a_registered_test_failing_alone_leaves_the_row_failing(cx: &mut 
         "{row:?}"
     );
     assert_eq!(world.finished(), [("suite".to_string(), Verdict::Fail)]);
-    assert_eq!(pool.state().released.len(), 2);
+    // The run, its tip rerun and one base rerun, which passed and so decided the test.
+    assert_eq!(pool.state().released.len(), 3);
     assert_reruns_left_nothing(&world, cx, &pool);
 }
 

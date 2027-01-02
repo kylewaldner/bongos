@@ -7,7 +7,7 @@ use bongos_pools_model::ItemState;
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::alert_needs::{
-    CANCEL_RUN_ROUTE, Collected, FixItem, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
+    CANCEL_RUN_ROUTE, Collected, FixItem, HeldView, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
     WINDOW_ROUTES, WatcherLine, clear_pause_route, collect, held_tasks, release_route,
 };
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
@@ -52,6 +52,8 @@ fn halt(records: &mut Records, task: &str, held_by: Option<&str>) {
 
 fn item(name: &str, state: ItemState, depth: u32, person: bool) -> FixItem {
     FixItem {
+        retry: None,
+        parked: false,
         name: name.to_string(),
         state,
         depth,
@@ -70,6 +72,8 @@ fn item(name: &str, state: ItemState, depth: u32, person: bool) -> FixItem {
 /// A fix item whose stop is a run at the job time limit, with `stops` stops folded into it.
 fn time_limit_item(name: &str, state: ItemState, stops: u32) -> FixItem {
     FixItem {
+        retry: None,
+        parked: false,
         stop_reason: "job time limit reached".to_string(),
         stops,
         run: Some("4242".to_string()),
@@ -377,6 +381,19 @@ fn alert_needs_other_holds_are_no_need() {
 }
 
 #[test]
+fn alert_needs_a_stated_reset_pause_past_the_limit_is_not_a_need() {
+    let records = Records::new();
+    let settings = settings(false);
+    let mut input = inputs(&records, &settings);
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 3 * 24 * 60,
+        first_seen_age_minutes: settings.timing.max_pause_minutes + 60,
+        stated_reset: true,
+    });
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
 fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
     let records = Records::new();
     let settings = settings(false);
@@ -386,18 +403,21 @@ fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit,
+        stated_reset: false,
     });
     assert!(collect(&input).needs.is_empty(), "within its limit");
 
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 0,
         first_seen_age_minutes: limit + 100,
+        stated_reset: false,
     });
     assert!(collect(&input).needs.is_empty(), "ended");
 
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: limit + 1,
+        stated_reset: false,
     });
     let collected = collect(&input);
     assert_eq!(
@@ -467,6 +487,7 @@ fn alert_needs_several_needs_at_once_sorted_by_kind_then_subject() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 10,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 5,
+        stated_reset: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -574,6 +595,7 @@ fn alert_needs_automatic_stops_are_never_needs() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 20,
         first_seen_age_minutes: 5,
+        stated_reset: false,
     });
     input.watch = &lines;
     let collected = collect(&input);
@@ -662,6 +684,8 @@ fn stale_claim_bound(settings: &HostedSettings) -> u64 {
 /// A claimed fix item taken `age` seconds before [`NOW`].
 fn claimed_for(name: &str, age: u64) -> FixItem {
     FixItem {
+        retry: None,
+        parked: false,
         claimed_at: Some(NOW - age),
         ..item(name, ItemState::Claimed, 1, false)
     }
@@ -772,6 +796,44 @@ fn alert_needs_held_task_held_by_a_fix_may_not_be_released_and_names_the_item() 
     assert!(held.person_fix);
     assert!(!held.fix_unseen);
     assert_eq!(held.reason.as_deref(), Some("attempts reached"));
+}
+
+/// The held line of task `t1`, held by `fixes#3` whose retry words are `retry`.
+fn held_line_with_retry(retry: Option<&str>) -> String {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#3"));
+    let items = [FixItem {
+        retry: retry.map(str::to_string),
+        ..item("fixes#3", ItemState::Open, 1, false)
+    }];
+    let view = HeldView::from_records(&records, Some(&items));
+    let lines = view.lines(60, 0);
+    lines
+        .into_iter()
+        .find(|line| line.contains("t1:"))
+        .expect("the held line")
+}
+
+#[test]
+fn alert_needs_held_line_shows_the_holding_items_retry_words() {
+    let waits = held_line_with_retry(Some("waits for a new release or definitions"));
+    assert!(
+        waits.contains("held by fix fixes#3, waits for a new release or definitions"),
+        "{waits}"
+    );
+    let timed = held_line_with_retry(Some("next retry at 2027-01-01 14:20 UTC"));
+    assert!(
+        timed.contains("held by fix fixes#3, next retry at 2027-01-01 14:20 UTC"),
+        "{timed}"
+    );
+}
+
+#[test]
+fn alert_needs_held_line_without_a_retry_record_is_unchanged() {
+    assert_eq!(
+        held_line_with_retry(None),
+        "    t1: class runner-lost, attempts 3, reason: attempts reached, held by fix fixes#3"
+    );
 }
 
 #[test]
@@ -928,6 +990,7 @@ fn alert_needs_window_routes_are_on_in_collect_and_named_in_the_body() {
     input.pause_seen = Some(PauseInput {
         ends_in_minutes: 30,
         first_seen_age_minutes: settings.timing.max_pause_minutes + 1,
+        stated_reset: false,
     });
     let collected = collect(&input);
     assert_eq!(
@@ -1071,6 +1134,8 @@ fn alert_needs_rendered_needs_of_each_fix_state_are_unchanged() {
             item("fixes#1", state, depth, false),
             time_limit_item("fixes#2", state, 1),
             FixItem {
+                retry: None,
+                parked: false,
                 claimed_at: Some(NOW - bound - 1),
                 ..item("fixes#3", state, 1, false)
             },
@@ -1094,6 +1159,178 @@ fn alert_needs_rendered_needs_of_each_fix_state_are_unchanged() {
             "Claimed|time-limit|fixes#2|job time limit reached: run nightly (4242)|[\"run: 4242\", \"stops: 1\"]|bongos queue close fixes#2 --reason \"<what you did>\"",
             "Claimed|stale-claim|fixes#3|Fix fixes#3 has been claimed for 420 minutes, longer than a hosted job can run|[\"claimed: 2033-05-17 20:33 UTC\", \"bound: 420 minutes\"]|bongos queue close fixes#3 --reason \"<what you did>\"",
             "Exhausted|repair-exhausted|fixes#1|Fix fixes#1 ran out of repair attempts at depth 2|[\"reason: attempts reached\", \"stops: 2\", \"holds tasks: t1\"]|bongos queue close fixes#1 --reason \"<what you did>\"",
+        ]
+    );
+}
+
+/// The retry words of an exhausted root, as the queue record says them.
+const RETRY: &str = "exhausted (fix); next retry at 2027-01-01 14:20 UTC, round 2 of 4, or at the \
+                     next release or definitions change";
+
+fn exhausted_with(retry: Option<&str>, parked: bool, depth: u32) -> FixItem {
+    FixItem {
+        retry: retry.map(str::to_string),
+        parked,
+        before_tasks: vec!["t1".to_string(), "t2".to_string()],
+        ..item("fixes#3", ItemState::Exhausted, depth, false)
+    }
+}
+
+#[test]
+fn alert_needs_repair_exhausted_names_the_next_retry_round_and_change() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![exhausted_with(Some(RETRY), false, depth)]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["repair-exhausted/fixes#3"]);
+    let need = &collected.needs[0];
+    assert_eq!(
+        need.reason,
+        format!("Fix fixes#3 ran out of repair attempts at depth 2; {RETRY}")
+    );
+    assert!(need.reason.contains("next retry at 2027-01-01 14:20 UTC"));
+    assert!(need.reason.contains("round 2 of 4"));
+    assert!(
+        need.reason
+            .contains("or at the next release or definitions change")
+    );
+    let release = release_route(WINDOW_ROUTES).expect("a route");
+    assert_eq!(
+        need.evidence,
+        [
+            "reason: attempts reached".to_string(),
+            "stops: 2".to_string(),
+            "holds tasks: t1, t2".to_string(),
+            format!("retry: {RETRY}"),
+            format!("Free it now: {release} or `bongos github release <task>` for each held task"),
+        ]
+    );
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#3 --reason \"<what you did>\""
+    );
+    assert_eq!(need.window.as_deref(), Some(QUEUE_CLOSE_ROUTE));
+}
+
+#[test]
+fn alert_needs_a_depth_two_repair_shows_the_retry_record_of_its_root() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    let root = FixItem {
+        retry: Some(RETRY.to_string()),
+        before_tasks: vec!["t1".to_string()],
+        ..item("fixes#1", ItemState::Exhausted, 0, false)
+    };
+    let repair = FixItem {
+        subject: Some("fixes#1".to_string()),
+        retry: None,
+        ..item("fixes#3", ItemState::Exhausted, depth, false)
+    };
+    input.fix_items = Some(Ok(vec![root, repair]));
+    let collected = collect(&input);
+    let need = collected
+        .needs
+        .iter()
+        .find(|need| need.subject == "fixes#3")
+        .expect("the repair's need");
+    assert!(
+        need.reason.ends_with(&format!("; {RETRY}")),
+        "{}",
+        need.reason
+    );
+    assert!(need.evidence.contains(&format!("retry: {RETRY}")));
+    assert!(
+        need.evidence
+            .iter()
+            .any(|line| line.starts_with("Free it now"))
+    );
+}
+
+#[test]
+fn alert_needs_many_held_tasks_keep_the_free_it_now_line_inside_the_bounded_evidence() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    let tasks: Vec<String> = (1..=7)
+        .map(|n| format!("task-with-a-long-name-{n}"))
+        .collect();
+    input.fix_items = Some(Ok(vec![FixItem {
+        before_tasks: tasks,
+        ..exhausted_with(Some(RETRY), false, depth)
+    }]));
+    let collected = collect(&input);
+    let evidence = &collected.needs[0].evidence;
+    let free: Vec<&String> = evidence
+        .iter()
+        .filter(|line| line.starts_with("Free it now"))
+        .collect();
+    assert_eq!(
+        free.len(),
+        1,
+        "one line for all the held tasks: {evidence:?}"
+    );
+    let bounded = bongos_hosted_model::alerts::bound_evidence(evidence);
+    assert_eq!(
+        bounded
+            .iter()
+            .filter(|line| line.starts_with("Free it now"))
+            .count(),
+        1,
+        "{bounded:?}"
+    );
+    assert_eq!(
+        bounded.last().map(String::as_str),
+        Some(free[0].as_str()),
+        "the route line is whole: {bounded:?}"
+    );
+}
+
+#[test]
+fn alert_needs_a_parked_item_is_repair_exhausted_at_any_depth() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![exhausted_with(
+        Some("exhausted (diagnosis); waits for a new release or definitions"),
+        true,
+        1,
+    )]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["repair-exhausted/fixes#3"]);
+    assert_eq!(
+        collected.needs[0].reason,
+        "Fix fixes#3 ran out of repair attempts at depth 1; exhausted (diagnosis); waits for a new \
+         release or definitions"
+    );
+    // Not parked and not at full depth: no need.
+    input.fix_items = Some(Ok(vec![exhausted_with(Some(RETRY), false, 1)]));
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
+fn alert_needs_with_retries_off_the_repair_exhausted_text_is_today_s() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![exhausted_with(None, false, depth)]));
+    let collected = collect(&input);
+    let need = &collected.needs[0];
+    assert_eq!(
+        need.reason,
+        "Fix fixes#3 ran out of repair attempts at depth 2"
+    );
+    assert_eq!(
+        need.evidence,
+        [
+            "reason: attempts reached".to_string(),
+            "stops: 2".to_string(),
+            "holds tasks: t1, t2".to_string(),
         ]
     );
 }

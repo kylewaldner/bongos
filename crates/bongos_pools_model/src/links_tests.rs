@@ -241,6 +241,7 @@ fn before_holds_an_unstarted_task_and_not_a_started_one() {
                 item: "id-3".to_string(),
                 name: "fixes#3".to_string(),
                 exhausted: false,
+                note: None,
             }]
         )])
     );
@@ -253,6 +254,40 @@ fn before_holds_an_unstarted_task_and_not_a_started_one() {
     let mut fix = item(3, ItemState::Claimed);
     fix.before = vec![task_link("A")];
     assert!(plan(&[fix], &facts).holds.is_empty());
+}
+
+#[test]
+fn a_hold_carries_the_retry_text_of_its_fix() {
+    use crate::queue::Healing;
+    use crate::retry::{ExhaustReason, Retry};
+
+    let mut facts = FakeFacts::default();
+    facts.add("A", "Alpha", None);
+    let mut fix = item(3, ItemState::Exhausted);
+    fix.before = vec![task_link("A")];
+    let plain = plan(std::slice::from_ref(&fix), &facts);
+    assert_eq!(plain.holds["A"][0].note, None);
+
+    // 2027-01-01 14:20:00 UTC.
+    fix.healing = Some(Healing {
+        retry: Some(Retry {
+            reason: ExhaustReason::Fix,
+            rounds: 1,
+            next_at: Some(1_798_813_200),
+            ..Retry::default()
+        }),
+        ..Healing::default()
+    });
+    let expected = fix.retry_text(&chrono::Utc, 4);
+    assert_eq!(
+        expected.as_deref(),
+        Some(
+            "exhausted (fix); next retry at 2027-01-01 14:20 UTC, round 2 of 4, or at the next \
+             release or definitions change"
+        )
+    );
+    let held = plan(&[fix], &facts);
+    assert_eq!(held.holds["A"][0].note, expected);
 }
 
 #[test]

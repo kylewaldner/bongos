@@ -202,6 +202,9 @@ pub enum WaitReason {
         fix: String,
         #[serde(default)]
         exhausted: bool,
+        /// The fix's retry text, when its record has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// The leaf is not worked ahead of its parent, for the reason given.
     WorkAhead(WorkAheadReason),
@@ -270,12 +273,19 @@ impl fmt::Display for WaitReason {
             WaitReason::Held { reason } => write!(f, "held: {reason}"),
             WaitReason::Fix {
                 fix,
-                exhausted: false,
-            } => write!(f, "fix {fix} comes before it"),
-            WaitReason::Fix {
-                fix,
-                exhausted: true,
-            } => write!(f, "held by exhausted fix {fix}"),
+                exhausted,
+                note,
+            } => {
+                if *exhausted {
+                    write!(f, "held by exhausted fix {fix}")?;
+                } else {
+                    write!(f, "fix {fix} comes before it")?;
+                }
+                match note {
+                    Some(note) => write!(f, ": {note}"),
+                    None => Ok(()),
+                }
+            }
             WaitReason::Bound => f.write_str("outside the bound"),
             WaitReason::Finished => f.write_str("finished"),
             WaitReason::Hook { point, message } => write!(f, "{point}: {message}"),

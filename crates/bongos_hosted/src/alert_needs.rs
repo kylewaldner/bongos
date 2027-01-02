@@ -109,6 +109,13 @@ pub struct FixItem {
     pub run_name: Option<String>,
     /// When the item was claimed, in unix seconds, while it is claimed and the time is known.
     pub claimed_at: Option<u64>,
+    /// The words of the item's retry record ([`bongos_pools_model::Item::retry_text`]): what it
+    /// waits for and when. Read from the queue record only, and `None` while retries are off.
+    pub retry: Option<String>,
+    /// Whether the item is parked: exhausted by a diagnosis that blamed the engine or the
+    /// definitions, so it waits for a release or a definitions change at any repair depth. Only
+    /// set while retries are on.
+    pub parked: bool,
     /// The `<queue>#<seq>` name of the item this one repairs, `None` for a first fix.
     pub subject: Option<String>,
 }
@@ -200,6 +207,8 @@ pub struct HeldTask {
     pub fix_unseen: bool,
     /// Who released the task, when the record says so.
     pub released: Option<ActedBy>,
+    /// The retry words of the holding fix item ([`FixItem::retry`]), when it has a retry record.
+    pub retry: Option<String>,
 }
 
 impl HeldTask {
@@ -262,6 +271,7 @@ pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead 
                 halted_at: None,
                 person_fix: fix.is_some_and(|fix| fix.person),
                 fix_unseen: held_by.is_some() && fix.is_none(),
+                retry: fix.and_then(|fix| fix.retry.clone()),
                 released: released_of(&table),
                 held_by,
                 note,
@@ -422,6 +432,10 @@ impl HeldView {
                 (Some(item), true) => format!("held by fix {item} (not in the read)"),
                 (Some(item), false) => format!("held by fix {item}"),
                 (None, _) => "may be released".to_string(),
+            };
+            let hold = match &task.retry {
+                Some(retry) => format!("{hold}, {retry}"),
+                None => hold,
             };
             out.push(format!(
                 "    {}: {class}, {attempts}, reason: {reason}, {hold}",
@@ -603,11 +617,15 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
     whole
 }
 
+/// A need for each fix item that ran out of repair attempts at the deepest repair depth, and for
+/// each parked item (whatever its depth). With a retry record ([`FixItem::retry`]) the need says
+/// what happens next and when, and names how to free each held task now; without one the need is
+/// the plain text.
 fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
     let depth = input.settings.self_healing.repair_depth;
     for item in items
         .iter()
-        .filter(|item| item.state == ItemState::Exhausted && item.depth == depth)
+        .filter(|item| item.state == ItemState::Exhausted && (item.depth == depth || item.parked))
     {
         let mut evidence = vec![
             format!("reason: {}", item.reason),
@@ -634,7 +652,7 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
         if !root.before_tasks.is_empty() {
             evidence.push(format!("holds tasks: {}", root.before_tasks.join(", ")));
         }
-        let reason = if repaired {
+        let mut reason = if repaired {
             let tasks = if root.before_tasks.is_empty() {
                 String::new()
             } else {
@@ -653,6 +671,19 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
                 item.name, item.depth
             )
         };
+        // The retry schedule is written on the root of the chain.
+        if let Some(retry) = root.retry.as_ref().or(item.retry.as_ref()) {
+            reason.push_str(&format!("; {retry}"));
+            evidence.push(format!("retry: {retry}"));
+            if !root.before_tasks.is_empty() {
+                // One line for every held task (the "holds tasks" line names them), so the
+                // bounded evidence never cuts a later task's route.
+                evidence.push(format!(
+                    "Free it now: {} or `bongos github release <task>` for each held task",
+                    release_route(WINDOW_ROUTES).unwrap_or("`github: release task`")
+                ));
+            }
+        }
         needs.push(
             Need::new(
                 NeedKind::RepairExhausted,
@@ -796,7 +827,7 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
         return;
     };
     let limit = input.settings.timing.max_pause_minutes;
-    if pause.ends_in_minutes <= 0 || pause.first_seen_age_minutes <= limit {
+    if pause.ends_in_minutes <= 0 || pause.stated_reset || pause.first_seen_age_minutes <= limit {
         return;
     }
     let ends_at = input
