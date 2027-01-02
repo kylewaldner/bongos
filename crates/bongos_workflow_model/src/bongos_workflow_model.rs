@@ -27,6 +27,7 @@ pub mod sccache;
 pub mod scheduler;
 pub mod schema;
 pub mod source;
+pub mod start_at;
 pub mod state_doc;
 pub mod template;
 pub mod unsandboxed;

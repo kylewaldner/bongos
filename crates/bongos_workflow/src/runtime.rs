@@ -70,6 +70,7 @@ use bongos_workflow_model::record::{
     JudgeVerdict, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
 };
 use bongos_workflow_model::scheduler::Branch;
+use bongos_workflow_model::start_at::StartAt;
 use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
@@ -5049,6 +5050,53 @@ impl<R: Runner> Runtime<R> {
             self.runs[index].append(Event::Resumed);
         }
         self.requeue(index);
+        Ok(())
+    }
+
+    /// Records how run `id`, which has not begun, starts when it was asked to start at a node
+    /// ([`resolve_start_at`](bongos_workflow_model::start_at::resolve_start_at)): for
+    /// [`StartAt::At`] a `NodeFinished` with no result and no failure for each handed-back
+    /// ancestor, then `StartedAt`; for [`StartAt::Dropped`] a `StartNote` with the note. Nothing
+    /// is written for [`StartAt::FromStart`], so a run with no `start_at` has the log it always
+    /// had.
+    pub fn record_start_at(&mut self, id: &str, start: &StartAt) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let io = |error: std::io::Error| {
+            RuntimeError::Io(format!("could not record the start of run {id}: {error}"))
+        };
+        match start {
+            StartAt::FromStart => {}
+            StartAt::Dropped { note } => {
+                self.runs[index]
+                    .try_append(Event::StartNote { text: note.clone() })
+                    .map_err(io)?;
+            }
+            StartAt::At { node, handed_back } => {
+                for ancestor in handed_back {
+                    self.runs[index]
+                        .try_append(Event::NodeFinished {
+                            key: NodeKey::new(ancestor.clone(), 1),
+                            try_number: 1,
+                            result: None,
+                            failure: None,
+                            cost_usd: 0.0,
+                            turns: None,
+                            elapsed_ms: 0,
+                            session_id: None,
+                            confinement_refusals: Vec::new(),
+                            tokens: None,
+                            stop: Default::default(),
+                        })
+                        .map_err(io)?;
+                }
+                self.runs[index]
+                    .try_append(Event::StartedAt {
+                        node: node.clone(),
+                        handed_back: handed_back.clone(),
+                    })
+                    .map_err(io)?;
+            }
+        }
         Ok(())
     }
 

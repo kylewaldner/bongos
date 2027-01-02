@@ -3117,3 +3117,100 @@ fn each_runtime_refusal_reaches_its_command_with_its_kind_message_and_fix() {
         assert!(row.refusal.offers.is_empty(), "{origin}");
     }
 }
+
+fn two_at(start_at: Option<&str>) -> StartRequest {
+    StartRequest {
+        start_at: start_at.map(str::to_string),
+        ..with_workflow("two")
+    }
+}
+
+#[test]
+fn start_at_skips_ancestors() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let run = world.start(&mut lifecycle, two_at(Some("work"))).unwrap();
+    settle(&mut lifecycle);
+    // `plan` was handed back: only `work` ever starts.
+    assert_eq!(started_nodes(&lifecycle), ["work"]);
+    let events = lifecycle.runtime().events(&run).unwrap();
+    assert!(events.contains(&Event::StartedAt {
+        node: "work".to_string(),
+        handed_back: vec!["plan".to_string()],
+    }));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::NodeFinished { key, result: None, failure: None, .. } if *key == NodeKey::new("plan", 1)
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::StartNote { .. }))
+    );
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(started_nodes(&lifecycle), ["work"]);
+}
+
+#[test]
+fn start_at_unknown_node_starts_from_beginning() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let run = world
+        .start(&mut lifecycle, two_at(Some("no-such-node")))
+        .unwrap();
+    settle(&mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["plan"]);
+    let events = lifecycle.runtime().events(&run).unwrap();
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::StartedAt { .. } | Event::StartNote { .. } | Event::NodeFinished { .. }
+    )));
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+}
+
+#[test]
+fn start_at_dropped_when_template_reads_ancestor() {
+    let world = World::new();
+    fs::write(
+        world.profile().join("two").join("work.md"),
+        "Build on {{nodes.plan.summary}}\n",
+    )
+    .unwrap();
+    let mut lifecycle = world.lifecycle();
+    let run = world.start(&mut lifecycle, two_at(Some("work"))).unwrap();
+    settle(&mut lifecycle);
+    // The run begins at the start node, and says why.
+    assert_eq!(started_nodes(&lifecycle), ["plan"]);
+    let events = lifecycle.runtime().events(&run).unwrap();
+    assert!(events.contains(&Event::StartNote {
+        text: "handed back at the start: work reads plan".to_string(),
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::StartedAt { .. } | Event::NodeFinished { .. }
+    )));
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+}
+
+#[test]
+fn no_start_at_is_as_today() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    assert_eq!(StartRequest::new(LEAF).start_at, None);
+    let run = world.start(&mut lifecycle, two_at(None)).unwrap();
+    settle(&mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["plan"]);
+    let events = lifecycle.runtime().events(&run).unwrap();
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::StartedAt { .. } | Event::StartNote { .. } | Event::NodeFinished { .. }
+    )));
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+}
