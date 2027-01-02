@@ -914,6 +914,9 @@ pub struct PassItemGiveBack {
     max_attempts: BTreeMap<String, u32>,
     /// The `[self_healing]` table the retry sweep follows.
     self_healing: bongos_hosted_model::SelfHealing,
+    /// The queues the definitions declare: the sweep files a diagnosis into them, keeping
+    /// `self_healing.stops_kept` stops on a folded one.
+    decls: Vec<bongos_pools_model::QueueDecl>,
     /// The commit and definitions tree the pass read; none when unreadable.
     definitions: Option<bongos_hosted_model::DefinitionsAt>,
 }
@@ -954,6 +957,7 @@ pub fn pass_item_give_back(
             .filter_map(|decl| Some((decl.name.clone(), decl.max_attempts?)))
             .collect(),
         self_healing: request.self_healing,
+        decls,
         definitions: request.definitions,
     }
 }
@@ -987,7 +991,8 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
     }
 
     /// Starts the retry rounds due at `now` while retries are on
-    /// ([`crate::hosted_retries::sweep`]), for this binary's release.
+    /// ([`crate::hosted_retries::sweep`]), for this binary's release, and files the diagnoses of
+    /// parked roots into the declared queues.
     fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, bongos_hosted::health::WriteError> {
         if !self.self_healing.retries_on() {
             return Ok(Vec::new());
@@ -998,6 +1003,7 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
         );
         smol::block_on(crate::hosted_retries::sweep(
             &self.store,
+            &self.decls,
             self.definitions.as_ref(),
             &self.self_healing,
             own_release.as_deref(),
