@@ -256,7 +256,7 @@ mod setup_api_limits {
     use gpui::{TestAppContext, UpdateGlobal as _};
     use settings::{Settings as _, SettingsStore};
 
-    use bongos_lanes::github_host::api_limits;
+    use crate::plan::api_limits;
 
     #[gpui::test]
     fn the_setup_api_settings_reach_the_limits(cx: &mut TestAppContext) {

@@ -165,7 +165,7 @@ mod endings_in_waits {
     }
 
     fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
-        use bongos_lanes::github_host::{remote_records_with_status, status_task_keys};
+        use crate::plan::{remote_records_with_status, status_task_keys};
         use bongos_lanes::test_support::FakeRemote;
         use bongos_lanes_model::TaskId;
 
@@ -190,7 +190,7 @@ mod endings_in_waits {
 
     #[test]
     fn with_self_healing_off_the_status_reads_no_task_record() {
-        use bongos_lanes::github_host::status_task_keys;
+        use crate::plan::status_task_keys;
         use bongos_lanes_model::TaskId;
 
         assert!(status_task_keys(false, [TaskId("t1".to_string())]).is_empty());

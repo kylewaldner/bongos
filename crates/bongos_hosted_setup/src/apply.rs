@@ -406,7 +406,7 @@ pub(crate) fn apply_mode(
     };
     let approvals = approvals_dir(paths::data_dir());
     let times = crate::set_up::verify_times(cx);
-    let limits = bongos_lanes::github_host::api_limits(cx);
+    let limits = bongos_hosted_engine::api_limits(cx);
     let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.background_spawn(async move {
         let line = read_proof_line();

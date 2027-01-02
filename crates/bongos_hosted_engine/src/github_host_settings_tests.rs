@@ -171,7 +171,8 @@ mod gate_flag_tests {
     use tempfile::TempDir;
 
     use super::{GITHUB_AUTHORITY, project};
-    use bongos_lanes::github_host::{PlanSettings, load_at};
+    use crate::plan::load_at;
+    use bongos_lanes::github_host::PlanSettings;
 
     fn settings_with_cache_limits(cache_limits: bool) -> PlanSettings {
         PlanSettings {

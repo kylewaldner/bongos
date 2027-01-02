@@ -394,7 +394,7 @@ pub fn set_up_for(
     let settings = bongos_lanes::github_host::plan_settings(cx);
     let seam = Seam::current(cx);
     let times = crate::set_up::verify_times(cx);
-    let limits = bongos_lanes::github_host::api_limits(cx);
+    let limits = bongos_hosted_engine::api_limits(cx);
     let events = SetUpEvents::current(cx);
     let window_id = window.window_handle().window_id();
     let (closed_tx, closed) = smol::channel::bounded::<()>(1);
