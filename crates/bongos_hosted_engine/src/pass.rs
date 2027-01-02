@@ -14,11 +14,11 @@ use bongos_lanes::github_host::{
     CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, HostedQueues,
     ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, PassState, PassTriggersRequest,
     QUEUES_DEFINITIONS_FILE, ambient_actions_options, definitions_text_at, fix_items_of,
-    hosted_explain, hosted_read_async, hosted_settings_read, hosted_settings_shown, hosted_view,
-    in_transaction, item_give_back_hook, job_budget_async, load, pass_holds_hook, pass_queues_hook,
+    hosted_explain, hosted_read_async, hosted_settings_read, hosted_settings_shown, in_transaction,
+    item_give_back_hook, job_budget_async, load, pass_holds_hook, pass_queues_hook,
     pass_triggers_hook, pass_watch_hook, plan_settings_async, publish_hosted_view, stop_sink,
-    stop_triggers, task_facts, triggers_text_at, warm_runs_listed, watch_hosted_settings,
-    watcher_files_at, with_record_results, workflow_repository,
+    stop_triggers, task_facts, triggers_text_at, watch_hosted_settings, watcher_files_at,
+    with_record_results, workflow_repository,
 };
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
@@ -26,6 +26,8 @@ use bongos_work_engine::pr_watch;
 use gpui::{App, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
+
+use crate::view::{hosted_view, warm_runs_listed};
 
 /// `github dispatch [--report]`: one dispatcher pass. It sets the engine-only secrets from the
 /// hosted settings first (as `github prepare` does), since a dispatcher runs no prepare.

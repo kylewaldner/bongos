@@ -19,7 +19,7 @@ const HELD_T1: &str = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = 
 
 #[gpui::test]
 fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut TestAppContext) {
-    use bongos_lanes::github_host::{desktop_hosted_view, lane_runs_listed};
+    use crate::view::{desktop_hosted_view, lane_runs_listed};
     use bongos_lanes::{LaneStatus, LanesStatus};
     use bongos_lanes_model::{LaneId, LaneState};
     use bongos_project_repo_model::authority::Provenance;
@@ -121,7 +121,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
 
 #[test]
 fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
-    use bongos_lanes::github_host::desktop_hosted_view;
+    use crate::view::desktop_hosted_view;
     use bongos_project_repo_model::authority::Provenance;
     let t1 = RecordKey::Task("t1".into());
     let mut settings = HostedSettings::default();
@@ -145,10 +145,10 @@ fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
 
 #[test]
 fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
+    use crate::view::hosted_view_of;
     use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list, request_record};
     use bongos_hosted_model::note::HostedRun;
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::hosted_view_of;
 
     let items: Vec<serde_json::Value> = (0..3)
         .map(|i| serde_json::json!(format!("item {i}")))
@@ -267,9 +267,9 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
 
 #[test]
 fn a_full_fan_out_cap_waits_only_when_an_index_waits() {
+    use crate::view::hosted_view_of;
     use bongos_hosted_model::fan::request_record;
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::hosted_view_of;
 
     let request = two_dispatched_fan_request();
     let key = request_record(&request.id());
@@ -331,9 +331,9 @@ fn branch_retries_lists_the_branches_given_another_round() {
 
 #[test]
 fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
+    use crate::view::hosted_view_of;
     use bongos_hosted_model::fan::{IndexState, branch_list, request_record};
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::hosted_view_of;
 
     let mut request = two_dispatched_fan_request();
     let items: Vec<serde_json::Value> = (0..10)
@@ -375,9 +375,9 @@ fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
 
 #[test]
 fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
+    use crate::view::desktop_hosted_view;
     use bongos_hosted_model::fan::{IndexState, request_record};
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::desktop_hosted_view;
 
     let mut request = two_dispatched_fan_request();
     request.indexes.push(IndexState::Requested);
@@ -404,8 +404,9 @@ fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
 // lane's progress and its fan branches' links show without waiting for a pass.
 #[gpui::test]
 fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAppContext) {
+    use crate::view::desktop_hosted_view;
     use bongos_hosted_model::fan::request_record;
-    use bongos_lanes::github_host::{desktop_hosted_view, remote_records_with_status};
+    use bongos_lanes::github_host::remote_records_with_status;
     use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
     use bongos_project_repo_model::authority::Provenance;
 
@@ -507,9 +508,9 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
 // The pass view's cap waits are the plan's own waits, mapped one to one.
 #[test]
 fn the_pass_view_shows_the_waits_of_the_plan() {
+    use crate::view::{hosted_view_of, hosted_view_with, plan_waits};
     use bongos_hosted_model::dispatch::{Wait, WaitReason};
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::{hosted_view_of, hosted_view_with, plan_waits};
     let settings = HostedSettings::parse("schema = 1\n").unwrap();
     let kinds = vec!["build".to_string()];
     let waits = vec![
@@ -675,8 +676,7 @@ fn a_halted_task_gets_a_halted_row_and_no_lane_row() {
     let key = RecordKey::Task("task-3".to_string());
     let body = "state = \"halted\"\n".to_string();
     let records = [(&key, body.as_str())];
-    let view =
-        bongos_lanes::github_host::hosted_view_of(records, &[], &HostedSettings::default(), &[]);
+    let view = crate::view::hosted_view_of(records, &[], &HostedSettings::default(), &[]);
     let rows = halted_rows(&view.halted);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].task, "task-3");
