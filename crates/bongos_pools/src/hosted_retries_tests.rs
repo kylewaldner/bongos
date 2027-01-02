@@ -426,6 +426,9 @@ fn may_take_compares_the_round_release_with_the_engine_release() {
     assert!(!may_take(&guarded, None));
     assert!(!may_take(&guarded, Some("nightly")));
     assert!(!may_take(&guarded, Some("")));
+    let garbled = open_root(Some("garbage")).items.remove(0).item;
+    assert!(!may_take(&garbled, Some(NEW)));
+    assert!(!may_take(&garbled, Some("0.45.0")));
     let free = open_root(None).items.remove(0).item;
     assert!(may_take(&free, None));
     assert!(may_take(&free, Some("nightly")));
@@ -498,5 +501,61 @@ async fn an_item_without_a_round_release_is_taken_by_any_engine(_cx: &mut TestAp
             .take_planned(QUEUE, lane(), "run-1", |_| Some("root".to_string()))
             .await;
         assert_eq!(planned.taken.unwrap().unwrap().id, "root", "{own:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_push_folding_onto_a_guarded_root_is_not_claimed_by_an_older_engine(
+    _cx: &mut TestAppContext,
+) {
+    let text = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\ndedupe = \"title\"\n";
+    let decl = bongos_pools_model::parse_queues(text)
+        .unwrap()
+        .decls
+        .remove(0);
+    let push = |store: RemoteQueueStore| {
+        let decl = decl.clone();
+        async move {
+            let dedupe = crate::queues::Dedupe {
+                decl: &decl,
+                kept: bongos_pools_model::STOPS_KEPT,
+                seed: None,
+                heal: Some(crate::queues::HealBid {
+                    engine: "taker",
+                    run: "run-heal",
+                    max_heals: 5,
+                }),
+            };
+            store
+                .enqueue_folding(
+                    QUEUE,
+                    "pushed",
+                    BTreeMap::from([("title".to_string(), "root".to_string())]),
+                    None,
+                    "desk",
+                    Some(dedupe),
+                    |_, _, _| Ok(()),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    for own in [Some(OLD), Some("nightly"), None] {
+        let remote = remote_with(&open_root(Some(NEW)));
+        let pushed = push(guarded_store(&remote, own)).await;
+        assert!(pushed.folded, "{own:?}");
+        let after = record(&remote);
+        let root = found(&after, "root");
+        assert_eq!(root.state, ItemState::Open, "{own:?}");
+        assert_eq!(root.claim, None, "{own:?}");
+        assert_eq!(after.items[0].holder, None, "{own:?}");
+    }
+    for own in [NEW, "0.45.0"] {
+        let remote = remote_with(&open_root(Some(NEW)));
+        let pushed = push(guarded_store(&remote, Some(own))).await;
+        assert!(pushed.folded, "{own}");
+        let after = record(&remote);
+        assert_eq!(found(&after, "root").state, ItemState::Claimed, "{own}");
+        assert!(after.items[0].holder.is_some(), "{own}");
     }
 }

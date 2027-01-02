@@ -736,6 +736,7 @@ impl RemoteQueueStore {
                 link(&mut folded, &items, &item.pushed)?;
                 dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
                 if let Some(bid) = dedupe.heal
+                    && crate::hosted_retries::may_take(&folded, self.release.as_deref())
                     && bid.judge(&mut folded, remote.holder.is_some(), &item.pushed.at)
                         == HealVerdict::Allowed
                 {

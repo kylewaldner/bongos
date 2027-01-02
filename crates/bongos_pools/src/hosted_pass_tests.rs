@@ -1524,6 +1524,7 @@ fn a_consumer_does_not_choose_a_root_guarded_by_a_newer_release() {
 
     let mut bench = Bench::new();
     bench.push_item("guarded");
+    bench.push_item("plain");
     let key = queue_key("fixes").unwrap();
     let mut record: QueueRecord = toml::from_str(&bench.remote.body(&key).unwrap()).unwrap();
     record.items[0].item.healing = Some(Healing {
@@ -1561,13 +1562,29 @@ fn a_consumer_does_not_choose_a_root_guarded_by_a_newer_release() {
     for release in [None, Some("0.43.0"), Some("not a release")] {
         bench.effects.queues = store_at(release);
         let mut sweep = bench.sweep(&triggers, Vec::new());
-        assert!(sweep.due(now).unwrap().is_empty(), "{release:?}");
+        let due = sweep.due(now).unwrap();
+        assert_eq!(due.len(), 1, "{release:?}");
+        assert_eq!(
+            due[0].action,
+            TriggerAction::Workflow {
+                inputs: BTreeMap::from([("failing".to_string(), "plain".to_string())])
+            },
+            "{release:?}: the plain item, not the guarded root"
+        );
     }
     assert_eq!(bench.remote.body(&key).unwrap(), written, "nothing written");
 
     for release in ["0.44.0", "0.45.1"] {
         bench.effects.queues = store_at(Some(release));
         let mut sweep = bench.sweep(&triggers, Vec::new());
-        assert_eq!(sweep.due(now).unwrap().len(), 1, "{release}");
+        let due = sweep.due(now).unwrap();
+        assert_eq!(due.len(), 1, "{release}");
+        assert_eq!(
+            due[0].action,
+            TriggerAction::Workflow {
+                inputs: BTreeMap::from([("failing".to_string(), "guarded".to_string())])
+            },
+            "{release}: the guarded root comes first"
+        );
     }
 }
