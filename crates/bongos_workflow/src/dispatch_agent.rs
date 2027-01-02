@@ -15,8 +15,8 @@ use crate::agent_confinement::AgentJob;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
 use crate::dispatch_program::{host_git, scratch_dir, tree_access};
 use crate::lifecycle::{definition_copy_dir, prompt_with_revision, schema_text};
+use crate::present::run_view::try_dir;
 use crate::process::ProcessRecord;
-use crate::run_view::try_dir;
 use crate::runner_claude::{ClaudeCli, ClaudeNode, ClaudeRunner, NodeCaps, Session};
 use crate::runtime::{Finish, NodeStart, RunBinding};
 use crate::task_link::{project_system_text, prompt_scope, system_text};
@@ -170,7 +170,7 @@ impl NodeKind for AgentNodes {
                 tree_git,
                 host_git,
                 state_paths: inputs.agent_confinement.claude_state_paths.clone(),
-                read_roots: crate::documents_view::run_read_roots(&binding.run_dir),
+                read_roots: crate::present::documents_view::run_read_roots(&binding.run_dir),
             })
         } else {
             None
@@ -308,7 +308,7 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
     let mut scope = prompt_scope(&binding.inputs);
     add_results(&mut scope, node.state, Some(&binding.attempt_dir));
     add_item(&mut scope, node);
-    crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
+    crate::present::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
     let base = render(&text, &scope).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(prompt_with_revision(node.state, node.key, &base))
 }

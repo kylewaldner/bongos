@@ -242,15 +242,16 @@ pub(crate) fn prepare(
             ),
         ));
     }
-    if let Err(detail) =
-        crate::documents_view::check_read_roots(&job.read_roots, confinement.writable_roots())
-    {
+    if let Err(detail) = crate::present::documents_view::check_read_roots(
+        &job.read_roots,
+        confinement.writable_roots(),
+    ) {
         finish(&confinement);
         return Err(refuse(FailureReason::PermissionDenied, detail));
     }
     let mut lines = warnings;
     lines.push(note);
-    lines.extend(crate::documents_view::readable_line(&job.read_roots));
+    lines.extend(crate::present::documents_view::readable_line(&job.read_roots));
     lines.push(format!(
         "writable: {}",
         confinement

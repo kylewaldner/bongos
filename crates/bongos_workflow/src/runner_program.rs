@@ -1000,9 +1000,10 @@ impl ProgramRunner {
             .map_err(|detail| refuse(FailureReason::PermissionDenied, detail))?;
         let confinement = Confinement::build(&node.declaration(), &node.host_git)
             .map_err(|error| refuse(FailureReason::PermissionDenied, error.to_string()))?;
-        if let Err(detail) =
-            crate::documents_view::check_read_roots(&node.read_roots, confinement.writable_roots())
-        {
+        if let Err(detail) = crate::present::documents_view::check_read_roots(
+            &node.read_roots,
+            confinement.writable_roots(),
+        ) {
             finish_confinement(&confinement);
             return Err(refuse(FailureReason::PermissionDenied, detail));
         }
