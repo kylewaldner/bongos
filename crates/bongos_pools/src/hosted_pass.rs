@@ -1002,10 +1002,7 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
         if !self.self_healing.retries_on() {
             return Ok(Vec::new());
         }
-        let own_release = crate::remote_queues::hosted_release(
-            bongos_version::build(),
-            bongos_version::version(),
-        );
+        let own_release = crate::remote_queues::own_release();
         smol::block_on(crate::hosted_retries::sweep(
             &self.store,
             &self.decls,

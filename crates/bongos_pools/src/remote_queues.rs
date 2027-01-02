@@ -221,6 +221,22 @@ pub fn hosted_release(build: bongos_version::Build, version: &str) -> Option<Str
     (build == bongos_version::Build::Release).then(|| version.to_string())
 }
 
+/// The environment variable a debug build reads, in place of the release it lacks, as the release
+/// its hosted retries run under (`X.Y.Z`); a release build never reads it.
+pub const DEV_RELEASE_ENV: &str = "BONGOS_DEV_RELEASE";
+
+/// The release this binary's hosted retries run under: [`hosted_release`] of this binary, and on a
+/// debug build with none the value of [`DEV_RELEASE_ENV`] when it is a release version.
+pub fn own_release() -> Option<String> {
+    let release = hosted_release(bongos_version::build(), bongos_version::version());
+    if release.is_some() || !cfg!(debug_assertions) {
+        return release;
+    }
+    std::env::var(DEV_RELEASE_ENV)
+        .ok()
+        .filter(|value| bongos_pools_model::ReleaseVersion::parse(value).is_some())
+}
+
 /// What an exhaustion is followed under while self-healing's retries are on: what the engine
 /// runs (`under`) and the time now by its clock, in Unix seconds.
 struct RetryContext {
@@ -403,7 +419,7 @@ impl RemoteQueueStore {
             repair: Mutex::new(None),
             item_scrub: Mutex::new(None),
             hosted_run: Mutex::new(None),
-            release: hosted_release(bongos_version::build(), bongos_version::version()),
+            release: own_release(),
             definitions: Mutex::new(None),
         }
     }
