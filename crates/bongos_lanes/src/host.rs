@@ -93,6 +93,10 @@ pub struct LanesPayload {
     /// A start limited to this lane kind (`--only-kind`): its lane `<kind>-1` runs and no other.
     #[serde(default)]
     pub only_kind: Option<String>,
+    /// The hard cut of the hosted job starting the lanes, in seconds since the Unix epoch: every
+    /// node of this engine's runs gets it as `BONGOS_JOB_DEADLINE`. Sent only by a hosted job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_deadline: Option<u64>,
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
@@ -286,7 +290,18 @@ fn handle(
             }))))
         }
         LanesVerb::Start if EngineHostProcess::is_running(cx) => {
-            let starting = lanes.start(start_request(&payload, by)?, cx);
+            let request = start_request(&payload, by)?;
+            // A hosted job's deadline reaches every node and check this engine starts.
+            if let Some(deadline) = payload.job_deadline {
+                bongos_checks::process::JobDeadline::set(Some(deadline), cx);
+                if let Some(engine) = bongos_workflow::WorkflowEngine::ensure(cx) {
+                    engine
+                        .lifecycle()
+                        .runtime_mut()
+                        .set_job_deadline(Some(deadline));
+                }
+            }
+            let starting = lanes.start(request, cx);
             Ok(cx.spawn(async move |cx| {
                 let started = starting.await?;
                 let run = started.run_id.clone();
