@@ -9,11 +9,12 @@ use bongos_hosted::dispatch::{
     PASS_RECORD, PassRecord, TIMER_WORKFLOW, VERIFY_RECORD, VerifyRecord,
 };
 use bongos_hosted::github_words::{LiveCounts, requirements_list};
+use bongos_hosted_engine::workflow_repository;
 use bongos_hosted_engine::{
     fan_cap, held_view_of, load, planned_kinds, read_hosted_view, read_status_records,
 };
 use bongos_hosted_model::dispatch::workflow_file;
-use bongos_lanes::github_host::{HostedView, PlanSettings, in_transaction, workflow_repository};
+use bongos_lanes::github_host::{HostedView, PlanSettings, in_transaction};
 use bongos_project_repo::{ProjectRepo, fresh_read_provenance};
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 

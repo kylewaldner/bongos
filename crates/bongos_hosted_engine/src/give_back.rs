@@ -1,3 +1,4 @@
+use crate::pass_seams::ambient_actions_options;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,9 +17,8 @@ use bongos_hosted::progress::cancel_name;
 use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_lanes::github_host::{
-    LastRunRead, ambient_actions_options, changed_records_on, hosted_read_async,
-    hosted_settings_shown, in_transaction, process_scrub, stop_facts_of, stop_sink, stop_triggers,
-    tests_scrub,
+    LastRunRead, changed_records_on, hosted_read_async, hosted_settings_shown, in_transaction,
+    process_scrub, stop_facts_of, stop_sink, stop_triggers, tests_scrub,
 };
 use bongos_lanes::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority};
 use bongos_project_repo::ProjectRepo;
