@@ -1131,6 +1131,18 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                 closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }
+        // Under a remote authority the item is reopened on the record, a swap to wait for.
+        QueueCommand::Requeue { item, person } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            Ok(cx.foreground_executor().spawn(async move {
+                settle(authority).await?;
+                let (queue, seq) = queues.find_item(&item)?;
+                let item = queues.requeue_shared(&queue, seq, &by).await?;
+                let mut reply = message(format!("item {queue}#{seq} is open again"));
+                reply["item"] = item_json(&item)?;
+                Ok(reply)
+            }))
+        }
         // Under a remote authority the list is the record's: one view per queue, and with a queue
         // that cannot be read, this store's items.
         QueueCommand::List { queue, state } if remote.is_some() => {

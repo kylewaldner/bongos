@@ -1467,6 +1467,7 @@ fn time_limit_item(name: &str, state: ItemState, run_name: &str) -> FixItem {
         run: Some("4242".to_string()),
         run_name: Some(run_name.to_string()),
         claimed_at: None,
+        subject: None,
     }
 }
 

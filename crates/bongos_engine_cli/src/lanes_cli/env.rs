@@ -159,6 +159,12 @@ pub trait Writer {
         let _ = limit;
         self.writer(project).is_none()
     }
+    /// Whether the engine host `writer` answers a cheap status request within `limit`; a host
+    /// that accepts connections but answers nothing (wedged) does not. A refusal is an answer.
+    fn writer_answers(&self, writer: &WriterInfo, limit: std::time::Duration) -> bool {
+        let _ = (writer, limit);
+        true
+    }
     /// Kills the process that holds the writer of the project, when a host asked to stop will not
     /// go. Nothing when no process holds it.
     fn kill_writer(&self, project: &ProjectRef) {

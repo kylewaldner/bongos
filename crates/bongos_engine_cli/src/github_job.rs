@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bongos_engine_protocol::wire::LanesVerb;
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
 use bongos_hosted::job::{
-    Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
+    Fired, HEALING_KEY, HostReplaceError, JobClock, JobHost, JobOptions, LanesStartError, run_job,
 };
 use bongos_hosted_model::github_request::{GithubRequest, GiveBackOrder};
 use bongos_hosted_model::note::EndClass;
@@ -74,6 +74,13 @@ impl JobClock for RealClock {
 
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+
+    fn epoch_secs(&self) -> Option<u64> {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| since.as_secs())
     }
 }
 
@@ -240,13 +247,18 @@ impl JobHost for CliJobHost<'_> {
         Self::json(&text).ok()?["pick"].as_str().map(str::to_string)
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError> {
         self.run(Command::Start(json!({
             "until": null,
             "max_jobs": null,
             "within": null,
             "unattended": null,
             "only_kind": kind,
+            "job_deadline": job_deadline,
         })))
         .map_err(|text| {
             // A restore at the host's start holds work back until it is over.
@@ -269,6 +281,12 @@ impl JobHost for CliJobHost<'_> {
 
     fn stop_lanes(&mut self) -> Result<String, String> {
         self.run(lane_verb(LanesVerb::Stop, None, false))
+    }
+
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        super::github_dispatch::replace_host(&self.project, self.env, "bongos github job")
+            .map(|writer| format!("a fresh engine host (pid {}) serves", writer.pid))
+            .map_err(|failure| HostReplaceError(start_failed(&failure, self.env).stderr))
     }
 
     fn stop_host(&mut self) -> Result<String, String> {

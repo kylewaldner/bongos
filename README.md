@@ -2216,7 +2216,11 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
     `verify_minutes` 60, the length of the verify job, at least 1 and within
     `provider_job_limit_minutes`; `dispatch_job_minutes` 15, the length of the dispatcher job
-    (its install and clone steps get at most 5 of them), same bounds; `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
+    (its install and clone steps get at most 5 of them), same bounds; `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). In a hosted lane job every node
+    of the lane's runs (program, agent and built-in, so a `checks` node's checks too) gets
+    `BONGOS_JOB_DEADLINE`, the job's hard cut (`job_minutes` less 20 minutes after the job started)
+    in seconds since the Unix epoch; outside a hosted job it is never set, and no run edit can set
+    it. Watchers
     (`definitions/watchers/*.toml`, the `stall` and `overrun` built-ins) judge hosted runs from the
     progress they publish.
 - **Set up.** `github: requirements` lists what must exist outside bongos (secret names, the

@@ -193,7 +193,14 @@ pub struct PlanInput {
     /// A kind whose last this many completed runs in a row failed before any claim is held
     /// (0: never).
     pub max_failed_starts: u32,
+    /// Minutes after a held kind's newest failed run when it gets one probe start.
+    pub hold_cool_down_minutes: u32,
+    /// Held kinds whose release or definitions changed since their newest failed run.
+    pub changed_kinds: Vec<String>,
 }
+
+/// Minutes a held kind waits after its newest failed run before its one probe start.
+pub const HOLD_COOL_DOWN_MINUTES: u32 = 360;
 
 /// The inputs of the fair plan: one ordered walk of every ready unit within a split budget.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -289,6 +296,12 @@ pub struct KindHold {
     #[serde(default)]
     pub failed: u32,
     pub reason: KindHoldReason,
+    /// Minutes since the newest failed run that held it.
+    #[serde(default)]
+    pub newest_failed_age_minutes: u32,
+    /// One probe start of this kind is allowed this pass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe: bool,
 }
 
 impl KindHold {
@@ -296,7 +309,7 @@ impl KindHold {
     pub fn text(&self) -> String {
         match self.reason {
             KindHoldReason::FailedBeforeClaim => format!(
-                "kind {} is held: its last {} runs failed before claiming any work; a run that succeeds or claims work clears it",
+                "kind {} is held: its last {} runs failed before claiming any work; a run that succeeds or claims work clears it; one probe run starts after the cool-down or when the release or definitions change",
                 self.kind, self.failed
             ),
             KindHoldReason::AuthRefused => format!(
@@ -326,11 +339,15 @@ pub fn failing_kinds(input: &PlanInput) -> Vec<KindHold> {
             .collect();
         runs.sort_by_key(|run| run.age_minutes);
         let mut failed = 0u32;
+        let mut newest_failed = 0u32;
         for run in runs {
             if run.claimed || run.end == RunEnd::Success {
                 break;
             }
             if run.end == RunEnd::Failed {
+                if failed == 0 {
+                    newest_failed = run.age_minutes;
+                }
                 failed += 1;
             }
         }
@@ -339,6 +356,8 @@ pub fn failing_kinds(input: &PlanInput) -> Vec<KindHold> {
                 kind: kind.name.clone(),
                 failed,
                 reason: KindHoldReason::FailedBeforeClaim,
+                newest_failed_age_minutes: newest_failed,
+                probe: false,
             });
         }
     }
@@ -459,12 +478,26 @@ pub fn plan(input: &PlanInput) -> Plan {
     }
 
     out.kind_holds = failing_kinds(input);
+    // A held kind with nothing live gets one probe start once its cool-down is over, or when its
+    // release or definitions changed since its newest failure.
+    for hold in &mut out.kind_holds {
+        hold.probe = hold.reason == KindHoldReason::FailedBeforeClaim
+            && (hold.newest_failed_age_minutes >= input.hold_cool_down_minutes
+                || input.changed_kinds.contains(&hold.kind))
+            && !occupied.iter().any(|(k, _)| *k == hold.kind);
+    }
+    let mut probe_left: BTreeSet<String> = out
+        .kind_holds
+        .iter()
+        .filter(|hold| hold.probe)
+        .map(|hold| hold.kind.clone())
+        .collect();
     out.held = hold(input);
     if out.held.is_some() {
         return out;
     }
     if let Some(fair) = &input.fair {
-        plan_fair(input, fair, occupied, &mut out);
+        plan_fair(input, fair, occupied, probe_left, &mut out);
         return out;
     }
 
@@ -498,10 +531,11 @@ pub fn plan(input: &PlanInput) -> Plan {
             .kinds
             .iter()
             .find(|k| k.name == firing.kind_or(trigger))
-        && !out.kind_held(&kind.name)
+        && (!out.kind_held(&kind.name) || probe_left.contains(&kind.name))
         && occupied.len() + (fan_jobs as usize) < input.total_cap as usize
         && let Some(slot) = lowest_free(&occupied, kind)
     {
+        probe_left.remove(&kind.name);
         occupied.insert((kind.name.clone(), slot));
         out.starts.push(Start {
             kind: kind.name.clone(),
@@ -524,7 +558,8 @@ pub fn plan(input: &PlanInput) -> Plan {
         .collect();
 
     for (index, kind) in input.kinds.iter().enumerate() {
-        if out.kind_held(&kind.name) {
+        let probing = probe_left.contains(&kind.name);
+        if out.kind_held(&kind.name) && !probing {
             continue;
         }
         let ready = ready_of(kind);
@@ -546,6 +581,9 @@ pub fn plan(input: &PlanInput) -> Plan {
             .saturating_sub(fan_jobs)
             .saturating_sub(reserved_for_later);
         let mut start = want.min(total_room);
+        if probing {
+            start = start.min(1);
+        }
         while start > 0 {
             let Some(slot) = lowest_free(&occupied, kind) else {
                 break;
@@ -600,6 +638,7 @@ fn plan_fair(
     input: &PlanInput,
     fair: &FairInput,
     mut occupied: BTreeSet<(String, u32)>,
+    mut probe_left: BTreeSet<String>,
     out: &mut Plan,
 ) {
     let mut units: Vec<((WorkClass, u8, u64, &str), Unit)> = Vec::new();
@@ -709,7 +748,7 @@ fn plan_fair(
                 firing,
             } => {
                 let kind = &input.kinds[*index];
-                let held = out.kind_held(&kind.name);
+                let held = out.kind_held(&kind.name) && !probe_left.contains(&kind.name);
                 let mut wait = |reason| {
                     out.waits.push(Wait {
                         id: id.to_string(),
@@ -750,6 +789,7 @@ fn plan_fair(
                     wait(WaitReason::KeptForMinimums);
                     continue;
                 }
+                probe_left.remove(&kind.name);
                 occupied.insert((kind.name.clone(), slot));
                 lane_free -= 1;
                 total_free -= 1;
@@ -855,6 +895,8 @@ mod tests {
             fan_cap: 0,
             fair: None,
             max_failed_starts: 3,
+            hold_cool_down_minutes: HOLD_COOL_DOWN_MINUTES,
+            changed_kinds: Vec::new(),
         }
     }
 
@@ -908,6 +950,8 @@ mod tests {
                 kind: "feature".into(),
                 failed: 3,
                 reason: KindHoldReason::FailedBeforeClaim,
+                newest_failed_age_minutes: 10,
+                probe: false,
             }]
         );
         assert_eq!(starts(&p), vec![pair("fix", 1)]);
@@ -923,6 +967,83 @@ mod tests {
         assert_eq!(
             p.waits,
             vec![fair_wait("f-1", Some("feature"), WaitReason::KindHeld)]
+        );
+    }
+
+    /// Three failed runs of `kind`, the newest `newest` minutes old.
+    fn failed_since(kind: &str, newest: u32) -> Vec<ListedRun> {
+        (0..3)
+            .map(|n| {
+                ended(
+                    &format!("bongos {kind}-1"),
+                    newest + n * 10,
+                    RunEnd::Failed,
+                    false,
+                )
+            })
+            .collect()
+    }
+
+    fn probe_input() -> PlanInput {
+        let mut i = input(vec![kind("feature", 2, 2), kind("fix", 1, 1)]);
+        i.runs = failed_since("feature", 420);
+        i
+    }
+
+    #[test]
+    fn dispatch_a_held_kind_gets_one_probe_start_after_the_cool_down() {
+        let p = plan(&probe_input());
+        assert_eq!(starts(&p), vec![pair("feature", 1), pair("fix", 1)]);
+        assert!(p.kind_holds[0].probe);
+        assert!(p.kind_held("feature"));
+    }
+
+    #[test]
+    fn dispatch_a_held_kind_inside_the_cool_down_starts_nothing() {
+        let mut i = probe_input();
+        i.runs = failed_since("feature", 120);
+        let p = plan(&i);
+        assert_eq!(starts(&p), vec![pair("fix", 1)]);
+        assert!(!p.kind_holds[0].probe);
+    }
+
+    #[test]
+    fn dispatch_a_held_kind_with_a_live_run_is_not_probed() {
+        let mut i = probe_input();
+        i.runs
+            .push(run("bongos feature-2", RunState::InProgress, 5, true));
+        assert!(!starts(&plan(&i)).iter().any(|(k, _)| k == "feature"));
+    }
+
+    #[test]
+    fn dispatch_a_held_kind_whose_release_changed_is_probed_once() {
+        let mut i = probe_input();
+        i.runs = failed_since("feature", 20);
+        assert_eq!(starts(&plan(&i)), vec![pair("fix", 1)]);
+        i.changed_kinds = vec!["feature".into()];
+        assert_eq!(starts(&plan(&i)), vec![pair("feature", 1), pair("fix", 1)]);
+    }
+
+    #[test]
+    fn dispatch_the_fair_plan_picks_one_probe_of_a_held_kind() {
+        let mut i = probe_input();
+        i.kinds = vec![
+            fair_kind(
+                "feature",
+                2,
+                vec![
+                    item("f-1", WorkClass::Fix, 50),
+                    item("f-2", WorkClass::Fix, 40),
+                ],
+            ),
+            fair_kind("fix", 1, vec![item("x-1", WorkClass::Step, 1)]),
+        ];
+        i.fair = Some(fair(4, 0));
+        let p = plan(&i);
+        assert_eq!(pick_ids(&p), vec!["f-1", "x-1"]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("f-2", Some("feature"), WaitReason::KindHeld)]
         );
     }
 

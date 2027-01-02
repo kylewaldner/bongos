@@ -11,8 +11,8 @@
 //! not carry the definitions commit (it is built from the definitions' contents, not their
 //! history), so the caller passes it in [`GenerateOptions`].
 //!
-//! The files never trigger on `pull_request`, `pull_request_target` or `workflow_run`, never upload
-//! an artifact, set minimal `permissions`, pin every action to a commit
+//! The files never trigger on `pull_request`, `pull_request_target` or `workflow_run`, upload an artifact only
+//! of a failed or cancelled job's log folders, set minimal `permissions`, pin every action to a commit
 //! ([`crate::actions`]), never interpolate an input into a script (inputs reach scripts through
 //! `env`), and never put a credential in a URL: the project repository is cloned with the headless
 //! binary as git's credential helper. The binary, the clone and the data directory live under
@@ -25,7 +25,7 @@ use bongos_project_repo_model::release::{ReleaseAddress, release_address};
 use sha2::{Digest, Sha256};
 
 use crate::FanCache;
-use crate::actions::{CACHE_RESTORE, CACHE_SAVE};
+use crate::actions::{CACHE_RESTORE, CACHE_SAVE, UPLOAD_ARTIFACT};
 use crate::fan::FAN_FILE;
 use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
 use crate::plan::{
@@ -68,7 +68,7 @@ use self::warm::*;
 use self::yaml::*;
 
 /// The version of this generator, written in every header.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 4;
 
 pub const WORKFLOWS_DIR: &str = ".github/workflows";
 pub const DISPATCH_FILE: &str = ".github/workflows/bongos-dispatch.yml";

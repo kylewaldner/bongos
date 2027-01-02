@@ -116,6 +116,8 @@ pub struct FixItem {
     /// definitions, so it waits for a release or a definitions change at any repair depth. Only
     /// set while retries are on.
     pub parked: bool,
+    /// The `<queue>#<seq>` name of the item this one repairs, `None` for a first fix.
+    pub subject: Option<String>,
 }
 
 /// One line a watcher said this pass.
@@ -629,17 +631,50 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
             format!("reason: {}", item.reason),
             format!("stops: {}", item.stops),
         ];
-        if !item.before_tasks.is_empty() {
-            evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
+        // The tasks are held by the root of the repair chain, not by the repair: closing the
+        // root is what frees them.
+        let mut root = item;
+        let mut steps = 0;
+        while let Some(subject) = root.subject.as_deref() {
+            let Some(next) = items.iter().find(|other| other.name == subject) else {
+                break;
+            };
+            root = next;
+            steps += 1;
+            if steps > depth {
+                break;
+            }
         }
-        let mut reason = format!(
-            "Fix {} ran out of repair attempts at depth {}",
-            item.name, item.depth
-        );
+        let repaired = !std::ptr::eq(root, item);
+        if repaired && matches!(root.state, ItemState::Done | ItemState::Closed) {
+            continue;
+        }
+        if !root.before_tasks.is_empty() {
+            evidence.push(format!("holds tasks: {}", root.before_tasks.join(", ")));
+        }
+        let mut reason = if repaired {
+            let tasks = if root.before_tasks.is_empty() {
+                String::new()
+            } else {
+                format!(" holds tasks {}", root.before_tasks.join(", "))
+            };
+            format!(
+                "Fix {}, a repair of {}, ran out of repair attempts at depth {}; {}{tasks}",
+                item.name,
+                item.subject.as_deref().unwrap_or_default(),
+                item.depth,
+                root.name
+            )
+        } else {
+            format!(
+                "Fix {} ran out of repair attempts at depth {}",
+                item.name, item.depth
+            )
+        };
         if let Some(retry) = &item.retry {
             reason.push_str(&format!("; {retry}"));
             evidence.push(format!("retry: {retry}"));
-            if !item.before_tasks.is_empty() {
+            if !root.before_tasks.is_empty() {
                 // One line for every held task (the "holds tasks" line names them), so the
                 // bounded evidence never cuts a later task's route.
                 evidence.push(format!(
@@ -654,7 +689,7 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
                 item.name.clone(),
                 reason,
                 evidence,
-                queue_close(&item.name),
+                queue_close(&root.name),
             )
             .with_window(QUEUE_CLOSE_ROUTE),
         );
@@ -824,7 +859,7 @@ fn kind_holds(input: &NeedInputs, needs: &mut Vec<Need>) {
                     hold.kind
                 ),
                 format!(
-                    "gh run list --workflow {file}; once fixed, gh workflow run {file} -f slot=1"
+                    "gh run list --workflow {file}; once fixed, gh workflow run {file} -f slot=1 (a manual run is a probe: one that claims work clears the hold), or wait for the automatic probe"
                 ),
             ),
             KindHoldReason::AuthRefused => (

@@ -139,6 +139,9 @@ pub struct CheckRun {
     /// The task's base branch; `None` hands a scoped check `all` with "no base branch".
     pub base_branch: Option<String>,
     pub env: EnvBase,
+    /// The hosted job's hard cut in seconds since the Unix epoch, which every part gets as
+    /// `BONGOS_JOB_DEADLINE` ([`process::JobDeadline`]); `None` outside a hosted job.
+    pub job_deadline: Option<u64>,
     /// The task's output folder; each record writes into `<this>/<record id>/`.
     pub output_dir: PathBuf,
     /// `BONGOS_CHECK_EVIDENCE`, when the caller wrote one.
@@ -1006,6 +1009,7 @@ impl CheckRun {
             role,
             stderr: None,
             env: self.env.clone(),
+            job_deadline: self.job_deadline,
             output: output.to_path_buf(),
             evidence: self.evidence.clone(),
             output_limit: Some(self.settings.output_limit_bytes()),

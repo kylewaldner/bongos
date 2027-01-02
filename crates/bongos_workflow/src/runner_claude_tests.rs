@@ -578,9 +578,58 @@ fn an_invalid_or_missing_result_fails_without_reading_the_text() {
         "",
         Exit::Code(0),
     );
+    // A crash is not the definition's fault: it is a task failure.
     assert_eq!(
         none.outcome.unwrap_err().reason,
-        FailureReason::NodeOutputInvalid
+        FailureReason::AgentExitedNonzero
+    );
+}
+
+fn classify_outage(result: &str, stderr: &str, exit: Exit) -> Failure {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let stream = format!(
+        "{}\n",
+        json!({"type": "result", "subtype": "success", "is_error": true, "result": result})
+    );
+    classify(&key("triage"), &node, "claude", true, &stream, stderr, exit)
+        .outcome
+        .unwrap_err()
+}
+
+#[test]
+fn an_overloaded_api_end_waits_on_the_network() {
+    let failure = classify_outage(
+        "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+        "",
+        Exit::Code(1),
+    );
+    assert_eq!(failure.reason, FailureReason::NetworkUnavailable);
+}
+
+#[test]
+fn an_unreachable_api_end_waits_on_the_network() {
+    let failure = classify_outage(
+        "API Error: Cant reach the API server (EAI_AGAIN)",
+        "",
+        Exit::Code(1),
+    );
+    assert_eq!(failure.reason, FailureReason::NetworkUnavailable);
+    // With no result event, the text on stderr counts too.
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let none = classify(
+        &key("triage"),
+        &node,
+        "claude",
+        true,
+        "",
+        "getaddrinfo EAI_AGAIN api.anthropic.com\n",
+        Exit::Code(1),
+    );
+    assert_eq!(
+        none.outcome.unwrap_err().reason,
+        FailureReason::NetworkUnavailable
     );
 }
 
@@ -1006,6 +1055,36 @@ fn a_lane_run_adds_its_variables_and_edits_and_no_edit_changes_the_node_names() 
     let env = launch_env(&base, "run-1", &key("triage"), &node);
     assert!(env.keys().all(|name| !name.starts_with("BONGOS_LANE")));
     assert!(edits_only.writable_dirs().is_empty());
+}
+
+#[test]
+fn a_run_in_a_hosted_job_gets_its_deadline_and_no_edit_spoofs_it() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let base = base_env(root.path());
+    let spoof = vec![EnvEdit::Set {
+        name: "BONGOS_JOB_DEADLINE".to_string(),
+        value: "1".to_string(),
+    }];
+
+    let hosted = crate::runtime::RunSetup {
+        env: spoof.clone(),
+        job_deadline: Some(1_700_000_000),
+        ..Default::default()
+    };
+    node.env = hosted.env_edits();
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+    assert_eq!(env["BONGOS_JOB_DEADLINE"], "1700000000");
+
+    // Outside a hosted job there is none, and the run's own edit never sets it.
+    let local = crate::runtime::RunSetup {
+        env: spoof,
+        job_deadline: None,
+        ..Default::default()
+    };
+    node.env = local.env_edits();
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+    assert!(!env.contains_key("BONGOS_JOB_DEADLINE"), "{env:#?}");
 }
 
 fn env_with_edits(edits: Vec<EnvEdit>) -> (BTreeMap<String, String>, String) {

@@ -77,6 +77,11 @@ pub const STATUS_FAILURES: u32 = 5;
 /// starved by a compile answers slowly) before the job gives up.
 pub const SLOW_STATUS_BOUND: Duration = Duration::from_secs(20 * 60);
 
+/// How long a host that serves but has not answered a single status read in this job may stay
+/// silent before the driver takes it for wedged, replaces it with a fresh host and gives up. A
+/// host that answered at least once keeps [`SLOW_STATUS_BOUND`].
+pub const WEDGED_STATUS_BOUND: Duration = Duration::from_secs(5 * 60);
+
 /// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
 /// and then once this much time has passed.
 pub const CANCEL_READ_EVERY: Duration = Duration::from_secs(10);
@@ -182,6 +187,16 @@ pub struct Fired {
     pub run: Option<String>,
 }
 
+/// Why a wedged engine host could not be replaced: the text of what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostReplaceError(pub String);
+
+impl std::fmt::Display for HostReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
 /// text of what went wrong; the driver writes neither to the job's log, except a scrubbed bounded
 /// tail of the text of a failed step ([`JobHost::scrub`]).
@@ -250,8 +265,13 @@ pub trait JobHost {
     fn planned_pick(&mut self, _kind: &str) -> Option<String> {
         None
     }
-    /// `lanes start --only-kind <kind>`.
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
+    /// `lanes start --only-kind <kind>`, with the job's hard cut as epoch seconds when the clock
+    /// knows the epoch: every node and check of the lane's runs gets it as `BONGOS_JOB_DEADLINE`.
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
     fn lanes_status(&mut self) -> Result<Value, String>;
     /// `lanes stop`.
@@ -260,6 +280,11 @@ pub trait JobHost {
     /// slowness, not loss.
     fn host_serving(&mut self) -> bool {
         false
+    }
+    /// Force-stops a wedged engine host (one that serves but never answers) and starts a fresh
+    /// one, so the give-back and the host stop that follow go to a host that answers.
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        Err(HostReplaceError("not supported".to_string()))
     }
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
@@ -274,6 +299,11 @@ pub trait JobClock {
     fn now(&self) -> Duration;
     /// Waits `duration` before the next status read.
     fn sleep(&self, duration: Duration);
+    /// The wall-clock time as seconds since the Unix epoch; `None` for a clock that has no wall
+    /// time, and then the job hands its lanes no deadline.
+    fn epoch_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The options of one job.
@@ -373,6 +403,7 @@ pub fn run_job(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let started = clock.now();
+    let started_epoch = clock.epoch_secs();
     match &options.firing {
         Some(firing) => log(&format!(
             "github job: kind {}, firing {firing}",
@@ -388,7 +419,7 @@ pub fn run_job(
         return EXIT_NOT_READY;
     }
     log("github job: the engine host serves");
-    let code = run_started(host, clock, options, started, log);
+    let code = run_started(host, clock, options, (started, started_epoch), log);
     match host.stop_host() {
         Ok(text) => {
             host.record("host stop", &text);
@@ -433,12 +464,13 @@ fn log_failure_tail(host: &dyn JobHost, step: &str, text: &str, log: &mut dyn Fn
     }
 }
 
-/// Everything between the host's start and its stop.
+/// Everything between the host's start and its stop. `started` is when the job started, on the
+/// clock and (when it has one) as epoch seconds.
 fn run_started(
     host: &mut dyn JobHost,
     clock: &dyn JobClock,
     options: &JobOptions,
-    started: Duration,
+    (started, started_epoch): (Duration, Option<u64>),
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let timing = match host.hosted_status() {
@@ -449,6 +481,8 @@ fn run_started(
             return EXIT_NOT_READY;
         }
     };
+    // The job's hard cut as wall time, which the lane's nodes and checks read.
+    let job_deadline = started_epoch.map(|epoch| epoch + timing.deadline.as_secs());
     let steps: [(
         &str,
         &str,
@@ -510,7 +544,7 @@ fn run_started(
         host.record("planned unit", &pick);
         log("github job: planned unit: set (the lane takes it first)");
     }
-    if !start_lanes(host, clock, options, log) {
+    if !start_lanes(host, clock, options, job_deadline, log) {
         return EXIT_NOT_READY;
     }
     let (code, outcome, pause_until) =
@@ -535,11 +569,12 @@ fn start_lanes(
     host: &mut dyn JobHost,
     clock: &dyn JobClock,
     options: &JobOptions,
+    job_deadline: Option<u64>,
     log: &mut dyn FnMut(&str),
 ) -> bool {
     let first = clock.now();
     loop {
-        let (text, not_yet) = match host.start_lanes(&options.kind) {
+        let (text, not_yet) = match host.start_lanes(&options.kind, job_deadline) {
             Ok(text) => {
                 host.record("lanes start", &text);
                 log("github job: lanes start: done (the lane)");
@@ -593,6 +628,9 @@ fn watch(
     let mut last: Option<LaneView> = None;
     // When the current streak of failed status reads began.
     let mut failing_since: Option<Duration> = None;
+    // Whether any status read has succeeded in this job; a host that never answered and still
+    // serves is wedged after WEDGED_STATUS_BOUND.
+    let mut answered = false;
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
@@ -614,20 +652,41 @@ fn watch(
             Ok(doc) => {
                 failures = 0;
                 failing_since = None;
+                answered = true;
                 (LaneView::of(&doc, &lane), doc)
             }
             Err(text) => {
                 host.record("lanes status", &text);
                 failures += 1;
                 let first = *failing_since.get_or_insert(clock.now());
+                let mut wedged = false;
                 let give_up = if host.host_serving() {
+                    let streak = clock.now().saturating_sub(first);
+                    wedged = !answered && streak >= WEDGED_STATUS_BOUND;
                     // The blind streak never outlasts the job's own deadline, so the stop and
                     // the give-back still run before the job is cut.
-                    clock.now().saturating_sub(first) >= SLOW_STATUS_BOUND
+                    wedged
+                        || streak >= SLOW_STATUS_BOUND
                         || clock.now().saturating_sub(started) >= timing.deadline
                 } else {
                     failures >= STATUS_FAILURES
                 };
+                if wedged {
+                    // The host serves but never answered in this job: replace it, so the
+                    // give-back and the host stop that follow go to a fresh host.
+                    log("github job: the engine host serves but never answered; it is wedged");
+                    host.record("host wedged", "no status read answered in this job");
+                    match host.replace_host() {
+                        Ok(text) => {
+                            host.record("host replace", &text);
+                            log("github job: replaced the wedged engine host");
+                        }
+                        Err(HostReplaceError(text)) => {
+                            host.record("host replace", &text);
+                            log("github job: the wedged engine host could not be replaced");
+                        }
+                    }
+                }
                 if give_up {
                     log("github job: the lanes' status could not be read; giving up");
                     if let Err(text) = host.stop_lanes() {
@@ -876,7 +935,8 @@ fn given_back_class(doc: &Value, lane: &str) -> Option<EndClass> {
 /// (as `doc` shows it) and the trigger's live run are cancelled and the lane stopped, so it comes
 /// to rest and the job's give-back follows. A given-back run's cancel ends it as given back,
 /// after the class is set and before the claim is released. With run reporting on, the cancels
-/// of the job's own time limit name it as their end; the others are plain cancels. A step the
+/// of the job's own time limit name it as their end, and the trigger run's cancel at a usage limit
+/// names the usage limit; the others are plain cancels. A step the
 /// host refuses is recorded; the give-back still runs.
 fn end_work(
     host: &mut dyn JobHost,
@@ -906,7 +966,12 @@ fn end_work(
     let end =
         (more.send_end && !more.given_back && class == EndClass::JobTimeLimit).then_some(class);
     if let Some(run) = more.live_trigger {
-        cancel_trigger(host, run, end, log);
+        // A trigger run cut by a usage limit never gave its commit a verdict: naming the usage
+        // limit lets the engine file it, so the commit is checked again.
+        let trigger_end = end.or_else(|| {
+            (more.send_end && !more.given_back && class == EndClass::UsageLimit).then_some(class)
+        });
+        cancel_trigger(host, run, trigger_end, log);
     }
     let run = lane_entry(doc, lane)
         .and_then(|entry| entry["run"].as_str())

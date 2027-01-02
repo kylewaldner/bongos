@@ -142,6 +142,7 @@ impl Fixture {
             ),
             base_branch: Some("main".to_string()),
             env: EnvBase::Own,
+            job_deadline: None,
             output_dir: self.output.clone(),
             evidence: None,
             params: None,

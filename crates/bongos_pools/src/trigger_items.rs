@@ -114,10 +114,12 @@ impl Triggers {
         if state == RunStatus::Failed {
             self.file_failed_run(run, None, cx);
         } else if state == RunStatus::Cancelled
-            && self.0.parts.engine.cancel_reason(run) == Some(FailureReason::JobTimeLimit)
+            && let Some(reason @ (FailureReason::JobTimeLimit | FailureReason::UsageLimit)) =
+                self.0.parts.engine.cancel_reason(run)
         {
-            // A cancel at the job's deadline is the time-limit stop the run ended with.
-            self.file_failed_run(run, Some(FailureReason::JobTimeLimit.to_string()), cx);
+            // A cancel at the job's deadline is the time-limit stop the run ended with; one at a
+            // usage limit left its commit without a verdict, so it is filed to be checked again.
+            self.file_failed_run(run, Some(reason.to_string()), cx);
         }
         if matches!(state, RunStatus::Succeeded | RunStatus::Failed) {
             self.fire_run_ended(run, state, cx);
@@ -166,6 +168,7 @@ impl Triggers {
                 .then(|| self.0.hosted_run.borrow().clone())
                 .flatten(),
             time_limits: false,
+            usage_cut: engine.cancel_reason(run) == Some(FailureReason::UsageLimit),
             tests: Vec::new(),
         };
         let reporting = crate::trigger_stops::run_reporting(cx);

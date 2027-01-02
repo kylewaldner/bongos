@@ -56,6 +56,7 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
         k(Kind::MergeMethod, "app"),
         k(Kind::PinnedAction, "actions/cache/restore"),
         k(Kind::PinnedAction, "actions/cache/save"),
+        k(Kind::PinnedAction, "actions/upload-artifact"),
     ];
     let host = "the project repository";
     expected.extend([
@@ -140,6 +141,7 @@ fn list_of_a_private_project_with_a_declared_host() {
         k(Kind::MergeMethod, "actions-host"),
         k(Kind::MergeMethod, "app"),
         k(Kind::PinnedAction, "actions/cache/restore"),
+        k(Kind::PinnedAction, "actions/upload-artifact"),
         k(Kind::WorkflowHost, host),
         k(Kind::Repository, &format!("{host} visibility")),
         k(Kind::WorkflowHost, &format!("{host} billing")),

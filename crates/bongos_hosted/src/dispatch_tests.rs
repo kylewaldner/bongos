@@ -1717,3 +1717,57 @@ fn dispatch_failed_runs_whose_claims_were_given_back_between_passes_do_not_hold_
             .any(|key| matches!(key, RecordKey::Hosted(name) if name.starts_with("claimed-"))),
     );
 }
+
+fn keys(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(kind, key)| (kind.to_string(), key.to_string()))
+        .collect()
+}
+
+fn failed_hold(kind: &str, probe: bool) -> bongos_hosted_model::dispatch::KindHold {
+    bongos_hosted_model::dispatch::KindHold {
+        kind: kind.into(),
+        failed: 3,
+        reason: bongos_hosted_model::dispatch::KindHoldReason::FailedBeforeClaim,
+        newest_failed_age_minutes: 10,
+        probe,
+    }
+}
+
+#[test]
+fn dispatch_a_held_kind_whose_lane_file_key_changed_is_probed_and_an_unchanged_one_is_not() {
+    let previous = keys(&[("build", "aaa"), ("review", "bbb")]);
+    let current = keys(&[("build", "aaa"), ("review", "ccc")]);
+    assert_eq!(changed_hold_keys(&previous, &current), vec!["review"]);
+    assert!(changed_hold_keys(&previous, &previous).is_empty());
+    // A kind with no key now (no verify record) is not changed.
+    assert!(changed_hold_keys(&previous, &BTreeMap::new()).is_empty());
+}
+
+#[test]
+fn dispatch_hold_keys_are_recorded_when_held_and_when_probed_and_dropped_when_released() {
+    use bongos_hosted_model::dispatch::Start;
+    let current = keys(&[("build", "new"), ("review", "new")]);
+    let holds = [failed_hold("build", true), failed_hold("review", false)];
+    let previous = keys(&[("build", "old"), ("review", "old"), ("gone", "old")]);
+    // A probe that starts takes the current key; a hold that waits and a kind no longer held
+    // do not.
+    let starts = [Start {
+        kind: "build".into(),
+        slot: 1,
+    }];
+    assert_eq!(
+        next_hold_keys(&previous, &current, &holds, &starts),
+        keys(&[("build", "new"), ("review", "old")])
+    );
+    // A probe that does not start keeps its key; a newly held kind takes the current one.
+    assert_eq!(
+        next_hold_keys(&previous, &current, &holds, &[]),
+        keys(&[("build", "old"), ("review", "old")])
+    );
+    assert_eq!(
+        next_hold_keys(&BTreeMap::new(), &current, &holds, &[]),
+        current
+    );
+}

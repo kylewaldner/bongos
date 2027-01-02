@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
-    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND,
-    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
+    JobHost, JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
+    SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -21,12 +21,23 @@ const TASK_ID: &str = "4f1c2b9e-task-id";
 /// A clock that moves only when the driver sleeps.
 struct FakeClock {
     now: Cell<Duration>,
+    /// The wall time at the clock's zero, in seconds since the epoch; none by default.
+    epoch: Option<u64>,
 }
 
 impl FakeClock {
     fn new() -> Self {
         Self {
             now: Cell::new(Duration::ZERO),
+            epoch: None,
+        }
+    }
+
+    /// A clock whose zero is `epoch` seconds since the epoch.
+    fn at_epoch(epoch: u64) -> Self {
+        Self {
+            epoch: Some(epoch),
+            ..Self::new()
         }
     }
 }
@@ -38,6 +49,10 @@ impl JobClock for FakeClock {
 
     fn sleep(&self, duration: Duration) {
         self.now.set(self.now.get() + duration);
+    }
+
+    fn epoch_secs(&self) -> Option<u64> {
+        self.epoch.map(|epoch| epoch + self.now.get().as_secs())
     }
 }
 
@@ -102,6 +117,8 @@ struct FakeHost {
     fail_detail: String,
     /// The reset time each `mark-end` carried, in order.
     mark_end_until: Vec<Option<u64>>,
+    /// The job deadline each `lanes start` carried, in order.
+    job_deadlines: Vec<Option<u64>>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -343,8 +360,13 @@ impl JobHost for FakeHost {
         Some(pick)
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
+        self.job_deadlines.push(job_deadline);
         if self.not_ready_starts > 0 {
             self.not_ready_starts -= 1;
             self.calls.push("lanes start".to_string());
@@ -377,6 +399,10 @@ impl JobHost for FakeHost {
 
     fn host_serving(&mut self) -> bool {
         self.serving
+    }
+
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        self.answer("replace host").map_err(HostReplaceError)
     }
 
     fn stop_host(&mut self) -> Result<String, String> {
@@ -778,9 +804,13 @@ fn job_tolerates_slow_status_reads_while_the_host_is_alive() {
 
 #[test]
 fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
+    // The host answered once, so it is slow, not wedged: it keeps SLOW_STATUS_BOUND.
     let mut host = FakeHost {
         serving: true,
-        statuses: VecDeque::from([Err("no answer".to_string())]),
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Err("no answer".to_string()),
+        ]),
         ..FakeHost::default()
     };
     let clock = FakeClock::new();
@@ -788,6 +818,50 @@ fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
     assert_eq!(code, EXIT_FAILED);
     assert!(clock.now() >= SLOW_STATUS_BOUND);
     assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
+fn job_replaces_a_wedged_host_that_serves_but_never_answered_and_gives_back_from_the_fresh_one() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= WEDGED_STATUS_BOUND);
+    assert!(clock.now() < SLOW_STATUS_BOUND);
+    let replaced = host.calls.iter().position(|call| call == "replace host");
+    let given_back = host
+        .calls
+        .iter()
+        .rposition(|call| call.starts_with("give-back end"));
+    assert!(replaced.is_some(), "calls: {:?}", host.calls);
+    assert!(given_back > replaced, "calls: {:?}", host.calls);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+    assert!(
+        log.iter().any(|line| line.contains("wedged")),
+        "log: {log:?}"
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_keeps_the_slow_bound_for_a_host_that_answered_once_then_fails() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Err("no answer".to_string()),
+        ]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= SLOW_STATUS_BOUND);
+    assert!(!host.calls.iter().any(|call| call == "replace host"));
 }
 
 #[test]
@@ -1401,6 +1475,34 @@ fn job_waits_for_the_host_to_be_ready_before_the_lane_starts() {
         .count();
     assert_eq!(starts, 4);
     assert_no_task_text(&log);
+}
+
+#[test]
+fn job_hands_its_lanes_the_epoch_of_its_deadline_fixed_at_its_start() {
+    // Two starts answer not ready, so the clock moves before the start that takes.
+    let mut host = FakeHost {
+        not_ready_starts: 2,
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::at_epoch(1_700_000_000);
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // job_minutes 330 less the 20 minute margin: the cut is 310 minutes after the job started.
+    let deadline = Some(1_700_000_000 + 310 * 60);
+    assert_eq!(host.job_deadlines, [deadline, deadline, deadline]);
+}
+
+#[test]
+fn job_with_a_clock_that_has_no_wall_time_hands_its_lanes_no_deadline() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(host.job_deadlines, [None]);
 }
 
 #[test]
@@ -2346,7 +2448,7 @@ fn job_run_reporting_a_status_that_cannot_be_read_leaves_an_ended_trigger_run_al
 }
 
 #[test]
-fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
+fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end_to_the_lane_run() {
     let mut limited = status("running", Some("run-1"));
     limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
     let mut usage = trigger_host(true, vec![Ok(true)]);
@@ -2359,7 +2461,8 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "lanes start",
             "mark-end usage-limit",
             "lanes stop",
-            "cancel trig-1",
+            // The trigger run names the usage limit (see the test below); the lane run does not.
+            "cancel trig-1 end usage-limit",
             "cancel run-1",
             "give-back end usage-limit until 1700",
             "host stop",
@@ -2380,6 +2483,31 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "cancel trig-1",
             "cancel run-1",
             "give-back end cancelled",
+            "host stop",
+        ]
+    );
+}
+
+// A trigger run cut by a usage limit is cancelled naming the usage limit, so the engine files it
+// and its commit is checked again; the lane's own run is cancelled plainly (its give-back
+// carries the usage limit).
+#[test]
+fn job_run_reporting_a_usage_limit_cancels_the_trigger_run_with_the_usage_limit_end() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(limited)]);
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&host),
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel trig-1 end usage-limit",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
             "host stop",
         ]
     );

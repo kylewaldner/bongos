@@ -1479,6 +1479,9 @@ pub(crate) struct Inner {
     /// The pick extensions whose [`PickExtension::refresh`] is in flight, by address: set when a
     /// pass starts one, cleared when it resolves, so one runs at a time per extension.
     refreshing: RefCell<BTreeSet<usize>>,
+    /// Set while the passes a landed [`PickExtension::remote_steps`] asked for run: they start
+    /// no refresh, and the extensions hear they follow up their own steps.
+    follow_up: Cell<bool>,
     /// The unit a hosted job was planned for ([`crate::pick_extension::PlannedPick`]): a lane's
     /// remote claim asks for its task first. Read at each pass.
     planned: RefCell<Option<String>>,
@@ -1647,6 +1650,7 @@ impl Dispatcher {
             held: RefCell::new(BTreeSet::new()),
             taken_finished: RefCell::new(BTreeMap::new()),
             refreshing: RefCell::new(BTreeSet::new()),
+            follow_up: Cell::new(false),
             planned: RefCell::new(None),
             pipelining: Cell::new(false),
             held_ahead: RefCell::new(BTreeSet::new()),
@@ -2127,9 +2131,58 @@ impl Dispatcher {
         }
     }
 
+    /// Starts the [`PickExtension::remote_steps`] the lanes of this pass asked for. None is awaited
+    /// here; one that resolves `true` passes again.
+    fn start_remote_steps(&self, cx: &mut App) {
+        let project = &self.0.config.project;
+        let extensions = PickExtensions::extensions(cx);
+        if extensions.is_empty() {
+            return;
+        }
+        let steps = self.parts().writer.read(|read| {
+            Ok(extensions
+                .iter()
+                .flat_map(|extension| extension.remote_steps(read, project, cx))
+                .collect::<Vec<_>>())
+        });
+        let steps = match steps {
+            Ok(steps) => steps,
+            Err(error) => {
+                log::error!(
+                    "lanes: reading the lanes for the pick extensions' remote steps: {error:#}"
+                );
+                return;
+            }
+        };
+        for step in steps {
+            let weak = self.downgrade();
+            cx.spawn(async move |cx| {
+                if !step.await {
+                    return;
+                }
+                if let Some(inner) = weak.upgrade() {
+                    cx.update(|cx| {
+                        let dispatcher = Dispatcher(inner);
+                        let before = dispatcher.0.follow_up.replace(true);
+                        dispatcher.evaluate(false, cx);
+                        dispatcher.0.follow_up.set(before);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
     fn pass(&self, full: bool, cx: &mut App) {
         self.0.passes.set(self.0.passes.get() + 1);
-        self.start_refreshes(cx);
+        // A pass that follows up a landed remote step uses the caches as that step left them.
+        let follow_up = self.0.follow_up.get();
+        if !follow_up {
+            self.start_refreshes(cx);
+        }
+        for extension in PickExtensions::extensions(cx) {
+            extension.pass_starts(&self.0.config.project, follow_up);
+        }
         // The reasons are rebuilt from the lanes this pass evaluates.
         self.0.pick_reasons.borrow_mut().clear();
         // The unit a hosted job was planned for, as the host last set it.
@@ -2163,6 +2216,7 @@ impl Dispatcher {
                 log::error!("lanes: evaluating {lane}: {error:#}");
             }
         }
+        self.start_remote_steps(cx);
         self.settle_waits(cx);
         if let Some(runs) = cx.try_global::<LaneRuns>() {
             let mut reasons = BTreeMap::new();
@@ -2649,6 +2703,11 @@ impl Dispatcher {
                 Ok(LaneStep::Nothing)
             }
             ExtensionPick::Fail(text) => Err(anyhow::anyhow!("a pick extension failed: {text}")),
+            // The lane record is left as it is: a write would start another pass at once.
+            ExtensionPick::Wait(text) => {
+                log::debug!("lanes: {lane} waits: {text}");
+                Ok(LaneStep::Nothing)
+            }
             ExtensionPick::Pass => Ok(LaneStep::Nothing),
         }
     }
