@@ -120,6 +120,11 @@ pub fn flaky_block(record: &EvidenceRecord) -> Option<String> {
                 base.join(", ")
             ),
             TestVerdict::Regression { rerun } => format!("regression, rerun {rerun} failed"),
+            TestVerdict::FailsAtBase { tip, base } => format!(
+                "fails at base: tip {}, base {}",
+                tip.join(", "),
+                base.join(", ")
+            ),
             TestVerdict::Unclassified { why } => format!("unclassified: {why}"),
             TestVerdict::NotAccepted { why } => format!("not accepted: {why}"),
         };

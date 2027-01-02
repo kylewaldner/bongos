@@ -470,6 +470,7 @@ fn class(verdict: &TestVerdict) -> String {
         TestVerdict::KnownNotRerun => "known, not rerun".to_string(),
         TestVerdict::FirstTime { .. } => "first time".to_string(),
         TestVerdict::Regression { .. } => "regression".to_string(),
+        TestVerdict::FailsAtBase { .. } => "fails at base".to_string(),
         TestVerdict::NotAccepted { why } => format!("not accepted: {why}"),
         TestVerdict::Unclassified { why } => format!("unclassified: {why}"),
     }
