@@ -55,10 +55,11 @@ pub use item_scrub::{ItemParts, ItemScrub, scrub_item_parts};
 pub use links::{FixHold, FixPlan, FixWait, ItemStanding, check_links, plan};
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
-    Claim, ClaimBy, Ended, Failure, Healing, Item, ItemRefusal, ItemState, Link, LinkKind,
+    BaseFix, Claim, ClaimBy, Ended, Failure, Healing, Item, ItemRefusal, ItemState, Link, LinkKind,
     LinkNote, MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, StopEntry,
-    Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
-    parse_pulls, parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
+    TaskBranch, Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix,
+    oldest_takeable, parse_pulls, parse_pulls_entry, queue_unattended, secret_field, seq_key,
+    unattended_choice,
 };
 pub use retry::{
     EnvironmentEnd, ExhaustReason, LOST_RUNNER, ReleaseVersion, Retried, Retry, Target, Under,
