@@ -11,10 +11,10 @@ use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast};
 
 use crate::actions::workflow;
+use bongos_workflow::RunsView;
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::gates::{pending_node, reasons};
-use bongos_workflow::lifecycle::{Lifecycle, RunId, WorkflowEvent};
-use bongos_workflow::runtime::Runner;
+use bongos_workflow::lifecycle::{RunId, WorkflowEvent};
 
 /// One toast to show: a gate opened or a run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,30 +125,20 @@ pub struct GateToast;
 /// after it.
 pub(crate) fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed { run, .. } = event;
-    let notices = {
-        let lifecycle = engine.lifecycle();
-        run_notices(
-            &lifecycle,
-            &mut cx.default_global::<AnnouncedGlobal>().0,
-            run,
-        )
-    };
+    let announced = &mut cx.default_global::<AnnouncedGlobal>().0;
+    let notices = engine.read(|runs: &RunsView<'_>| run_notices(runs, announced, run));
     for notice in notices {
         deliver(notice, cx);
     }
 }
 
-/// The toasts run `run` of `lifecycle` earns now ([`Announced::notices`]); none for a test-mode
+/// The toasts run `run` of `runs` earns now ([`Announced::notices`]); none for a test-mode
 /// run, which sends no notification of any kind.
-pub fn run_notices<R: Runner>(
-    lifecycle: &Lifecycle<R>,
-    announced: &mut Announced,
-    run: &str,
-) -> Vec<Notice> {
-    if lifecycle.is_test_run(run) {
+pub fn run_notices(runs: &RunsView<'_>, announced: &mut Announced, run: &str) -> Vec<Notice> {
+    if runs.is_test_run(run) {
         return Vec::new();
     }
-    match lifecycle.state(run) {
+    match runs.state(run) {
         Some(state) => announced.notices(run, &state),
         None => Vec::new(),
     }
