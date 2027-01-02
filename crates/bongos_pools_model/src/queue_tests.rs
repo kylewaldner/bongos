@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::decl::{ExhaustedAction, FieldType, ItemField, QueueDecl};
 use crate::queue::{
-    Claim, ClaimBy, Healing, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES,
-    Priority, Stamp, StopEntry, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
-    item_prefix, oldest_takeable, parse_pulls, secret_field, seq_key, unattended_choice,
+    BaseFix, Claim, ClaimBy, Healing, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES,
+    Priority, Stamp, StopEntry, TaskBranch, Unattended, UnattendedFrom, check_fields, item_inputs,
+    item_key, item_prefix, oldest_takeable, parse_pulls, secret_field, seq_key, unattended_choice,
 };
 
 fn field(name: &str, ty: FieldType, optional: bool) -> ItemField {
@@ -471,4 +471,130 @@ fn the_healing_text_of_an_item_leads_with_the_class_and_reason_of_its_stop() {
     );
     held.healing = None;
     assert_eq!(held.healing_text(), None);
+}
+
+fn branch_item(branch: TaskBranch) -> Item {
+    let mut held = item(20, ItemState::Open);
+    held.healing = Some(Healing {
+        branch: Some(branch),
+        ..Healing::default()
+    });
+    held
+}
+
+#[test]
+fn old_healing_round_trips_byte_for_byte() {
+    let old = "stops = []\ncount = 1\ndepth = 0\nheals = 2\n";
+    let healing: Healing = toml::from_str(old).unwrap();
+    assert_eq!(healing.branch, None);
+    assert_eq!(healing.base, None);
+    assert_eq!(healing.awaits_retry, None);
+    let text = toml::to_string(&healing).unwrap();
+    assert_eq!(text, old);
+    for key in ["branch", "base", "awaits_retry"] {
+        assert!(!text.contains(key), "{key}");
+    }
+}
+
+#[test]
+fn branch_text_names_retry_of_bound() {
+    let mut held = branch_item(TaskBranch {
+        task: "t".to_string(),
+        node: Some("checks".to_string()),
+        ..TaskBranch::default()
+    });
+    held.attempts = 1;
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("retry 2 of 3 on its branch after a red gate")
+    );
+    assert_eq!(
+        held.branch_text(9, 5).as_deref(),
+        Some("retry 2 of 5 on its branch after a red gate")
+    );
+    held.healing.as_mut().unwrap().branch.as_mut().unwrap().node = Some("build".to_string());
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("retry 2 of 3 on its branch after a failed build")
+    );
+    held.healing.as_mut().unwrap().awaits_retry = Some("t".to_string());
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("retry 2 of 3 on its branch after a failed build; waits for the task's counted retry")
+    );
+    assert_eq!(item(1, ItemState::Open).branch_text(3, 5), None);
+}
+
+#[test]
+fn branch_text_names_discard() {
+    let mut held = branch_item(TaskBranch {
+        snapshot: Some("1a2b3c4d5e".to_string()),
+        discarded: Some("the task branch moved past the snapshot".to_string()),
+        ..TaskBranch::default()
+    });
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("fix result discarded: the task branch moved past the snapshot (1a2b3c4)")
+    );
+    held.healing
+        .as_mut()
+        .unwrap()
+        .branch
+        .as_mut()
+        .unwrap()
+        .snapshot = None;
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("fix result discarded: the task branch moved past the snapshot")
+    );
+}
+
+#[test]
+fn base_wait_text_names_test() {
+    let mut held = item(21, ItemState::Open);
+    assert_eq!(held.base_wait_text(), None);
+    held.healing = Some(Healing {
+        base: Some(BaseFix {
+            base: "main".to_string(),
+            check: "checks".to_string(),
+            test: "t_one".to_string(),
+            commit: None,
+            tasks: vec!["a".to_string()],
+        }),
+        ..Healing::default()
+    });
+    assert_eq!(
+        held.base_wait_text().as_deref(),
+        Some("waits for the base fix of t_one")
+    );
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("base fix of t_one on main, for 1 task")
+    );
+    held.healing
+        .as_mut()
+        .unwrap()
+        .base
+        .as_mut()
+        .unwrap()
+        .tasks
+        .push("b".to_string());
+    assert_eq!(
+        held.branch_text(3, 5).as_deref(),
+        Some("base fix of t_one on main, for 2 tasks")
+    );
+}
+
+#[test]
+fn heal_task_prefers_task_field() {
+    let queue = fixes();
+    let mut held = branch_item(TaskBranch {
+        task: "from-branch".to_string(),
+        ..TaskBranch::default()
+    });
+    assert_eq!(held.heal_task(&queue).as_deref(), Some("from-branch"));
+    held.fields
+        .insert("task".to_string(), "from-field".to_string());
+    assert_eq!(held.heal_task(&queue).as_deref(), Some("from-field"));
+    assert_eq!(item(1, ItemState::Open).heal_task(&queue), None);
 }

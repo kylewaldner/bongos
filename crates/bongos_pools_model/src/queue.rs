@@ -170,6 +170,58 @@ pub struct Healing {
     /// The retry state once the item exhausted its attempts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+    /// The task branch a run left behind for the item's fix to continue on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<TaskBranch>,
+    /// The base fix the item stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<BaseFix>,
+    /// The task whose counted retry this item waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaits_retry: Option<String>,
+}
+
+/// The branch a task's run left on origin, and how the run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TaskBranch {
+    #[serde(default)]
+    pub task: String,
+    /// The task branch on origin.
+    #[serde(default)]
+    pub branch: String,
+    /// The branch it was based on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The tip of the branch when the run ended.
+    #[serde(default)]
+    pub tip: String,
+    /// The commit the give-back snapshot wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    /// The node whose failure ended the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub run: String,
+    /// Why the last result was discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded: Option<String>,
+}
+
+/// A fix of a base branch that tasks met red.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BaseFix {
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub test: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The tasks it met, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
 }
 
 impl Healing {
@@ -305,6 +357,71 @@ impl Item {
             (Some(stop), Some(text)) => Some(format!("{stop}; {text}")),
             (stop, text) => stop.or(text),
         }
+    }
+
+    /// The task of a healing item: its own task field, else the task of its branch record.
+    pub fn heal_task(&self, queue: &QueueDecl) -> Option<String> {
+        self.task(queue).map(str::to_string).or_else(|| {
+            let branch = self.healing.as_ref()?.branch.as_ref()?;
+            Some(branch.task.clone()).filter(|task| !task.is_empty())
+        })
+    }
+
+    /// The words for the item's branch or base fix, or for its wait on a counted retry. The item
+    /// does not carry its queue's `max_attempts`, so the caller gives it: the bound of a retry is
+    /// the smaller of it and `branch_retries`. `None` when no branch, base or wait is set.
+    pub fn branch_text(&self, branch_retries: u32, max_attempts: u32) -> Option<String> {
+        let healing = self.healing.as_ref()?;
+        let text = if let Some(branch) = &healing.branch
+            && let Some(why) = &branch.discarded
+        {
+            let mut text = format!("fix result discarded: {why}");
+            if let Some(snapshot) = branch.snapshot.as_deref().filter(|s| !s.is_empty()) {
+                let short: String = snapshot.chars().take(7).collect();
+                text.push_str(&format!(" ({short})"));
+            }
+            text
+        } else if let Some(base) = &healing.base {
+            let count = base.tasks.len();
+            let tasks = if count == 1 {
+                "1 task".to_string()
+            } else {
+                format!("{count} tasks")
+            };
+            format!("base fix of {} on {}, for {tasks}", base.test, base.base)
+        } else if let Some(branch) = &healing.branch {
+            let bound = max_attempts.min(branch_retries);
+            let cause = match branch.node.as_deref().filter(|node| !node.is_empty()) {
+                None => "a red gate".to_string(),
+                Some(node) => {
+                    let lower = node.to_lowercase();
+                    if lower.starts_with("check") || lower.starts_with("test") {
+                        "a red gate".to_string()
+                    } else {
+                        format!("a failed {node}")
+                    }
+                }
+            };
+            format!(
+                "retry {} of {bound} on its branch after {cause}",
+                self.attempts + 1
+            )
+        } else if healing.awaits_retry.is_some() {
+            return Some("waits for the task's counted retry".to_string());
+        } else {
+            return None;
+        };
+        if healing.awaits_retry.is_some() {
+            Some(format!("{text}; waits for the task's counted retry"))
+        } else {
+            Some(text)
+        }
+    }
+
+    /// `waits for the base fix of <test>` for an item whose record is a base fix.
+    pub fn base_wait_text(&self) -> Option<String> {
+        let base = self.healing.as_ref()?.base.as_ref()?;
+        Some(format!("waits for the base fix of {}", base.test))
     }
 
     /// The text `queue list` and the queue view show for the item's retry state
