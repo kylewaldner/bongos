@@ -12,7 +12,7 @@ use gpui::{App, BorrowAppContext as _, Task as GpuiTask, TestAppContext};
 use super::task_link_tests::{Linked, linked};
 use super::*;
 use crate::env_waits::{EnvironmentProbe, EnvironmentProbes, Recheck};
-use crate::runs_panel::RunRow;
+use crate::present::runs_panel::RunRow;
 
 /// A probe whose rechecks answer from a script, in order.
 struct ScriptedProbe {
@@ -86,8 +86,9 @@ fn with_no_probe_the_wait_is_ask_and_only_a_persons_resume_clears_it(cx: &mut Te
         row.status_text(),
         "Waiting on environment: disk below floor, work: scripted failure"
     );
-    let data = crate::run_view::RunData::of(&linked.engine, &run, 6).unwrap();
-    let text = crate::run_view::Snapshot::build(&data, None).text(crate::run_view::Mode::List);
+    let data = crate::present::run_view::RunData::of(&linked.engine, &run, 6).unwrap();
+    let text = crate::present::run_view::Snapshot::build(&data, None)
+        .text(crate::present::run_view::Mode::List);
     assert!(
         text.contains("Waiting on environment: disk below floor, work"),
         "{text}"

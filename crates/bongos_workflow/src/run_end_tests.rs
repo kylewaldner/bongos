@@ -169,7 +169,7 @@ fn a_run_end_run_lands_before_it_settles_and_a_refusal_fails_it_at_its_last_key(
     assert!(linked.merges.lock().unwrap().is_empty());
     let state = linked.engine.lifecycle().state(&run).unwrap();
     assert_eq!(state.ending, Some(None));
-    assert_eq!(crate::gates::reasons(&state), [RUN_END_LANDING]);
+    assert_eq!(crate::present::gates::reasons(&state), [RUN_END_LANDING]);
     // Waiting, it holds no run slot and is never queued.
     assert!(!linked.engine.lifecycle().runtime().is_queued(&run));
 
@@ -389,7 +389,7 @@ fn a_run_waiting_on_its_merge_after_the_landing_no_longer_shows_the_landing(
     let state = linked.engine.lifecycle().state(&run).unwrap();
     assert!(state.ending.is_some(), "only Ended clears it");
     assert_eq!(linked.open_gates(&run).len(), 1);
-    let reasons = crate::gates::reasons(&state);
+    let reasons = crate::present::gates::reasons(&state);
     assert!(!reasons.is_empty());
     assert!(
         !reasons.iter().any(|reason| reason == RUN_END_LANDING),
@@ -552,7 +552,7 @@ impl crate::builtin_nodes::BuiltinNode for ViewProbe {
         self.seen
             .lock()
             .unwrap()
-            .push(crate::documents_view::MaterializedView::load(run_dir).is_some());
+            .push(crate::present::documents_view::MaterializedView::load(run_dir).is_some());
         Err(bongos_workflow_model::Failure::new(
             FailureReason::DocumentRefused,
             Some(start.key.clone()),
@@ -590,11 +590,11 @@ fn a_restarted_attempts_first_node_never_sees_the_previous_attempts_view(cx: &mu
     std::fs::create_dir_all(&run_dir).unwrap();
     // A record that parses, so the probe would see it if it ran before the old view is removed.
     std::fs::write(
-        run_dir.join(crate::documents_view::VIEW_RECORD),
+        run_dir.join(crate::present::documents_view::VIEW_RECORD),
         r#"{"view":{"commit":"stale"},"task_path":"definitions/probed/documents"}"#,
     )
     .unwrap();
-    assert!(crate::documents_view::MaterializedView::load(&run_dir).is_some());
+    assert!(crate::present::documents_view::MaterializedView::load(&run_dir).is_some());
 
     cx.update(|cx| linked.engine.restart(&run, cx)).unwrap();
     linked.drive(cx);
