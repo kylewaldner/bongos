@@ -1046,6 +1046,7 @@ mod alerts {
                 at,
                 outcome,
                 reason: reason.to_string(),
+                ..SyncFacts::default()
             },
             open,
             ..AlertsRecord::default()

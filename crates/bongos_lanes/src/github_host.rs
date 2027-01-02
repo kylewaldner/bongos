@@ -5094,8 +5094,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 _ => Vec::new(),
             };
             let result = result.map(|report| {
-                let lines = if report_only {
-                    Vec::new()
+                let alert_sync = if report_only {
+                    AlertSync::default()
                 } else {
                     let alert_forge = GhForge::new().with_timeout(ALERT_CALL_TIMEOUT);
                     let env = |name: &str| std::env::var(name).ok();
@@ -5121,11 +5121,11 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         time_limits: alert_time_limits,
                     })
                 };
-                (report, warm_runs, lines)
+                (report, warm_runs, alert_sync)
             });
             tx.send(result).ok();
         });
-        let (report, warm_runs, alert_lines) = rx
+        let (report, warm_runs, alert_sync) = rx
             .await
             .map_err(|_| anyhow!("the dispatcher pass ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
@@ -5176,12 +5176,17 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             text.push_str(&line);
             text.push('\n');
         }
-        for line in &alert_lines {
+        for line in &alert_sync.lines {
             text.push_str("github dispatch: ");
             text.push_str(line);
             text.push('\n');
         }
-        Ok(json!({ "message": with_fix_lines(text, &fix_lines) }))
+        let text = with_fix_lines(text, &fix_lines);
+        // A sync that kept failing fails the job, so the failure shows; the pass did its work.
+        if let Some(reason) = &alert_sync.failing {
+            return Err(anyhow!("{text}github dispatch: alerts: {reason}"));
+        }
+        Ok(json!({ "message": text }))
     })
 }
 
@@ -5228,13 +5233,15 @@ pub(crate) struct AfterPass<'a> {
 /// the name `[alerts] token` gives), and `hosted/alerts` is swapped at the version the pass read
 /// (a lost swap reads it again and syncs once more). Returns the report's `alerts:` lines.
 ///
-/// With alerts off it calls nothing, reads no token and no record, and returns nothing. It never
-/// fails the pass and changes nothing of the pass record, a start or a claim; it holds no lock.
+/// With alerts off it calls nothing, reads no token and no record, and returns nothing. It
+/// changes nothing of the pass record, a start or a claim; it holds no lock. Its `failing` is set
+/// when the sync did not go well on several passes in a row, and the dispatcher then fails the
+/// job after the pass did its work.
 /// A pass that ended early (`failure` set, as a rate limit leaves it) still syncs, but its plan
 /// and watchers saw too little to close a held dispatch or a watcher's issue.
-pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
+pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> AlertSync {
     if !after.settings.alerts.is_on() {
-        return Vec::new();
+        return AlertSync::default();
     }
     let collected = bongos_hosted::alert_needs::collect(&need_inputs(&after).inputs());
     let key = RecordKey::Hosted(bongos_hosted_model::alerts::ALERTS_RECORD.to_string());
@@ -5269,31 +5276,64 @@ pub(crate) struct AlertSyncCx<'a> {
     pub(crate) project_repository: Option<&'a RepoRef>,
 }
 
+/// What the alert sync of a pass came to.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct AlertSync {
+    /// The report's `alerts:` lines.
+    pub(crate) lines: Vec<String>,
+    /// Why the pass fails for its alert sync: the sync did not go well on
+    /// [`bongos_hosted_model::alerts::ALERT_FAIL_AFTER`] passes in a row
+    /// ([`bongos_hosted_model::alerts::failing_reason`]).
+    pub(crate) failing: Option<String>,
+}
+
 /// Syncs the alert repository with `collected` and swaps `hosted/alerts` at the version of
-/// `stored` (a lost swap reads it again and syncs once more). Returns the `alerts:` lines.
+/// `stored` (a lost swap reads it again and syncs once more). An alert configuration that cannot
+/// sync (no usable alert repository or token) writes only a refused sync to the record, so it
+/// counts as a failed pass too. Returns the `alerts:` lines and whether the pass fails for them.
 pub(crate) fn sync_alert_record(
     after: &AlertSyncCx<'_>,
     collected: &bongos_hosted::alert_needs::Collected,
     stored: Option<bongos_hosted::dispatch::Stored>,
-) -> Vec<String> {
+) -> AlertSync {
     use bongos_hosted::alert_sync::{ALERT_CHECK_EVERY, SyncInput, sync};
-    use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, SyncOutcome as Outcome};
+    use bongos_hosted_model::alerts::{
+        ALERTS_RECORD, AlertsRecord, SyncOutcome as Outcome, failing_reason,
+    };
 
     let alerts = &after.settings.alerts;
     if !alerts.is_on() {
-        return Vec::new();
+        return AlertSync::default();
     }
     let Some(alert_repo) = alerts.issue_repository.as_deref().and_then(RepoRef::parse) else {
-        return vec!["alerts: the alert repository is not owner/name; nothing is written".into()];
+        return unusable_alert_config(
+            after.store,
+            stored,
+            after.now,
+            "the alert repository is not owner/name",
+            "alerts: the alert repository is not owner/name; nothing is written".into(),
+        );
     };
     let Some(token_name) = alerts.token.as_deref() else {
-        return vec!["alerts: no alert token is named ([alerts] token); nothing is written".into()];
+        return unusable_alert_config(
+            after.store,
+            stored,
+            after.now,
+            "no alert token is named ([alerts] token)",
+            "alerts: no alert token is named ([alerts] token); nothing is written".into(),
+        );
     };
     let Some(token) = (after.env)(token_name).filter(|value| !value.is_empty()) else {
-        return vec![format!(
-            "alerts: the alert token {token_name} is not set; nothing is written (it must be a \
-             fine-grained token that can only manage the issues of the alert repository)"
-        )];
+        return unusable_alert_config(
+            after.store,
+            stored,
+            after.now,
+            "the alert token is not set",
+            format!(
+                "alerts: the alert token {token_name} is not set; nothing is written (it must be a \
+                 fine-grained token that can only manage the issues of the alert repository)"
+            ),
+        );
     };
     let alert_call = CallOptions::with_token(bongos_forge::Token::new(token));
 
@@ -5360,12 +5400,13 @@ pub(crate) fn sync_alert_record(
             scrub: &scrub_text,
             now: after.now,
         });
+        let failing = failing_reason(&outcome.record);
         let body = match outcome.record.to_toml() {
             Ok(body) => body,
             Err(error) => {
                 lines.extend(outcome.notes);
                 lines.push(format!("alerts: {error}; the record is not written"));
-                return lines;
+                return AlertSync { lines, failing };
             }
         };
         let write = PassWrite {
@@ -5383,7 +5424,7 @@ pub(crate) fn sync_alert_record(
                         outcome.record.open.len()
                     ));
                 }
-                return lines;
+                return AlertSync { lines, failing };
             }
             Err(error) => error,
         };
@@ -5400,11 +5441,70 @@ pub(crate) fn sync_alert_record(
                     "alerts: the alert record was not written: {}",
                     scrub.text(&error)
                 ));
-                return lines;
+                return AlertSync { lines, failing };
             }
         }
     }
-    lines
+    AlertSync {
+        lines,
+        failing: None,
+    }
+}
+
+/// [`sync_alert_record`] for an alert configuration that cannot sync: no sync runs and nothing
+/// is written to the alert repository, but `hosted/alerts` is swapped at the version of `stored`
+/// with a refused sync of `reason` (a lost swap reads it again once), so the pass counts as
+/// failed. `line` tells why in the report.
+fn unusable_alert_config(
+    store: &dyn PassStore,
+    stored: Option<bongos_hosted::dispatch::Stored>,
+    now: u64,
+    reason: &str,
+    line: String,
+) -> AlertSync {
+    use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, failing_reason};
+
+    let key = RecordKey::Hosted(ALERTS_RECORD.to_string());
+    let mut stored = stored;
+    let mut lines = vec![line];
+    let mut failing = None;
+    for attempt in 0..2 {
+        // A record that does not parse is written anew, as the sync does.
+        let prev = stored
+            .as_ref()
+            .and_then(|stored| AlertsRecord::parse(&stored.body).ok());
+        let record = bongos_hosted::alert_sync::unusable_record(prev.as_ref(), reason, now);
+        failing = failing_reason(&record);
+        let body = match record.to_toml() {
+            Ok(body) => body,
+            Err(error) => {
+                lines.push(format!("alerts: {error}; the record is not written"));
+                break;
+            }
+        };
+        let write = PassWrite {
+            key: key.clone(),
+            expected: stored.as_ref().map(|stored| stored.version.clone()),
+            body,
+        };
+        let error = match store.swap(vec![write]) {
+            Ok(()) => break,
+            Err(error) => error,
+        };
+        let reread = if attempt == 0 {
+            store.read_fresh(std::slice::from_ref(&key))
+        } else {
+            Err(error)
+        };
+        match reread {
+            Ok(records) => stored = records.get(&key).cloned(),
+            Err(error) => {
+                lines.push(format!("alerts: the alert record was not written: {error}"));
+                break;
+            }
+        }
+    }
+    AlertSync { lines, failing }
 }
 
 /// What the needs of the alert sync read from one pass (see [`alerts_after_pass`]).
@@ -6028,6 +6128,9 @@ pub(crate) struct RanChecks {
     clones: BTreeMap<String, Result<String, FailureReason>>,
     pushes: BTreeMap<String, Result<String, String>>,
     profile: Result<String, String>,
+    /// The alert token check, probed by [`bongos_hosted::verify_job::probe_alert_token`]; `None`
+    /// with alerts off.
+    alert_token: Option<bongos_hosted::dispatch::VerifyCheck>,
 }
 
 impl RunnerChecks for RanChecks {
@@ -6055,6 +6158,10 @@ impl RunnerChecks for RanChecks {
 
     fn profile(&mut self) -> Result<String, String> {
         self.profile.clone()
+    }
+
+    fn alert_token(&mut self) -> Option<bongos_hosted::dispatch::VerifyCheck> {
+        self.alert_token.clone()
     }
 }
 
@@ -6125,6 +6232,7 @@ pub(crate) async fn runner_checks(
         clones,
         pushes,
         profile,
+        alert_token: None,
     })
 }
 
@@ -6173,6 +6281,7 @@ pub(crate) fn verify_alerts(
         &bongos_hosted::alert_needs::verify_collected(record),
         stored,
     )
+    .lines
 }
 
 /// `github verify-job`: the verify job on this runner. Every check runs, then the record
@@ -6248,6 +6357,11 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             let mut lines = Vec::new();
             let alert_forge = GhForge::new();
             let env = |name: &str| std::env::var(name).ok();
+            checks.alert_token = bongos_hosted::verify_job::probe_alert_token(
+                &alert_forge,
+                &alert_settings.alerts,
+                &env,
+            );
             let mut alerts = |record: &bongos_hosted::dispatch::VerifyRecord| {
                 verify_alerts(
                     &alert_forge,

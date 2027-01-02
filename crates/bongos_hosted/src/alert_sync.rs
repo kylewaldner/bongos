@@ -119,7 +119,32 @@ pub fn sync(input: &SyncInput<'_>) -> SyncOutcome {
 
 /// [`sync`] within budgets the caller holds: `budget` for the issue calls and `probe` for the
 /// daily token probe and visibility read.
+///
+/// The record's sync counts the passes in a row whose sync did not go well (a sync stopped by
+/// its budget went well).
 pub fn sync_within(
+    input: &SyncInput<'_>,
+    budget: &mut CallBudget,
+    probe: &mut CallBudget,
+) -> SyncOutcome {
+    let prev = input
+        .record
+        .filter(|record| record.repository == input.repo.as_str())
+        .map_or(0, |record| record.sync.failed_passes);
+    let mut outcome = sync_once(input, budget, probe);
+    outcome.record.sync.failed_passes = next_failed_passes(prev, outcome.record.sync.outcome);
+    outcome
+}
+
+/// The failed passes in a row after one of `outcome`, `prev` before it.
+fn next_failed_passes(prev: u64, outcome: Outcome) -> u64 {
+    match outcome {
+        Outcome::Ok => 0,
+        Outcome::Unreachable | Outcome::Refused => prev.saturating_add(1),
+    }
+}
+
+fn sync_once(
     input: &SyncInput<'_>,
     budget: &mut CallBudget,
     probe: &mut CallBudget,
@@ -162,6 +187,20 @@ pub fn sync_within(
         record,
         notes: run.notes,
     }
+}
+
+/// The record of a pass whose alert configuration is unusable (no usable alert repository or
+/// token), so no sync ran: `prev` as it was, with a refused sync of `reason` that counts as a
+/// failed pass.
+pub fn unusable_record(prev: Option<&AlertsRecord>, reason: &str, now: u64) -> AlertsRecord {
+    let mut record = prev.cloned().unwrap_or_default();
+    record.sync = SyncFacts {
+        at: now,
+        outcome: Outcome::Refused,
+        reason: reason.to_string(),
+        failed_passes: next_failed_passes(record.sync.failed_passes, Outcome::Refused),
+    };
+    record
 }
 
 /// Why the sync stopped before its work was done.
@@ -254,6 +293,7 @@ impl Run<'_, '_> {
             at: self.input.now,
             outcome,
             reason,
+            failed_passes: 0,
         }
     }
 
@@ -567,6 +607,7 @@ fn check_reach(
             at: input.now,
             outcome,
             reason,
+            failed_passes: 0,
         })
     };
     let probed = probed_repos(input);
@@ -663,7 +704,7 @@ fn reads_public(info: &RepoInfo) -> bool {
 
 /// The permission that refuses the token on one repository, if any: anything beyond managing
 /// issues, an answer the probe does not know, or (on the alert repository) no issue access.
-fn refused_permission(scope: &TokenScope, alert_repo: bool) -> Option<String> {
+pub(crate) fn refused_permission(scope: &TokenScope, alert_repo: bool) -> Option<String> {
     if scope.unknown {
         return Some("an answer the probe does not know".to_string());
     }

@@ -3,7 +3,8 @@
 //!
 //! The job runs every check, in order, and records each one's result with its reason: the install
 //! (this binary runs), the node sandbox starts on this runner, the agent CLI check, a clone of each
-//! declared repository with its token, the profile's install and deep verify, and three checks of
+//! declared repository with its token, the profile's install and deep verify, with alerts on the
+//! alert token's access to the alert repository ([`probe_alert_token`]), and three checks of
 //! the workflow files on the host (none edited by hand without its safety steps, every lane file
 //! with its `bongos-job` and `bongos-finish` steps, no file naming the project repository). A check
 //! that could not run fails with the reason it could not: nothing passes on a guess. The runner
@@ -21,6 +22,7 @@ use std::time::Duration;
 
 use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, Token, WriteAccess};
+use bongos_hosted_model::Alerts;
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
     VERIFY_FILE, WARM_FILE, bodies_match, content_hash, fan_file, fan_safety_steps, header_hash,
@@ -47,6 +49,8 @@ pub const CHECK_PROFILE: &str = "profile";
 pub const CHECK_EDITED: &str = "edited files";
 pub const CHECK_SAFETY: &str = "safety steps";
 pub const CHECK_PRIVATE: &str = "private names";
+/// The check of the alert token's access to the alert repository, run only with alerts on.
+pub const CHECK_ALERT_TOKEN: &str = "alert token";
 
 /// The exit code of a job whose record says passed.
 pub const EXIT_PASSED: i32 = ExitClass::Done.code();
@@ -108,6 +112,57 @@ pub fn probe_push(
     }
 }
 
+/// The probe of the alert token's access to the alert repository, with the token `env` holds by
+/// the name `[alerts] token` gives: the [`CHECK_ALERT_TOKEN`] check, `None` with alerts off. A
+/// failed check names what is missing: a usable alert repository, the token's name or value, or
+/// the permission Issues: read and write; a token that can do more than manage issues fails too.
+/// An answer that does not say passes with the reason the probe told nothing.
+pub fn probe_alert_token(
+    forge: &dyn Forge,
+    alerts: &Alerts,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<VerifyCheck> {
+    if !alerts.is_on() {
+        return None;
+    }
+    const ISSUES: &str = "the permission Issues: read and write on the alert repository";
+    let fail = |reason: String| Some(result(CHECK_ALERT_TOKEN, Err(reason)));
+    let Some(repo) = alerts.issue_repository.as_deref().and_then(RepoRef::parse) else {
+        return fail(
+            "the alert repository ([alerts] issue_repository) is not owner/name".to_string(),
+        );
+    };
+    let Some(name) = alerts.token.as_deref() else {
+        return fail("no alert token is named ([alerts] token)".to_string());
+    };
+    let Some(token) = env(name).filter(|value| !value.is_empty()) else {
+        return fail(format!(
+            "the alert token {name} is not set (it must be a fine-grained token with only {ISSUES})"
+        ));
+    };
+    let options = CallOptions::with_token(Token::new(token));
+    let outcome = match forge.token_probe(&options, &repo) {
+        Ok(scope) if !scope.usable() && !scope.broader() => Err(format!(
+            "the alert token {name} cannot manage the alert issues: it lacks {ISSUES}"
+        )),
+        Ok(scope) => match crate::alert_sync::refused_permission(&scope, true) {
+            Some(permission) => Err(format!(
+                "the alert token {name} is refused ({permission}); it must have only {ISSUES}"
+            )),
+            None => Ok(format!(
+                "the alert token {name} can manage the alert issues"
+            )),
+        },
+        Err(ForgeError::Denied | ForgeError::Forbidden | ForgeError::NotFound) => Err(format!(
+            "the alert token {name} cannot reach the alert repository: it lacks {ISSUES}"
+        )),
+        Err(_) => Ok(format!(
+            "the access of the alert token {name} could not be told, so it was not checked"
+        )),
+    };
+    Some(result(CHECK_ALERT_TOKEN, outcome))
+}
+
 /// The checks of the runner itself. Each answers what it found (`Ok`) or why the check failed or
 /// could not run (`Err`). Every method blocks.
 pub trait RunnerChecks {
@@ -126,6 +181,11 @@ pub trait RunnerChecks {
     }
     /// The profile's install actions, then `profile verify --deep`.
     fn profile(&mut self) -> Result<String, String>;
+    /// The alert token's access to the alert repository ([`probe_alert_token`]); `None` with
+    /// alerts off, when there is no such check.
+    fn alert_token(&mut self) -> Option<VerifyCheck> {
+        None
+    }
 }
 
 /// What the job verifies.
@@ -210,6 +270,7 @@ pub fn run_checks(
         }
     }
     out.push(result(CHECK_PROFILE, checks.profile()));
+    out.extend(checks.alert_token());
 
     let mut files = Vec::new();
     let mut unread = Vec::new();
