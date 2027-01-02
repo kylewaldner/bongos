@@ -68,7 +68,7 @@ pub fn diagnosis_target(declared: &str) -> Option<Target> {
 ///    verdict.
 /// 4. A reason that is the machine or a service around it (a lost runner, a usage or rate
 ///    limit, no network, an unreachable remote, a full disk, no worktree, an unavailable MCP
-///    server) is an environment end.
+///    server, a forge that refused the access token) is an environment end.
 /// 5. A missing interpreter or agent is an environment end only when the run branch has no
 ///    commit of its own, so the fix cannot have removed it. Otherwise it is a verdict.
 /// 6. Every other reason is a verdict.
@@ -106,6 +106,7 @@ pub fn classify(facts: Option<&AttemptFacts>, lost: Option<LostClass>) -> Attemp
         FailureReason::DiskBelowFloor => environment("free disk was below the floor"),
         FailureReason::WorktreeUnavailable => environment("the worktree was unavailable"),
         FailureReason::McpServerUnavailable => environment("an MCP server was unavailable"),
+        FailureReason::ForgeAccessRefused => environment("the forge refused the access token"),
         FailureReason::ProgramInterpreterMissing => {
             missing_binary("the program interpreter was missing")
         }
@@ -202,7 +203,8 @@ mod tests {
             | FailureReason::RemoteUnreachable
             | FailureReason::DiskBelowFloor
             | FailureReason::WorktreeUnavailable
-            | FailureReason::McpServerUnavailable => true,
+            | FailureReason::McpServerUnavailable
+            | FailureReason::ForgeAccessRefused => true,
             FailureReason::ProgramDeclared
             | FailureReason::ProgramInterpreterMissing
             | FailureReason::AgentNotInstalledOrLoggedOut
