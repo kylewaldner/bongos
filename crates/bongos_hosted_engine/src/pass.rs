@@ -22,10 +22,11 @@ use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes::github_host::{
-    ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, PassTriggersRequest,
-    QUEUES_DEFINITIONS_FILE, definitions_text_at, in_transaction, publish_hosted_view, task_facts,
-    triggers_text_at, watcher_files_at, with_record_results,
+    ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, QUEUES_DEFINITIONS_FILE,
+    definitions_text_at, in_transaction, publish_hosted_view, task_facts, triggers_text_at,
+    watcher_files_at, with_record_results,
 };
+use bongos_pools::hosted_pass::PassTriggersRequest;
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_work_engine::pr_watch;

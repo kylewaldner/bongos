@@ -1206,7 +1206,7 @@ pub(crate) mod fix_queue_pass {
     }
 
     /// The pass with the trigger step alone, as the hosted pass seams run it.
-    struct TriggersOnly(bongos_lanes::github_host::PassTriggers);
+    struct TriggersOnly(crate::hosted_pass::PassTriggers);
 
     impl PassSeams for TriggersOnly {
         fn triggers(&mut self, input: &SeamInput) -> SeamReport {
@@ -1256,7 +1256,7 @@ pub(crate) mod fix_queue_pass {
         if healing {
             hosted.self_healing = SelfHealing::on_for_tests(QUEUE);
         }
-        let request = bongos_lanes::github_host::PassTriggersRequest {
+        let request = crate::hosted_pass::PassTriggersRequest {
             project: "p".to_string(),
             engine: engine(DISPATCHER_ENGINE),
             state: remote.clone(),
@@ -1380,6 +1380,164 @@ pub(crate) mod fix_queue_pass {
         );
         assert!(seen.lock().unwrap().is_empty());
         assert!(asked.lock().unwrap().is_empty());
+    }
+
+    /// Sets `pools.enabled` in the settings the trigger step reads.
+    fn set_pools(cx: &mut gpui::TestAppContext, on: bool) {
+        use gpui::BorrowAppContext as _;
+        use settings::Settings as _;
+        crate::trigger_stops_tests::set_project_writes(cx, false);
+        cx.update(|cx| {
+            if crate::PoolsSettings::try_get(cx).is_none() {
+                crate::PoolsSettings::register(cx);
+            }
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.pools.get_or_insert_default().enabled = Some(on);
+                });
+            });
+        });
+    }
+
+    /// A trigger step request over `remote` with `triggers_text` as its triggers file.
+    fn triggers_request(
+        remote: &Arc<FakeRemote>,
+        triggers_text: String,
+    ) -> crate::hosted_pass::PassTriggersRequest {
+        crate::hosted_pass::PassTriggersRequest {
+            project: "p".to_string(),
+            engine: engine(DISPATCHER_ENGINE),
+            state: remote.clone(),
+            retry: RetryPolicy::default(),
+            triggers_text,
+            queues_text: String::new(),
+            tasks: Vec::new(),
+            repositories: Vec::new(),
+            self_healing: SelfHealing::default(),
+            unattended_approvals: false,
+        }
+    }
+
+    /// The gated trigger step of `request`, with a known executable and sweep directory unless
+    /// `headless` or `dir` is false; also whether the sweep directory was asked for.
+    fn gated(
+        request: crate::hosted_pass::PassTriggersRequest,
+        headless: bool,
+        dir: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        bongos_hosted_model::parts::Gated<crate::hosted_pass::PassTriggers>,
+        bool,
+    ) {
+        let asked = std::cell::Cell::new(false);
+        let gated = cx.update(|cx| {
+            crate::hosted_pass::gated_pass_triggers_with(
+                request,
+                headless.then(|| std::path::PathBuf::from("/opt/bongos/headless")),
+                || {
+                    asked.set(true);
+                    dir.then(|| std::path::PathBuf::from("/state/trigger-sweep"))
+                },
+                cx,
+            )
+        });
+        (gated, asked.get())
+    }
+
+    /// The triggers due in one sweep at `NOW` over the lane runs `runs`.
+    fn due_in(
+        triggers: &mut crate::hosted_pass::PassTriggers,
+        runs: &[bongos_forge::RunInfo],
+    ) -> Vec<(String, u64)> {
+        triggers
+            .sweep
+            .due_in(&bongos_hosted::triggers::SweepInput {
+                now: NOW,
+                runs: Some(runs),
+                own_runs: &Default::default(),
+                claimed_runs: &Default::default(),
+            })
+            .unwrap()
+            .into_iter()
+            .map(|due| (due.name, due.due))
+            .collect()
+    }
+
+    fn after_failure() -> String {
+        crate::triggers_tests::file(&[crate::triggers_tests::entry(
+            "after-failure",
+            "{ run_ended = { result = \"failed\" } }",
+            "{ workflow = \"check\" }",
+            "",
+        )])
+    }
+
+    // With `pools.enabled` off (or the pools settings not registered) the pass has no trigger
+    // step, and neither the executable nor the sweep directory matters.
+    #[gpui::test]
+    fn with_pools_off_the_pass_has_no_trigger_step(cx: &mut gpui::TestAppContext) {
+        use bongos_hosted_model::parts::Gate;
+        let remote = Arc::new(FakeRemote::default());
+        let (unregistered, asked) =
+            gated(triggers_request(&remote, after_failure()), true, true, cx);
+        assert_eq!(unregistered.gate(), Some(Gate::PoolsOff));
+        assert!(!asked);
+
+        set_pools(cx, false);
+        let (off, asked) = gated(triggers_request(&remote, after_failure()), true, true, cx);
+        assert_eq!(off.gate(), Some(Gate::PoolsOff));
+        assert!(off.on().is_none(), "no trigger step");
+        assert!(!asked, "the sweep directory is not asked for");
+        let mark = crate::remote_triggers::trigger_key("after-failure").unwrap();
+        assert!(remote.body(&mark).is_none());
+    }
+
+    // With pools on and no executable or no sweep directory the pass has no trigger step either,
+    // and says which is missing.
+    #[gpui::test]
+    fn with_no_executable_or_sweep_dir_the_pass_has_no_trigger_step(cx: &mut gpui::TestAppContext) {
+        use bongos_hosted_model::parts::Gate;
+        set_pools(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        let (no_exe, asked) = gated(triggers_request(&remote, after_failure()), false, true, cx);
+        assert_eq!(no_exe.gate(), Some(Gate::NoExecutable));
+        assert!(!asked);
+        let (no_dir, asked) = gated(triggers_request(&remote, after_failure()), true, false, cx);
+        assert_eq!(no_dir.gate(), Some(Gate::NoSweepDir));
+        assert!(asked);
+    }
+
+    // With pools on the trigger step is built and sweeps the triggers file: its first evaluation
+    // records the runs ended so far, and a run that fails after it is due.
+    #[gpui::test]
+    fn with_pools_on_the_trigger_step_sweeps(cx: &mut gpui::TestAppContext) {
+        set_pools(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        let (on, asked) = gated(triggers_request(&remote, after_failure()), true, true, cx);
+        assert!(asked);
+        let mut triggers = on.on().expect("the trigger step is on");
+        let first = [super::run(10, "completed", Some("failure"))];
+        assert!(due_in(&mut triggers, &first).is_empty());
+        let runs = [
+            super::run(10, "completed", Some("failure")),
+            super::run(11, "completed", Some("failure")),
+        ];
+        assert_eq!(
+            due_in(&mut triggers, &runs),
+            [("after-failure".to_string(), 11)]
+        );
+    }
+
+    // With no triggers file the trigger step is on and sweeps nothing.
+    #[gpui::test]
+    fn with_no_triggers_file_the_sweep_is_empty(cx: &mut gpui::TestAppContext) {
+        set_pools(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        let (on, _) = gated(triggers_request(&remote, String::new()), true, true, cx);
+        let mut triggers = on.on().expect("the trigger step is on");
+        let runs = [super::run(10, "completed", Some("failure"))];
+        assert!(due_in(&mut triggers, &runs).is_empty());
+        assert!(due_in(&mut triggers, &runs).is_empty());
     }
 
     // With run reporting off a run that timed out ended automatically (`job-time-limit`): it is
