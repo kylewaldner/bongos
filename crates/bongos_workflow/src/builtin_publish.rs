@@ -455,7 +455,7 @@ fn is_pr_of(url: &str, repo: &RepoRef) -> bool {
 fn forge_failure(key: &NodeKey, step: &str, error: &ForgeError) -> Failure {
     let (class, reason) = match error {
         ForgeError::RateLimited { .. } => ("rate-limited", FailureReason::HostingRateLimit),
-        ForgeError::Denied | ForgeError::Forbidden => ("denied", FailureReason::PermissionDenied),
+        ForgeError::Denied | ForgeError::Forbidden => ("denied", FailureReason::ForgeAccessRefused),
         ForgeError::NotFound => ("not-found", FailureReason::RepositoryUnavailable),
         ForgeError::Offline => ("offline", FailureReason::ServiceUnavailable),
         ForgeError::Other(_) | ForgeError::Unsupported => {
