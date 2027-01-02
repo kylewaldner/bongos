@@ -1,6 +1,6 @@
 //! The toasts of gates (D15): one toast with an "Open run" action per gate newly open, per failed
 //! run and per pending sandbox ask, shown in the active window. The engine's half, the
-//! `workflows` needs-you source, lives in [`bongos_workflow::gates`].
+//! `workflows` needs-you source, lives in [`bongos_workflow::present::gates`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,8 +13,8 @@ use workspace::{MultiWorkspace, Toast};
 use crate::actions::workflow;
 use bongos_workflow::RunsView;
 use bongos_workflow::engine::WorkflowEngine;
-use bongos_workflow::gates::{pending_node, reasons};
 use bongos_workflow::lifecycle::{RunId, WorkflowEvent};
+use bongos_workflow::present::gates::{pending_node, reasons};
 
 /// One toast to show: a gate opened or a run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

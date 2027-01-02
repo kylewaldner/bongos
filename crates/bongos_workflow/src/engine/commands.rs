@@ -432,7 +432,7 @@ impl WorkflowEngine {
             LiveModesRegistry::changed(cx);
             NeedsYouRegistry::changed(cx);
             // The Runs panel and the status chip redraw on this.
-            crate::status_item::changed(cx);
+            crate::present::status_item::changed(cx);
         }
         outcome
     }

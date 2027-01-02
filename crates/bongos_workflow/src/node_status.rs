@@ -135,6 +135,6 @@ impl NodeStatusSources {
 
     /// Tells the open run views that a status changed, so they read it again.
     pub fn changed(cx: &mut App) {
-        crate::run_view::refresh_views(cx);
+        crate::present::run_view::refresh_views(cx);
     }
 }

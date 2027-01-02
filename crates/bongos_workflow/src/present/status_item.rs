@@ -5,8 +5,8 @@
 
 use gpui::{App, Global};
 
-use crate::gates;
 use crate::lifecycle::Lifecycle;
+use crate::present::gates;
 use crate::runs_view::RunsView;
 use crate::runtime::Runner;
 

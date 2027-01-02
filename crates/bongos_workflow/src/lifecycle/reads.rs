@@ -284,11 +284,11 @@ impl<'a> ShownRun<'a> {
         self.entry().attempt_dir()
     }
 
-    /// The branches of the placed fans (see [`crate::runs_panel::branch_jobs`]), with no links.
-    pub fn branches(&self) -> Vec<crate::runs_panel::BranchJob> {
+    /// The branches of the placed fans (see [`crate::present::runs_panel::branch_jobs`]), with no links.
+    pub fn branches(&self) -> Vec<crate::present::runs_panel::BranchJob> {
         match &self.0 {
             ShownInner::Driven(_, _, _, events) => {
-                crate::runs_panel::branch_jobs(events, &|_, _| None)
+                crate::present::runs_panel::branch_jobs(events, &|_, _| None)
             }
             ShownInner::Observed(observed) => observed.branches.clone(),
         }

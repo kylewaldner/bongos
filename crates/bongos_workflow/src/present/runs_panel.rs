@@ -9,7 +9,7 @@ use bongos_workflow_model::record::CapReached;
 
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
-use crate::run_view::{format_cost, format_ms, unattended_text};
+use crate::present::run_view::{format_cost, format_ms, unattended_text};
 use crate::runs_view::RunsView;
 use crate::runtime::Runner;
 use crate::wait_arrival::{RunArrival, with_arrival};

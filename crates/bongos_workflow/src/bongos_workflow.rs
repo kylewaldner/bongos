@@ -115,13 +115,10 @@ pub use lifecycle::{
 pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 pub use prereq_waits::PrereqGoals;
-// Temporary old-path re-exports of the modules moved under `present`.
-pub use present::documents_view;
-pub use present::gates;
-pub use present::run_view;
-pub use present::runs_panel;
-pub use present::status_item;
-pub use present::summary;
+pub use present::summary::{
+    ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
+    SummaryLine, SummaryLines,
+};
 pub use project_unattended::ProjectUnattended;
 pub use remote::{
     InstalledJudgePass, InstalledWorkflowRemote, JudgePass, JudgePassSender, WorkflowPayload,
@@ -138,10 +135,6 @@ pub use start_preflight::{
     refused_problems, summary as refusal_summary,
 };
 pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
-pub use summary::{
-    ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
-    SummaryLine, SummaryLines,
-};
 pub use view_hooks::ViewHooks;
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the

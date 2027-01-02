@@ -7,7 +7,7 @@ use super::run_view_tests::engine_of;
 use super::*;
 use crate::runs_panel::RunsPanel;
 use bongos_workflow::lifecycle::RunStatus;
-use bongos_workflow::runs_panel::{Filters, RunRow, cap_label};
+use bongos_workflow::present::runs_panel::{Filters, RunRow, cap_label};
 use gpui::{Focusable as _, WeakEntity};
 
 const SECOND: &str = "leaf-two";
@@ -188,7 +188,10 @@ fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
     use bongos_workflow_model::record::{NodeKey, Question};
 
     let mut state = bongos_workflow_model::RunState::default();
-    assert_eq!(bongos_workflow::runs_panel::env_wait_text(&state), None);
+    assert_eq!(
+        bongos_workflow::present::runs_panel::env_wait_text(&state),
+        None
+    );
     state.questions.insert(
         NodeKey::new("work", 1),
         Question {
@@ -199,7 +202,8 @@ fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
         },
     );
     assert!(state.env_waits.is_empty());
-    let text = bongos_workflow::runs_panel::env_wait_text(&state).expect("a held question shows");
+    let text =
+        bongos_workflow::present::runs_panel::env_wait_text(&state).expect("a held question shows");
     assert!(text.contains("Which parser?"), "{text}");
 }
 
@@ -211,9 +215,12 @@ fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
     state
         .open_gates
         .insert(NodeKey::new("review", 1), "Ship it?".to_string());
-    assert!(bongos_workflow::runs_panel::env_wait_text(&state).is_some());
+    assert!(bongos_workflow::present::runs_panel::env_wait_text(&state).is_some());
     state.cancelled = true;
-    assert_eq!(bongos_workflow::runs_panel::env_wait_text(&state), None);
+    assert_eq!(
+        bongos_workflow::present::runs_panel::env_wait_text(&state),
+        None
+    );
 }
 
 #[gpui::test]
@@ -242,7 +249,7 @@ fn a_hosted_run_shows_its_system_and_url(cx: &mut TestAppContext) {
     let engine = engine_of(&world, cx);
     let first = start_task(&engine, &world, LEAF, cx);
     let second = start_task(&engine, &world, SECOND, cx);
-    let infos = bongos_workflow::runs_panel::HostedRunInfos(
+    let infos = bongos_workflow::present::runs_panel::HostedRunInfos(
         [(
             first.clone(),
             (
@@ -281,8 +288,9 @@ fn a_hosted_run_has_a_show_evidence_entry_and_a_local_one_has_none(cx: &mut Test
     let world = two_task_world();
     let engine = engine_of(&world, cx);
     let first = start_task(&engine, &world, LEAF, cx);
-    let infos =
-        bongos_workflow::runs_panel::HostedRunInfos([(first, ("github".to_string(), None))].into());
+    let infos = bongos_workflow::present::runs_panel::HostedRunInfos(
+        [(first, ("github".to_string(), None))].into(),
+    );
     let rows = infos.apply(rows_of(&engine));
     cx.update(|cx| {
         command_palette_hooks::init(cx);
