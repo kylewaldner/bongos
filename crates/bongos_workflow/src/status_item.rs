@@ -7,6 +7,7 @@ use gpui::{App, Global};
 
 use crate::gates;
 use crate::lifecycle::Lifecycle;
+use crate::runs_view::RunsView;
 use crate::runtime::Runner;
 
 /// What the item shows.
@@ -19,7 +20,12 @@ pub struct Summary {
 }
 
 impl Summary {
-    pub fn of<R: Runner>(lifecycle: &Lifecycle<R>) -> Self {
+    pub fn of(view: &RunsView<'_>) -> Self {
+        Self::of_in(view.lifecycle())
+    }
+
+    /// [`Self::of`] over any lifecycle.
+    pub(crate) fn of_in<R: Runner>(lifecycle: &Lifecycle<R>) -> Self {
         let mut summary = Self::default();
         for run in lifecycle.shown_active_runs() {
             let Some(shown) = lifecycle.shown(&run) else {

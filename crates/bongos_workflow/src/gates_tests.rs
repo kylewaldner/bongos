@@ -84,7 +84,7 @@ fn the_chip_names_the_running_nodes_and_counts_the_runs_that_need_you() {
     let world = world();
     let mut lifecycle = world.lifecycle();
     at_the_gate(&world, &mut lifecycle);
-    let summary = Summary::of(&lifecycle);
+    let summary = Summary::of_in(&lifecycle);
     assert_eq!(summary.running, ["b", "c"]);
     assert_eq!(summary.needing, 1);
     assert_eq!(
