@@ -93,10 +93,10 @@ mod host_release {
 }
 
 mod endings_in_waits {
+    use crate::view::hosted_view_of;
     use bongos_hosted_model::HostedSettings;
     use bongos_hosted_model::healing::Ending;
     use bongos_lanes::HostedWait;
-    use bongos_lanes::github_host::hosted_view_of;
     use bongos_project_repo_model::authority::RecordKey;
 
     fn body(state: &str, note_extra: &str) -> String {
@@ -242,7 +242,8 @@ mod warm_seam {
     use tempfile::TempDir;
 
     use crate::test_support::hosted::{Held, lane_run};
-    use bongos_lanes::github_host::{CodeRefs, HostWarm, hosted_view_of, lane_runs_listed};
+    use crate::view::{hosted_view_of, lane_runs_listed};
+    use bongos_lanes::github_host::{CodeRefs, HostWarm};
     use bongos_lanes::test_support::git;
 
     const TOKEN_VARIABLE: &str = "APP_REPOSITORY_TOKEN";

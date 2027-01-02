@@ -32,8 +32,11 @@ mod router;
 mod test_support {
     pub mod hosted;
 }
+mod view;
 
 use gpui::App;
+
+pub use view::read_hosted_view;
 
 /// Registers the host command and the read mode `github`.
 pub fn init(cx: &mut App) {
