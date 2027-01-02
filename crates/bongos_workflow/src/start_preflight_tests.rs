@@ -326,8 +326,9 @@ fn a_headless_start_takes_the_unattended_flag_and_prints_the_summary_line_first(
         linked
             .engine
             .lifecycle()
-            .shown_record(run)
+            .shown(run)
             .unwrap()
+            .record()
             .unattended
     };
 

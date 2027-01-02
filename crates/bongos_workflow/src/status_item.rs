@@ -22,9 +22,10 @@ impl Summary {
     pub fn of<R: Runner>(lifecycle: &Lifecycle<R>) -> Self {
         let mut summary = Self::default();
         for run in lifecycle.shown_active_runs() {
-            let Some(state) = lifecycle.shown_state(&run) else {
+            let Some(shown) = lifecycle.shown(&run) else {
                 continue;
             };
+            let state = shown.into_state();
             if !gates::reasons(&state).is_empty() {
                 summary.needing += 1;
             }

@@ -2180,6 +2180,7 @@ mod records;
 mod start;
 mod start_project;
 use load::{ObservedRun, file_stamp, run_stamps};
+pub use reads::ShownRun;
 pub use records::*;
 #[path = "lifecycle/worktrees.rs"]
 mod run_worktrees;

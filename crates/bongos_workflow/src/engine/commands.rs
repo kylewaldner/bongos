@@ -813,7 +813,8 @@ impl WorkflowEngine {
     fn last_result_of(&self, run: &str, node: &str) -> Option<serde_json::Value> {
         let lifecycle = self.lifecycle();
         let name = lifecycle
-            .shown_definition(run)
+            .shown(run)
+            .and_then(|run| run.definition())
             .and_then(|definition| {
                 definition
                     .nodes
@@ -830,7 +831,7 @@ impl WorkflowEngine {
                     .map(|found| found.name.clone())
             })
             .unwrap_or_else(|| node.to_string());
-        let state = lifecycle.shown_state(run)?;
+        let state = lifecycle.shown(run)?.into_state();
         state
             .finished
             .iter()

@@ -84,7 +84,7 @@ impl Global for Pending {}
 
 /// The answer of a finished run's one node: its `answer` output.
 fn answer_of(engine: &WorkflowEngine, run: &str) -> Option<String> {
-    let state = engine.lifecycle().shown_state(run)?;
+    let state = engine.lifecycle().shown(run)?.into_state();
     let result = state
         .finished
         .iter()
