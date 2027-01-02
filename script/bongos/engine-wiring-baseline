@@ -24,6 +24,8 @@ bongos_engine_host globals=12 static_registries=0
 bongos_engine_start globals=1 static_registries=0
 bongos_extensions globals=3 static_registries=0
 bongos_graph globals=1 static_registries=0
+# HostedServices: the hosted engine's parts and writers, one per app.
+bongos_hosted_engine globals=1 static_registries=0
 bongos_hosted_ui globals=2 static_registries=0
 bongos_inbox globals=4 static_registries=0
 # AppRemoteInboxes: replaces the static GLOBAL_INBOXES (remote.rs)
@@ -32,7 +34,8 @@ bongos_integration_gpui globals=4 static_registries=0
 bongos_isearch globals=5 static_registries=0
 bongos_jdk globals=1 static_registries=0
 bongos_kotlin globals=5 static_registries=0
-bongos_lanes globals=30 static_registries=0
+# LastHostedSettings: the hosted settings last told to the observers, split from HostedHooks.
+bongos_lanes globals=31 static_registries=0
 bongos_lanes_ui globals=4 static_registries=0
 bongos_language_status globals=2 static_registries=0
 bongos_linear globals=8 static_registries=0

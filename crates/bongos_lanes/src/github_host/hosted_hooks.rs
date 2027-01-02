@@ -237,25 +237,14 @@ pub type HealingProbe = Rc<dyn Fn(&str, &[String], &mut App) -> bool>;
 pub type StopTriggersFactory =
     Rc<dyn Fn(&str, &mut App) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send>>;
 
-/// The hook that builds a project's stop triggers: never absent, it fires nothing until the pools
-/// crate sets the real one.
-struct StopTriggersHook(StopTriggersFactory);
-
-impl Default for StopTriggersHook {
-    fn default() -> Self {
-        StopTriggersHook(Rc::new(|_, _| {
-            Box::new(bongos_hosted_model::healing::NoStopTriggers)
-        }))
-    }
-}
-
 /// Answers whether a give-back writes the changed-file records of the tasks it pushed (the pools
 /// crate, which sits above this one, knows the `queues.fix_scope` setting).
 pub type ChangedRecordsHook = Rc<dyn Fn(&App) -> bool>;
 
 #[derive(Default)]
 struct HostedHooks {
-    stop_triggers: StopTriggersHook,
+    /// What builds a project's stop triggers; while none is set a stop fires nothing.
+    stop_triggers: Option<StopTriggersFactory>,
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
@@ -268,13 +257,63 @@ struct HostedHooks {
     heal_budget: Option<HealBudgetFactory>,
     healing_probe: Option<HealingProbe>,
     changed_records: Option<ChangedRecordsHook>,
-    /// The hosted settings last told to the observers, by project id.
-    last: HashMap<String, Option<HostedSettings>>,
-    /// The projects whose hosted settings are re-read on every repository event.
-    watched: BTreeSet<String>,
 }
 
 impl Global for HostedHooks {}
+
+/// The hosted settings last told to the observers, by project id.
+#[derive(Default)]
+struct LastHostedSettings(HashMap<String, Option<HostedSettings>>);
+
+impl Global for LastHostedSettings {}
+
+/// Which hooks are set in this process: each hook's field, and how many observers of the hosted
+/// settings were added. The hosted engine checks that each of its parts finds its hook.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HooksSet {
+    pub preflight: bool,
+    pub verify: bool,
+    pub pass_triggers: bool,
+    pub pass_holds: bool,
+    pub item_give_back: bool,
+    pub pass_queues: bool,
+    pub pass_watch: bool,
+    pub stop_sink: bool,
+    pub stop_triggers: bool,
+    pub heal_budget: bool,
+    pub healing_probe: bool,
+    pub changed_records: bool,
+    pub observers: usize,
+}
+
+/// Which hooks are set in this process.
+pub fn hooks_set(cx: &App) -> HooksSet {
+    let Some(hooks) = cx.try_global::<HostedHooks>() else {
+        return HooksSet::default();
+    };
+    HooksSet {
+        preflight: hooks.preflight.is_some(),
+        verify: hooks.verify.is_some(),
+        pass_triggers: hooks.pass_triggers.is_some(),
+        pass_holds: hooks.pass_holds.is_some(),
+        item_give_back: hooks.item_give_back.is_some(),
+        pass_queues: hooks.pass_queues.is_some(),
+        pass_watch: hooks.pass_watch.is_some(),
+        stop_sink: hooks.stop_sink.is_some(),
+        stop_triggers: hooks.stop_triggers.is_some(),
+        heal_budget: hooks.heal_budget.is_some(),
+        healing_probe: hooks.healing_probe.is_some(),
+        changed_records: hooks.changed_records.is_some(),
+        observers: hooks.observers.len(),
+    }
+}
+
+/// The observers of the hosted settings, in the order they were added.
+pub fn hosted_settings_observers(cx: &App) -> Vec<HostedSettingsObserver> {
+    cx.try_global::<HostedHooks>()
+        .map(|hooks| hooks.observers.clone())
+        .unwrap_or_default()
+}
 
 /// What `github preflight` runs, when one is set.
 pub fn preflight_hook(cx: &App) -> Option<RunnerPreflight> {
@@ -309,13 +348,6 @@ pub fn pass_queues_hook(cx: &App) -> Option<PassQueuesFactory> {
 /// What builds the watchers step of the dispatcher pass, when one is set.
 pub fn pass_watch_hook(cx: &App) -> Option<PassWatchFactory> {
     cx.try_global::<HostedHooks>()?.pass_watch.clone()
-}
-
-/// Marks `project` as watched; `false` when it already was.
-pub fn watch_once(project: &str, cx: &mut App) -> bool {
-    cx.default_global::<HostedHooks>()
-        .watched
-        .insert(project.to_string())
 }
 
 /// Adds an observer of the hosted settings (the profile crate sets the engine-only secrets).
@@ -398,7 +430,7 @@ pub fn stop_sink(
 /// Sets what builds the triggers fired for a stop (the pools crate, which sits above this one,
 /// fires the project's halt and alert triggers).
 pub fn set_stop_triggers(factory: StopTriggersFactory, cx: &mut App) {
-    cx.default_global::<HostedHooks>().stop_triggers = StopTriggersHook(factory);
+    cx.default_global::<HostedHooks>().stop_triggers = Some(factory);
 }
 
 /// The triggers to fire for a stop of `project`, on or off; fires nothing when none are set.
@@ -406,7 +438,9 @@ pub fn stop_triggers(
     project: &str,
     cx: &mut App,
 ) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send> {
-    let factory = cx.default_global::<HostedHooks>().stop_triggers.0.clone();
+    let Some(factory) = cx.default_global::<HostedHooks>().stop_triggers.clone() else {
+        return Box::new(bongos_hosted_model::healing::NoStopTriggers);
+    };
     factory(project, cx)
 }
 
@@ -446,18 +480,33 @@ pub fn heal_in_flight(project: &str, runs: &[String], cx: &mut App) -> bool {
 /// The hosted settings of `project` as last told to the observers; `None` when they were never
 /// read in this process or the project has no hosted settings file.
 pub fn last_hosted_settings(project: &str, cx: &App) -> Option<HostedSettings> {
-    cx.try_global::<HostedHooks>()?.last.get(project)?.clone()
+    cx.try_global::<LastHostedSettings>()?
+        .0
+        .get(project)?
+        .clone()
+}
+
+/// Keeps `settings` as the last told of `project`; `false` (and nothing kept) when they are the
+/// same as the last told, so the observers need not hear them again.
+pub fn hosted_settings_changed(
+    project: &str,
+    settings: &Option<HostedSettings>,
+    cx: &mut App,
+) -> bool {
+    let last = cx.default_global::<LastHostedSettings>();
+    if last.0.get(project) == Some(settings) {
+        return false;
+    }
+    last.0.insert(project.to_string(), settings.clone());
+    true
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
 pub fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
-    let hooks = cx.default_global::<HostedHooks>();
-    if hooks.last.get(project) == Some(&settings) {
+    if !hosted_settings_changed(project, &settings, cx) {
         return;
     }
-    hooks.last.insert(project.to_string(), settings.clone());
-    let observers = hooks.observers.clone();
-    for observer in observers {
+    for observer in hosted_settings_observers(cx) {
         observer(settings.as_ref(), cx);
     }
 }

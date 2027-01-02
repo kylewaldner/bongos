@@ -2,6 +2,7 @@ use crate::pass_seams::ambient_actions_options;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::parts::HostedServices;
 use crate::writers::{
     GiveBackEvidence, evidence_now, evidence_source_of, kind_of_engine, process_evidence_writer,
     unix_now,
@@ -18,8 +19,7 @@ use bongos_hosted::progress::cancel_name;
 use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_lanes::github_host::{
-    LastRunRead, changed_records_on, in_transaction, process_scrub, stop_facts_of, stop_sink,
-    stop_triggers, tests_scrub,
+    LastRunRead, in_transaction, process_scrub, stop_facts_of, tests_scrub,
 };
 use bongos_lanes::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority};
 use bongos_project_repo::ProjectRepo;
@@ -165,7 +165,7 @@ struct HostGiveBack {
     /// evidence is written.
     evidence: Option<GiveBackEvidence>,
     /// Whether the changed-file records are written (`queues.fix_scope`, read once on the app's
-    /// thread through [`changed_records_on`]).
+    /// thread through the `healing.changed_records` part).
     changed_records: bool,
     /// The tasks whose push this give-back made pushed a branch: only these get a record.
     pushed: BTreeSet<String>,
@@ -827,6 +827,7 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
         // Stops are filed only with self-healing on; off, no sink is even asked for.
         let sink = if settings.self_healing.enabled {
             cx.update(|cx| {
+                let stop_sink = HostedServices::get(cx).parts.healing.stop_sink.clone();
                 stop_sink(
                     &project,
                     &settings.self_healing,
@@ -838,7 +839,10 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
             None
         };
         // The project's own halt and alert triggers fire on or off.
-        let triggers = cx.update(|cx| stop_triggers(&project, cx));
+        let triggers = cx.update(|cx| {
+            let stop_triggers = HostedServices::get(cx).parts.healing.stop_triggers.clone();
+            stop_triggers(&project, cx)
+        });
         // The final evidence is written only with self-healing on; off, no run is even read.
         let evidence = if settings.self_healing.enabled {
             let sources = cx.update(|cx| {
@@ -866,7 +870,14 @@ pub fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
         // Asked once here, on the app's thread; the seam reads only the answer.
-        let changed_records = cx.update(|cx| changed_records_on(cx));
+        let changed_records = cx.update(|cx| {
+            let changed_records = HostedServices::get(cx)
+                .parts
+                .healing
+                .changed_records
+                .clone();
+            changed_records(cx)
+        });
         let mut seams = HostGiveBack {
             changed_records,
             pushed: BTreeSet::new(),

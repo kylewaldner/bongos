@@ -5,11 +5,12 @@ use crate::pass_seams::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::parts::HostedServices;
 use crate::pass_queues::{HostedQueues, hosted_explain};
 use crate::plan::load;
 use crate::{
-    hosted_read_async, hosted_settings_shown, job_budget_async, plan_settings_async,
-    watch_hosted_settings,
+    hosted_read_async, hosted_settings_read, hosted_settings_shown, job_budget_async,
+    plan_settings_async, watch_hosted_settings,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
@@ -22,10 +23,8 @@ use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes::github_host::{
     ItemGiveBackRequest, POOLS_DEFINITIONS_FILE, PassHoldsRequest, PassTriggersRequest,
-    QUEUES_DEFINITIONS_FILE, definitions_text_at, hosted_settings_read, in_transaction,
-    item_give_back_hook, pass_holds_hook, pass_queues_hook, pass_triggers_hook, pass_watch_hook,
-    publish_hosted_view, stop_sink, stop_triggers, task_facts, triggers_text_at, watcher_files_at,
-    with_record_results,
+    QUEUES_DEFINITIONS_FILE, definitions_text_at, in_transaction, publish_hosted_view, task_facts,
+    triggers_text_at, watcher_files_at, with_record_results,
 };
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
@@ -137,12 +136,14 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
         };
         // The project's halt and alert triggers, one for each step that fires them, made before
         // the pass's thread starts (they fire nothing when none are set).
-        let (watch_triggers, health_triggers) =
-            cx.update(|cx| (stop_triggers(&project, cx), stop_triggers(&project, cx)));
+        let (watch_triggers, health_triggers) = cx.update(|cx| {
+            let stop_triggers = HostedServices::get(cx).parts.healing.stop_triggers.clone();
+            (stop_triggers(&project, cx), stop_triggers(&project, cx))
+        });
         let watch = cx
             .update(|cx| {
-                let factory = pass_watch_hook(cx)?;
-                factory(watcher_files, cx)
+                let part = HostedServices::get(cx).parts.pass.watch.clone();
+                part(watcher_files, cx).on()
             })
             .map(|rules| HostWatch {
                 state: remote.state.clone(),
@@ -176,8 +177,8 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
         let warm_on = warm.is_some();
         // The health step gives back the queue items of hosted jobs that died.
         let item_give_back = cx.update(|cx| {
-            let factory = item_give_back_hook(cx)?;
-            factory(
+            let part = HostedServices::get(cx).parts.pass.item_give_back.clone();
+            part(
                 ItemGiveBackRequest {
                     project: project.clone(),
                     engine: request.engine.clone(),
@@ -188,10 +189,11 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
                 },
                 cx,
             )
+            .on()
         });
         let triggers = cx.update(|cx| {
-            let factory = pass_triggers_hook(cx)?;
-            factory(request, cx)
+            let part = HostedServices::get(cx).parts.pass.triggers.clone();
+            part(request, cx).on()
         });
         // The health step also releases the pool holds of hosted jobs that died, only with the job
         // budget on.
@@ -200,19 +202,21 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
             if !budget {
                 return None;
             }
-            let factory = pass_holds_hook(cx)?;
-            factory(
+            let part = HostedServices::get(cx).parts.pass.holds.clone();
+            part(
                 PassHoldsRequest {
                     project: project.clone(),
                     pools_text,
                 },
                 cx,
             )
+            .on()
         });
         // The health step files its stops only with self-healing on; off, no sink is even asked
         // for.
         let health_sink = if loaded.hosted.self_healing.enabled {
             cx.update(|cx| {
+                let stop_sink = HostedServices::get(cx).parts.healing.stop_sink.clone();
                 stop_sink(
                     &project,
                     &loaded.hosted.self_healing,
@@ -262,17 +266,10 @@ pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Resu
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
         // The fix queue is read too while self-healing is on, for the health step's releases; the
         // plan follows the links of the link queues alone.
-        let queue_names = cx
-            .update(|cx| {
-                let factory = pass_queues_hook(cx)?;
-                Some(factory(
-                    &lanes.table,
-                    &kinds,
-                    &loaded.hosted.self_healing,
-                    cx,
-                ))
-            })
-            .unwrap_or_default();
+        let queue_names = cx.update(|cx| {
+            let part = HostedServices::get(cx).parts.pass.queues.clone();
+            part(&lanes.table, &kinds, &loaded.hosted.self_healing, cx)
+        });
         let read_queues = queue_names.read();
         let mut queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
         queues.fix_scope = queue_names.fix_scope;
