@@ -178,17 +178,17 @@ fn automatic_ends_are_told_from_the_rest() {
         "cancelled",
         "usage_limit",
         "usage limit reached",
-        "stalled",
-        "overrun",
-        "lost swap",
         "Runner Lost",
-        "landing contended",
-        "landing_contended",
     ] {
         assert!(StopFacts::is_automatic(reason), "{reason}");
         assert!(is_automatic(reason), "{reason}");
     }
     for reason in [
+        "stalled",
+        "overrun",
+        "lost swap",
+        "landing contended",
+        "landing_contended",
         "missing_secret",
         "protected_path",
         "gate_cancelled",
@@ -196,6 +196,22 @@ fn automatic_ends_are_told_from_the_rest() {
         "tests failed",
     ] {
         assert!(!StopFacts::is_automatic(reason), "{reason}");
+    }
+}
+
+#[test]
+fn stalls_overruns_and_lost_swaps_take_the_normal_stop_path() {
+    for reason in [
+        "stalled",
+        "stall",
+        "overrun",
+        "lost swap",
+        "swap_lost",
+        "landing contended",
+        "landing_contended",
+    ] {
+        assert!(!StopFacts::is_automatic(reason), "{reason}");
+        assert!(!is_automatic(reason), "{reason}");
     }
 }
 

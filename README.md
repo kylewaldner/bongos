@@ -2827,7 +2827,8 @@ off every stop, watcher and trigger behaves as before.
   It is linked before the stopped task, so the claim stays halted, held by the item, until the fix
   is done. Two stops with the same signature (workflow, task, reason and class) fold into one open
   item that shows its stop count. A killed job, a lost runner, the job time limit, a cancel, a usage
-  limit, a stall, an overrun and a lost swap keep their automatic handling and file nothing.
+  limit keep their automatic handling and file nothing. A stall, an overrun, a lost swap and a
+  contended landing take this normal stop path.
 - **Release on settle.** When the item is done or closed, the claim it held is released and the next
   free hosted lane takes the task again, with nobody present. A swap lost to another engine is read
   again, so two lanes never take it. The dispatcher's health step is the backstop of the release; it

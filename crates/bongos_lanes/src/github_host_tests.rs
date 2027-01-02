@@ -2294,12 +2294,20 @@ mod stop_facts {
             FailureReason::RunnerLost,
             FailureReason::JobTimeLimit,
             FailureReason::UsageLimit,
-            FailureReason::Stalled,
-            FailureReason::Overrun,
         ] {
             assert_eq!(
                 stop_facts_of("task-1", &failed(reason), None),
                 None,
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stall_or_an_overrun_gives_facts_for_the_normal_stop_path() {
+        for reason in [FailureReason::Stalled, FailureReason::Overrun] {
+            assert!(
+                stop_facts_of("task-1", &failed(reason), None).is_some(),
                 "{reason}"
             );
         }

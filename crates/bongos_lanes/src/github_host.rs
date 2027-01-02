@@ -1249,7 +1249,7 @@ pub(crate) struct LastRunRead {
 /// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
 /// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
 /// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
-/// limit, a stall, an overrun). With `tests` (the job's scrub, given with
+/// limit). With `tests` (the job's scrub, given with
 /// `github_lanes.run_reporting` on) the facts list the failing tests of the run's checks nodes,
 /// each line scrubbed; without it they list none, so a name is never filed unscrubbed.
 pub(crate) fn stop_facts_of(

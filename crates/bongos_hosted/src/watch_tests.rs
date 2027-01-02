@@ -703,7 +703,7 @@ fn a_line_whose_stop_heals_by_itself_fires_nothing() {
     let mut notes = Vec::new();
     let fired = fire_alerts(
         &mut fake,
-        &[alert("stalled"), alert("stall:6501:build")],
+        &[alert("cancelled"), alert("stall:6501:build")],
         &[],
         true,
         &mut notes,
