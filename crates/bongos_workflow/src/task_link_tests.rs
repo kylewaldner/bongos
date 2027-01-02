@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::builtin_merge::{MergeRefusal, MergeRequest};
 use crate::gate_policy::{BY_POLICY, DEPLOY_NOT_CONFIRMED, FixedGateRules, GateRule, GateRules};
-use crate::gates;
+use crate::present::gates;
 use crate::task_link::{
     self, Completed, DEPLOY_GATE, MERGE_GATE, TODO_GATE, TODO_MOVED, TaskWrites, WriteCommand,
     gate_key,

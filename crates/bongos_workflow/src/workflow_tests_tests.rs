@@ -7,7 +7,7 @@
 //! and real git isolated from the real configuration.
 
 use super::*;
-use crate::gates::needs_you;
+use crate::present::gates::needs_you;
 use crate::test_mode_tests::TEST_RULES;
 use crate::tool_policy::TestModeRules;
 use crate::workflow_tests::{

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::TestAppContext;
 
-use crate::status_item;
+use crate::present::status_item;
 use crate::view_hooks::ViewHooks;
 
 #[gpui::test]
@@ -14,7 +14,7 @@ fn a_status_change_without_hooks_does_the_engine_work(cx: &mut TestAppContext) {
         assert!(!ViewHooks::is_installed(cx));
         let before = status_item::revision(cx);
         status_item::changed(cx);
-        crate::run_view::refresh_views(cx);
+        crate::present::run_view::refresh_views(cx);
         assert_eq!(status_item::revision(cx), before + 1);
         assert!(
             !ViewHooks::is_installed(cx),
@@ -41,8 +41,8 @@ fn installed_hooks_are_called(cx: &mut TestAppContext) {
             cx,
         );
         status_item::changed(cx);
-        crate::run_view::refresh_views(cx);
-        crate::run_view::refresh_views(cx);
+        crate::present::run_view::refresh_views(cx);
+        crate::present::run_view::refresh_views(cx);
         assert_eq!(status_item::revision(cx), 1);
     });
     assert_eq!(changed.get(), 1);
