@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::pass_queues::QueueView;
 use anyhow::Result;
 use bongos_forge::{CallOptions, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
@@ -195,7 +194,8 @@ pub struct HostHealth {
 /// that has not ended also names (that evidence is still in use, so it is never deleted).
 pub fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
     use bongos_pools_model::ItemState;
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let view = toml::from_str::<bongos_pools::QueueRecord>(body)
+        .map_err(|error| error.message().to_string())?;
     let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
         item.healing
             .iter()
@@ -229,7 +229,8 @@ pub fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem
 pub fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let view = toml::from_str::<bongos_pools::QueueRecord>(body)
+        .map_err(|error| error.message().to_string())?;
     Ok(view
         .items
         .into_iter()
