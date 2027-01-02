@@ -1587,6 +1587,7 @@ fn a_consumer_does_not_choose_a_root_guarded_by_a_newer_release() {
             "{release}: the guarded root comes first"
         );
     }
+}
 
 // The give-back of a lost run under self-healing's retries records the definitions the pass read
 // as what the exhausted root ran under.
