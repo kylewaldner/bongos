@@ -170,7 +170,7 @@ impl NodeKind for AgentNodes {
                 tree_git,
                 host_git,
                 state_paths: inputs.agent_confinement.claude_state_paths.clone(),
-                read_roots: crate::present::documents_view::run_read_roots(&binding.run_dir),
+                read_roots: crate::run_documents::run_read_roots(&binding.run_dir),
             })
         } else {
             None
@@ -308,7 +308,7 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
     let mut scope = prompt_scope(&binding.inputs);
     add_results(&mut scope, node.state, Some(&binding.attempt_dir));
     add_item(&mut scope, node);
-    crate::present::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
+    crate::run_documents::add_run_view_to_scope(&mut scope, &binding.run_dir);
     let base = render(&text, &scope).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(prompt_with_revision(node.state, node.key, &base))
 }

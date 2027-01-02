@@ -25,6 +25,35 @@ pub struct ViewHooks {
 
 impl Global for ViewHooks {}
 
+/// What [`crate::init`] installs for an engine built later: called right after the engine is
+/// set up and before the focus is watched, to register its needs-you source and event observer.
+/// Separate from [`ViewHooks`], which the views install after `init` and replace as a whole.
+#[derive(Clone)]
+pub(crate) struct EngineSetup(pub(crate) fn(&WorkflowEngine, &mut App));
+
+impl Global for EngineSetup {}
+
+impl EngineSetup {
+    pub(crate) fn call(engine: &WorkflowEngine, cx: &mut App) {
+        let setup = cx.try_global::<Self>().cloned();
+        if let Some(Self(setup)) = setup {
+            setup(engine, cx);
+        }
+    }
+}
+
+/// Bumped whenever the engine reports a change, so the status item refreshes.
+#[derive(Default)]
+pub struct Revision(u64);
+
+impl Global for Revision {}
+
+/// How many times the engine reported a change.
+#[cfg(test)]
+pub(crate) fn revision(cx: &App) -> u64 {
+    cx.try_global::<Revision>().map_or(0, |revision| revision.0)
+}
+
 impl ViewHooks {
     /// Installs `hooks`, replacing any installed before.
     pub fn install(hooks: Self, cx: &mut App) {
@@ -36,7 +65,10 @@ impl ViewHooks {
         cx.has_global::<Self>()
     }
 
+    /// Bumps the status revision (with or without hooks installed), then calls the `changed` hook.
     pub(crate) fn call_changed(cx: &mut App) {
+        let next = cx.default_global::<Revision>().0 + 1;
+        cx.set_global(Revision(next));
         let hook = cx
             .try_global::<Self>()
             .and_then(|hooks| hooks.changed.clone());

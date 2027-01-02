@@ -874,6 +874,7 @@ pub fn run_to_show(engine: &WorkflowEngine, task: Option<&str>) -> Option<RunId>
 /// Makes `task: focus` on a leaf with an active run open its run view: observes the focus
 /// of `bongos_work`, which exists once that crate is initialized, and shows the run when the
 /// focused task changes. Quietly does nothing when the focus is not there.
+#[cfg(test)]
 pub(crate) fn observe_focus(engine: &WorkflowEngine, cx: &mut App) {
     crate::view_hooks::ViewHooks::call_observe_focus(engine, cx);
 }
