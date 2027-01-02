@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, Forge, GhForge};
 use bongos_hosted::retry::{Clock, SystemClock};
 use bongos_hosted::set_up::{Proposal, SetUpInput, Writes};
-use bongos_lanes::github_host::PlanSettings;
+use bongos_hosted_engine::PlanSettings;
 use bongos_project_repo::ProjectRepo;
 use gpui::{App, Global};
 

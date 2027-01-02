@@ -13,10 +13,10 @@ use bongos_definitions_check_model::{
 use bongos_graph::validate_hook::GRAPH_PROJECTS_HOOK;
 use bongos_hosted::offline::{OfflineInput, Origin, RULES, named_refusals};
 use bongos_hosted::set_up::Refusal;
+use bongos_hosted_engine::PlanSettings;
 use bongos_hosted_engine::{PlanBuildError, plan_from_files};
 use bongos_hosted_model::generate::GenerateOptions;
 use bongos_hosted_model::plan::PlanError;
-use bongos_lanes::github_host::PlanSettings;
 use bongos_pools::{NameResolver, OtherWorkflows, POOL_REFERENCES_HOOK};
 use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext, TreeFiles,

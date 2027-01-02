@@ -6,7 +6,7 @@
 
 use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::progress::cancel_name;
-use bongos_lanes::github_host::PlanSettings;
+use bongos_hosted_engine::PlanSettings;
 use bongos_project_repo::{ProjectRepo, RecordWrite, SharedWrites};
 use bongos_project_repo_model::authority::RecordKey;
 
