@@ -903,8 +903,8 @@ fn policy_logs(
         .iter()
         .map(|(key, running)| (key.clone(), running.try_number));
     for (key, try_number) in finished.chain(running) {
-        let file =
-            bongos_workflow::run_view::try_dir(attempt, &key, try_number).join(hook::LOG_FILE);
+        let file = bongos_workflow::present::run_view::try_dir(attempt, &key, try_number)
+            .join(hook::LOG_FILE);
         let lines = hook::read_log(&file);
         if !lines.is_empty() {
             logs.insert((key.to_string(), try_number), lines);
