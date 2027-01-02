@@ -9,10 +9,8 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::job_setup::{VERIFY_SANDBOX_PROBE, preflight, runner_checks};
-use crate::test_support::hosted::{GITHUB_AUTHORITY, project};
-use bongos_lanes::github_host::{
-    RunnerPreflight, RunnerVerify, set_runner_preflight, set_runner_verify,
-};
+use crate::test_support::hosted::{GITHUB_AUTHORITY, project, set_runner_preflight};
+use bongos_lanes::github_host::{RunnerVerify, set_runner_verify};
 
 /// A fake agent CLI: a version and every flag the runner needs, as the hosted smoke's.
 const FAKE_CLAUDE: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"2.1.400 (Claude Code)\" ;;\n  --help)\n    for flag in --print --output-format --verbose --model --permission-mode --allowedTools \\\n      --max-turns --json-schema --append-system-prompt-file --session-id; do\n      echo \"  $flag <value>  a flag\"\n    done ;;\n  *) exit 1 ;;\nesac\n";
@@ -159,12 +157,12 @@ async fn preflight_reads_the_agent_health_again_after_the_install(cx: &mut TestA
     health_on_path(cx, &bin).await;
 
     // The preflight runs the profile's install steps, which install the agent CLI.
-    let installs: RunnerPreflight = {
+    let installs = {
         let bin = bin.clone();
-        Rc::new(move |_, _| {
+        move |_: &str, _: &mut gpui::App| {
             install_fake_claude(&bin);
             Task::ready(Ok(()))
-        })
+        }
     };
     cx.update(|cx| set_runner_preflight(installs, cx));
     let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();

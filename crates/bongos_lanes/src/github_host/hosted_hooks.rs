@@ -16,9 +16,6 @@ use gpui::{App, Global, Task};
 /// `None` when the project has no hosted settings file (or it cannot be read).
 pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
 
-/// Runs the runner preflight of the project with this id; an error is the text of the problems.
-pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>>;
-
 /// Runs the profile check of the verify job for the project with this id: the profile's install
 /// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed. It runs
 /// before the job's sandbox and agent checks, so they see what the install actions installed.
@@ -246,7 +243,6 @@ struct HostedHooks {
     /// What builds a project's stop triggers; while none is set a stop fires nothing.
     stop_triggers: Option<StopTriggersFactory>,
     observers: Vec<HostedSettingsObserver>,
-    preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
     pass_holds: Option<PassHoldsFactory>,
@@ -271,7 +267,6 @@ impl Global for LastHostedSettings {}
 /// settings were added. The hosted engine checks that each of its parts finds its hook.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HooksSet {
-    pub preflight: bool,
     pub verify: bool,
     pub pass_triggers: bool,
     pub pass_holds: bool,
@@ -292,7 +287,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
         return HooksSet::default();
     };
     HooksSet {
-        preflight: hooks.preflight.is_some(),
         verify: hooks.verify.is_some(),
         pass_triggers: hooks.pass_triggers.is_some(),
         pass_holds: hooks.pass_holds.is_some(),
@@ -313,11 +307,6 @@ pub fn hosted_settings_observers(cx: &App) -> Vec<HostedSettingsObserver> {
     cx.try_global::<HostedHooks>()
         .map(|hooks| hooks.observers.clone())
         .unwrap_or_default()
-}
-
-/// What `github preflight` runs, when one is set.
-pub fn preflight_hook(cx: &App) -> Option<RunnerPreflight> {
-    cx.try_global::<HostedHooks>()?.preflight.clone()
 }
 
 /// What the profile check of `github verify-job` runs, when one is set.
@@ -353,11 +342,6 @@ pub fn pass_watch_hook(cx: &App) -> Option<PassWatchFactory> {
 /// Adds an observer of the hosted settings (the profile crate sets the engine-only secrets).
 pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
     cx.default_global::<HostedHooks>().observers.push(observer);
-}
-
-/// Sets what `github preflight` runs.
-pub fn set_runner_preflight(preflight: RunnerPreflight, cx: &mut App) {
-    cx.default_global::<HostedHooks>().preflight = Some(preflight);
 }
 
 /// Sets what the profile check of `github verify-job` runs.
