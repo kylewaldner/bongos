@@ -58,7 +58,8 @@ use bongos_project_repo::{
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
-use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
+use bongos_workflow::present::summary::SummaryLines;
+use bongos_workflow::{GraphEditSinks, NodeStatusSources};
 use gpui::App;
 
 pub use documents::Documents;

@@ -293,7 +293,7 @@ fn a_headless_start_takes_the_unattended_flag_and_prints_the_summary_line_first(
     register(&FakePreflight::default(), cx);
     cx.update(|cx| {
         crate::ProjectUnattended::set(|_, _| true, cx);
-        crate::SummaryChoices::register(
+        crate::present::summary::SummaryChoices::register(
             crate::remote::UNATTENDED_CHOICE,
             |preview, _| {
                 Some(crate::present::summary::StartChoice {

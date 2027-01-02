@@ -19,8 +19,8 @@ use crate::consent::Grant;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
 use crate::dispatch_agent::node_worktree;
 use crate::lifecycle::definition_copy_dir;
-use crate::present::run_view::try_dir;
 use crate::process::ProcessRecord;
+use crate::run_documents::try_dir;
 use crate::runner_program::{
     Clock, Interpreter, PollPlan, ProgramCaps, ProgramNode, ProgramRunner, SandboxProbe,
 };

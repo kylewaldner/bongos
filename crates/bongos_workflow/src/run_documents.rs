@@ -529,3 +529,19 @@ pub fn readable_line(read_roots: &[PathBuf]) -> Option<String> {
         )
     })
 }
+
+/// The record directory of a try, `<attempt>/nodes/<node>/<branch>/<pass>-<try>`.
+pub fn try_dir(
+    attempt: &Path,
+    key: &bongos_workflow_model::record::NodeKey,
+    try_number: u32,
+) -> PathBuf {
+    let base = attempt.join("nodes").join(&key.node);
+    let leaf = format!("{}-{try_number}", key.pass);
+    let with_branch = base.join(key.branch_label()).join(&leaf);
+    if with_branch.exists() || !key.branch.is_empty() {
+        with_branch
+    } else {
+        base.join(leaf)
+    }
+}

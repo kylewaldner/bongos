@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use bongos_workflow::{StartPreview, StartRequest, SummaryChoices};
+use bongos_workflow::StartRequest;
+use bongos_workflow::present::summary::{StartPreview, SummaryChoices};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;

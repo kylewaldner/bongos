@@ -415,7 +415,7 @@ impl Runner for AppRunner {
 
     fn policy_stop(&mut self, run: &str, key: &NodeKey, try_number: u32) -> Option<String> {
         let binding = self.bindings.get(run)?;
-        let log = crate::present::run_view::try_dir(&binding.attempt_dir, key, try_number)
+        let log = crate::run_documents::try_dir(&binding.attempt_dir, key, try_number)
             .join(bongos_unattended_model::hook::LOG_FILE);
         bongos_unattended_model::hook::stop_in_log(&log).map(|stop| stop.detail())
     }
@@ -430,7 +430,7 @@ impl Runner for AppRunner {
         // Only a try the runner started with the hook has a proof to give.
         let start = start?;
         let binding = self.bindings.get(run)?;
-        let try_dir = crate::present::run_view::try_dir(&binding.attempt_dir, key, try_number);
+        let try_dir = crate::run_documents::try_dir(&binding.attempt_dir, key, try_number);
         Some(bongos_unattended_model::enforcement::prove(
             start,
             &try_dir,

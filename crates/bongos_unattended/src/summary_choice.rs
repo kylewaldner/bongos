@@ -3,7 +3,7 @@
 //! only while `unattended_runs.enabled` is on.
 
 use bongos_workflow::StartRequest;
-use bongos_workflow::{StartChoice, StartPreview, SummaryChoices};
+use bongos_workflow::present::summary::{StartChoice, StartPreview, SummaryChoices};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::App;
 

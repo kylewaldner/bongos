@@ -500,7 +500,7 @@ fn read_policy_files(
         .into_iter()
         .filter(|entry| is_agent(&entry.0) && seen.insert(entry.clone()))
         .filter_map(|(key, try_number)| {
-            let dir = crate::present::run_view::try_dir(attempt_dir, &key, try_number);
+            let dir = crate::run_documents::try_dir(attempt_dir, &key, try_number);
             let text = std::fs::read_to_string(PolicyFiles::location(&dir)).ok()?;
             let file: Option<PolicyFile> = serde_json::from_str(&text).ok();
             let log = file
