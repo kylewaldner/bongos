@@ -102,6 +102,37 @@ class HostedEngineCheckTest(unittest.TestCase):
         self.assertIn("crates/x/src/d.rs:1:", output)
         self.assertNotIn("crates/x/src/hosted_hooks.rs", output)
 
+    def test_an_early_cfg_test_item_does_not_hide_later_violations(self):
+        early = "#[cfg(test)]\nuse foo::bar;\n\n"
+        self.write({"crates/bongos_lanes/src/b.rs": early + SETTER, "crates/bongos_lanes/src/c.rs": early + "fn f() { set_process_scrub_source(s); }\n"})
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 1, output)
+        self.assertIn("crates/bongos_lanes/src/b.rs:4:", output)
+        self.assertIn("crates/bongos_lanes/src/c.rs:4:", output)
+        tests = "#[cfg(test)]\n#[path = \"x.rs\"]\nmod x_tests;\n#[cfg(test)]\nmod tests {\n    fn t() { set_process_scrub_source(s); }\n}\n"
+        self.write({"crates/bongos_lanes/src/b.rs": tests + "fn f() {}\n", "crates/bongos_lanes/src/c.rs": "fn f() {}\n"})
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 0, output)
+
+    def test_engine_package_rename_and_dash_spelling_fail(self):
+        self.write({"crates/bongos_lanes/Cargo.toml": '[dependencies]\nfoo = { package = "bongos-hosted-engine" }\n'})
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 1, output)
+        self.assertIn("crates/bongos_lanes/Cargo.toml:2:", output)
+
+    def test_an_allow_line_without_a_reason_fails(self):
+        self.set_allow(f"{SETTER_KEY}\n")
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 1, output)
+        self.assertIn("malformed allow line", output)
+
+    def test_a_listed_scrub_caller_passes_and_a_gone_one_prints_a_note(self):
+        self.write({"crates/bongos_lanes/src/c.rs": "use x::set_process_scrub_source;\nfn f() { set_process_scrub_source(s); }\n"})
+        self.set_allow("scrub-caller crates/bongos_lanes/src/c.rs\ttoday's caller\nscrub-caller crates/bongos_lanes/src/z.rs\tgone\n")
+        code, output = run(self.root, self.allow)
+        self.assertEqual(code, 0, output)
+        self.assertIn("note: scrub-caller entry gone: crates/bongos_lanes/src/z.rs", output)
+
 
 if __name__ == "__main__":
     unittest.main()

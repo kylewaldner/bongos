@@ -11,7 +11,8 @@ Rules:
   4. Outside test files and the definition, set_process_scrub_source is called only from job_setup.rs.
 
 Test files (`*_tests.rs`, `tests.rs`, anything under a `tests` directory) are skipped by rules 2 and 4, and
-code after a top-level `#[cfg(test)]` is ignored.
+the item under a top-level `#[cfg(test)]` (test module, test-only use or fn) is ignored; reading goes on after it.
+`use` lines are not calls. Allow-file lines: `<path>::<item> <reason>` and `scrub-caller <path> <reason>`.
 
 Usage: hosted-engine-check [ROOT] [ALLOW_FILE]. Exit 1 on a violation.
 """
@@ -32,6 +33,8 @@ TYPE_ALIAS = re.compile(r"\bpub(?:\([^)]*\))?\s+type\s+(\w+)(?:<[^=]*>)?\s*=\s*(
 HOOK_FN = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+((?:set|on)_\w+)")
 CALLBACK = re.compile(r"\b(?:Rc|Box|Arc)\s*<\s*dyn\s+Fn|\bimpl\s+Fn")
 APP = re.compile(r"\bApp\b")
+PACKAGE = re.compile(r"""^.*\bpackage\s*=\s*["']([A-Za-z0-9_-]+)["']""")
+USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s")
 SCRUB = re.compile(r"(?<!fn )\bset_process_scrub_source\b")
 
 
@@ -55,14 +58,46 @@ def read(path):
         return handle.read()
 
 
+STRING = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])'")
+
+
+def item_end(lines, start):
+    """Index after the item that begins at lines[start]: through its balanced braces, or to a `;` outside them."""
+    depth, opened = 0, False
+    for index in range(start, len(lines)):
+        code = STRING.sub('""', lines[index]).split("//", 1)[0]
+        for char in code:
+            if char == "{":
+                depth += 1
+                opened = True
+            elif char == "}":
+                depth -= 1
+            elif char == ";" and not opened:
+                return index + 1
+        if opened and depth <= 0:
+            return index + 1
+    return len(lines)
+
+
 def code_lines(text, cut_tests):
-    """Lines with comment-only lines blanked; optionally cut at a top-level #[cfg(test)]."""
-    lines = text.split("\n")
-    out = []
-    for line in lines:
-        if cut_tests and line.startswith("#[cfg(test)]"):
-            break
-        out.append("" if line.lstrip().startswith("//") else line)
+    """Lines with comment-only lines blanked. With cut_tests, the item under a top-level #[cfg(test)] is
+    blanked too (an inline `mod tests { .. }`, a `mod x_tests;` declaration, a test-only use or fn) and
+    reading goes on after it."""
+    lines = [("" if line.lstrip().startswith("//") else line) for line in text.split("\n")]
+    if not cut_tests:
+        return lines
+    out, index = [], 0
+    while index < len(lines):
+        if lines[index].startswith("#[cfg(test)]"):
+            item = index + 1
+            while item < len(lines) and (lines[item].lstrip().startswith("#[") or not lines[item].strip()):
+                item += 1
+            end = item_end(lines, item) if item < len(lines) else len(lines)
+            out.extend([""] * (end - index))
+            index = end
+        else:
+            out.append(lines[index])
+            index += 1
     return out
 
 
@@ -81,6 +116,9 @@ def dependency_names(cargo_text):
             key = KEY.match(line.split("#", 1)[0])
             if key:
                 yield key.group(1), number
+            renamed = PACKAGE.match(line.split("#", 1)[0])
+            if renamed:
+                yield renamed.group(1), number
 
 
 def workspace_deps(root, crate):
@@ -110,7 +148,7 @@ def check_dependencies(root):
         if not os.path.isfile(path):
             continue
         for name, line in dependency_names(read(path)):
-            if name == ENGINE:
+            if name.replace("-", "_") == ENGINE:
                 violations.append((rel, line, f"{crate} depends on {ENGINE}"))
     return violations
 
@@ -147,19 +185,31 @@ def hook_items(rel, text):
 
 
 def load_allow(path):
-    entries = set()
+    """Return (hook keys, scrub-caller paths, malformed (line, message) list)."""
+    entries, callers, bad = set(), set(), []
     if os.path.isfile(path):
-        for line in read(path).split("\n"):
+        for number, line in enumerate(read(path).split("\n"), 1):
             line = line.split("#", 1)[0].strip()
-            if line:
-                entries.add(line.split(None, 1)[0])
-    return entries
+            if not line:
+                continue
+            parts = line.split(None, 2)
+            if parts[0] == "scrub-caller":
+                if len(parts) < 3:
+                    bad.append((number, "scrub-caller entry needs a path and a reason"))
+                else:
+                    callers.add(parts[1])
+            elif len(parts) < 2:
+                bad.append((number, f"allow entry {parts[0]} has no reason"))
+            else:
+                entries.add(parts[0])
+    return entries, callers, bad
 
 
 def check(root, allow_path):
     violations = [(rel, line, f"{msg}; {TAIL}") for rel, line, msg in check_dependencies(root)]
-    allowed = load_allow(allow_path)
-    found = set()
+    allowed, callers, bad = load_allow(allow_path)
+    violations += [(os.path.basename(allow_path), number, f"malformed allow line: {msg}") for number, msg in bad]
+    found, called = set(), set()
     for rel in rust_files(root):
         text = read(os.path.join(root, rel))
         name = rel.rsplit("/", 1)[-1]
@@ -177,10 +227,15 @@ def check(root, allow_path):
                     violations.append((rel, number, f"HostedHooks outside hosted_hooks.rs; {TAIL}"))
         if not test and name != "job_setup.rs":
             for number, line in enumerate(code_lines(text, True), 1):
-                if SCRUB.search(line):
+                if SCRUB.search(line) and not USE.match(line):
+                    if rel in callers:
+                        called.add(rel)
+                        continue
                     violations.append((rel, number, f"set_process_scrub_source called outside job_setup.rs; {TAIL}"))
     for key in sorted(allowed - found):
         print(f"note: allow entry gone: {key}")
+    for rel in sorted(callers - called):
+        print(f"note: scrub-caller entry gone: {rel}")
     return violations
 
 
