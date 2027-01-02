@@ -445,6 +445,7 @@ fn full_record() -> AlertsRecord {
             at: NOW,
             outcome: SyncOutcome::Refused,
             reason: "token broader than issues: contents write on <repository 1>".into(),
+            failed_passes: 2,
         },
         visibility: Visibility {
             checked_at: NOW - 3600,
@@ -511,6 +512,30 @@ fn a_record_missing_optional_tables_parses() {
     assert_eq!(entry.open[0].seen, 0);
     assert!(AlertsRecord::parse("[[open]]\nnumber = 7\n").is_err());
     assert!(AlertsRecord::parse("[sync]\noutcome = \"maybe\"\n").is_err());
+}
+
+#[test]
+fn the_sync_fails_the_pass_only_after_enough_failed_passes() {
+    // A record written before the counter existed reads as no failed pass.
+    let old = AlertsRecord::parse("[sync]\nat = 5\noutcome = \"unreachable\"\n").unwrap();
+    assert_eq!(old.sync.failed_passes, 0);
+    assert_eq!(failing_reason(&old), None);
+
+    let mut record = AlertsRecord::default();
+    record.sync = SyncFacts {
+        at: NOW,
+        outcome: SyncOutcome::Unreachable,
+        reason: "offline".into(),
+        failed_passes: ALERT_FAIL_AFTER - 1,
+    };
+    assert_eq!(failing_reason(&record), None);
+    record.sync.failed_passes = ALERT_FAIL_AFTER;
+    assert_eq!(
+        failing_reason(&record).as_deref(),
+        Some("the alert sync failed 3 passes in a row (unreachable): offline")
+    );
+    record.sync.outcome = SyncOutcome::Ok;
+    assert_eq!(failing_reason(&record), None);
 }
 
 #[test]

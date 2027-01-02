@@ -59,6 +59,8 @@ struct Checks {
     /// Repositories (by name) whose token cannot write, with why.
     unwritable: BTreeMap<String, String>,
     pushed: Vec<String>,
+    /// The alert token check; `None` with alerts off.
+    alert_token: Option<Result<String, String>>,
 }
 
 impl Default for Checks {
@@ -71,6 +73,7 @@ impl Default for Checks {
             cloned: Vec::new(),
             unwritable: BTreeMap::new(),
             pushed: Vec::new(),
+            alert_token: None,
         }
     }
 }
@@ -98,6 +101,9 @@ impl RunnerChecks for Checks {
     }
     fn profile(&mut self) -> Result<String, String> {
         self.profile.clone()
+    }
+    fn alert_token(&mut self) -> Option<Result<String, String>> {
+        self.alert_token.clone()
     }
 }
 
@@ -1050,6 +1056,103 @@ fn verify_the_write_probe_names_the_permission_and_uses_the_default_token() {
     assert!(probe_push(&forge, &repository, &|_| None).is_ok());
     repository.url = "/some/path".into();
     assert!(probe_push(&forge, &repository, &env).is_ok());
+}
+
+#[test]
+fn verify_an_alert_token_without_issue_access_fails_its_check_naming_issues() {
+    let plan = plan_solo();
+    let files = host_files(&plan);
+    let mut checks = Checks {
+        alert_token: Some(Err(
+            "the alert token ALERTS_TOKEN lacks the permission Issues: read and write".into(),
+        )),
+        ..Checks::default()
+    };
+    let record = run_checks(&input(plan.clone(), "n1"), &mut checks, &reader(files.clone()));
+    assert!(!record.passed);
+    let alert = check(&record, CHECK_ALERT_TOKEN);
+    assert!(!alert.passed, "{alert:?}");
+    assert!(alert.reason.contains("Issues: read and write"), "{alert:?}");
+
+    // With alerts off there is no alert token check at all.
+    let record = run_checks(&input(plan, "n2"), &mut Checks::default(), &reader(files));
+    assert!(record.passed, "{:?}", record.checks);
+    assert!(
+        record.checks.iter().all(|check| check.name != CHECK_ALERT_TOKEN),
+        "{:?}",
+        record.checks
+    );
+}
+
+#[test]
+fn verify_the_alert_token_probe_names_the_missing_permission() {
+    use bongos_forge::TokenScope;
+    use bongos_hosted_model::Alerts;
+    let alert_repo = RepoRef::parse("owner/alerts").unwrap();
+    let alerts = Alerts::on_for_tests("owner/alerts");
+    let env = |name: &str| (name == "ALERTS_TOKEN").then(|| "alert-secret".to_string());
+    let forge = FakeForge::default();
+
+    // Alerts off: no check, no call.
+    assert_eq!(probe_alert_token(&forge, &Alerts::default(), &env), None);
+    assert!(forge.calls().is_empty());
+
+    // No issue access on the alert repository.
+    forge.set_token_scope(&alert_repo, TokenScope::default());
+    let why = probe_alert_token(&forge, &alerts, &env)
+        .expect("a check with alerts on")
+        .unwrap_err();
+    assert!(why.contains("Issues: read and write"), "{why}");
+    assert!(why.contains("ALERTS_TOKEN"), "{why}");
+    assert!(!why.contains("alert-secret"), "{why}");
+    let calls = forge.calls();
+    assert_eq!(calls.last().unwrap().method, "token_probe");
+    assert!(calls.last().unwrap().had_token);
+    assert_eq!(calls.last().unwrap().args, ["owner/alerts"]);
+
+    // A token that can do more than manage issues fails too.
+    forge.set_token_scope(
+        &alert_repo,
+        TokenScope {
+            issues: true,
+            contents_write: true,
+            ..TokenScope::default()
+        },
+    );
+    let why = probe_alert_token(&forge, &alerts, &env).unwrap().unwrap_err();
+    assert!(why.contains("contents write"), "{why}");
+
+    // Issues only passes.
+    forge.set_token_scope(
+        &alert_repo,
+        TokenScope {
+            issues: true,
+            ..TokenScope::default()
+        },
+    );
+    let ok = probe_alert_token(&forge, &alerts, &env).unwrap();
+    assert!(ok.is_ok(), "{ok:?}");
+
+    // A host that refuses the token outright names the permission as well.
+    forge.inject_method_failure("token_probe", ForgeError::Forbidden);
+    let why = probe_alert_token(&forge, &alerts, &env).unwrap().unwrap_err();
+    assert!(why.contains("Issues: read and write"), "{why}");
+
+    // An unusable configuration fails, naming what is missing.
+    let unset = probe_alert_token(&forge, &alerts, &|_| None).unwrap().unwrap_err();
+    assert!(unset.contains("ALERTS_TOKEN is not set"), "{unset}");
+    let unnamed = Alerts {
+        token: None,
+        ..alerts.clone()
+    };
+    let why = probe_alert_token(&forge, &unnamed, &env).unwrap().unwrap_err();
+    assert!(why.contains("[alerts] token"), "{why}");
+    let bad = Alerts {
+        issue_repository: Some("not a slug".into()),
+        ..alerts.clone()
+    };
+    let why = probe_alert_token(&forge, &bad, &env).unwrap().unwrap_err();
+    assert!(why.contains("owner/name"), "{why}");
 }
 
 #[test]

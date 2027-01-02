@@ -8,8 +8,8 @@ use bongos_forge::{
     RepoRef, TokenScope,
 };
 use bongos_hosted_model::alerts::{
-    ALERT_LABEL, AlertsRecord, Need, NeedKind, SyncOutcome as Outcome, evidence_hash, marker,
-    render_body,
+    ALERT_FAIL_AFTER, ALERT_LABEL, AlertsRecord, Need, NeedKind, SyncOutcome as Outcome,
+    evidence_hash, failing_reason, marker, render_body,
 };
 use bongos_hosted_model::{Alerts, HostedSettings, SelfHealing};
 use bongos_pools_model::ItemState;
@@ -17,7 +17,7 @@ use bongos_pools_model::ItemState;
 use crate::alert_needs::{FixItem, NeedInputs, collect};
 use crate::alert_sync::{
     ALERT_CALLS_PER_PASS, ALERT_CHECK_EVERY, ALERT_LIST_LIMIT, ALERT_PROBE_CALLS_PER_PASS,
-    CallBudget, Collected, SyncInput, SyncOutcome, sync,
+    CallBudget, Collected, SyncInput, SyncOutcome, sync, sync_within, unusable_record,
 };
 use crate::dispatch::Records;
 
@@ -1562,4 +1562,113 @@ fn a_time_limit_issue_names_the_reason_and_the_run_and_is_scrubbed() {
     );
     assert!(body.contains("bongos queue close fixes#7"), "{body}");
     assert!(!body.contains(SECRET), "{body}");
+}
+
+#[test]
+fn three_unreachable_passes_in_a_row_fail_and_a_good_one_resets() {
+    let forge = host();
+    let settings = settings();
+    let quiet = collected(vec![need("t-12", &["line one"])]);
+    let mut record: Option<AlertsRecord> = None;
+    for pass_number in 1..=3u64 {
+        forge.inject_method_failure("issue_list", ForgeError::Offline);
+        let outcome = pass(
+            &forge,
+            &quiet,
+            record.as_ref(),
+            &settings,
+            T0 + pass_number * HOUR,
+        );
+        assert_eq!(outcome.record.sync.outcome, Outcome::Unreachable);
+        assert_eq!(outcome.record.sync.failed_passes, pass_number);
+        if pass_number < ALERT_FAIL_AFTER {
+            assert_eq!(failing_reason(&outcome.record), None);
+        }
+        record = Some(outcome.record);
+    }
+    let failing = failing_reason(record.as_ref().unwrap()).expect("the sync fails the pass");
+    assert!(failing.contains("3 passes in a row"), "{failing}");
+    assert!(failing.contains("offline"), "{failing}");
+
+    let outcome = pass(&forge, &quiet, record.as_ref(), &settings, T0 + 4 * HOUR);
+    assert_eq!(outcome.record.sync.outcome, Outcome::Ok);
+    assert_eq!(outcome.record.sync.failed_passes, 0);
+    assert_eq!(failing_reason(&outcome.record), None);
+}
+
+#[test]
+fn refused_passes_count_toward_failing() {
+    let forge = host();
+    forge.set_token_scope(&repo(), TokenScope::default());
+    let settings = settings();
+    let quiet = collected(Vec::new());
+    let mut record: Option<AlertsRecord> = None;
+    for hour in 0..3u64 {
+        record = Some(pass(&forge, &quiet, record.as_ref(), &settings, T0 + hour * HOUR).record);
+    }
+    let record = record.unwrap();
+    assert_eq!(record.sync.outcome, Outcome::Refused);
+    assert_eq!(record.sync.failed_passes, 3);
+    let failing = failing_reason(&record).expect("the sync fails the pass");
+    assert!(failing.contains("cannot list issues"), "{failing}");
+}
+
+#[test]
+fn a_pass_stopped_by_its_budget_counts_as_a_good_one() {
+    let forge = host();
+    let settings = settings();
+    let mut prev = AlertsRecord {
+        repository: REPO.to_string(),
+        ..AlertsRecord::default()
+    };
+    prev.sync.outcome = Outcome::Unreachable;
+    prev.sync.failed_passes = 2;
+    let repo = repo();
+    let call = CallOptions::default();
+    let quiet = collected(vec![need("t-12", &["line one"])]);
+    let outcome = sync_within(
+        &SyncInput {
+            forge: &*forge,
+            call: &call,
+            repo: &repo,
+            probe_repos: vec![slug(PROJECT_REPO), slug(CODE_REPO)],
+            project_private: Some(true),
+            project_id: PROJECT,
+            collected: &quiet,
+            record: Some(&prev),
+            settings: &settings,
+            scrub: &scrub,
+            now: T0,
+        },
+        &mut CallBudget::new(0),
+        &mut CallBudget::new(ALERT_PROBE_CALLS_PER_PASS),
+    );
+    assert_eq!(outcome.record.sync.outcome, Outcome::Ok);
+    assert_eq!(outcome.record.sync.failed_passes, 0);
+}
+
+#[test]
+fn an_unusable_alert_config_counts_as_a_failed_pass() {
+    let mut record = AlertsRecord {
+        repository: REPO.to_string(),
+        ..AlertsRecord::default()
+    };
+    record.open.push(bongos_hosted_model::alerts::OpenIssue {
+        key: "needs-you/t-1".into(),
+        number: 7,
+        ..Default::default()
+    });
+    let mut last = None;
+    for hour in 0..3u64 {
+        let next = unusable_record(last.as_ref().or(Some(&record)), "no alert token is named", T0 + hour * HOUR);
+        last = Some(next);
+    }
+    let last = last.unwrap();
+    assert_eq!(last.sync.outcome, Outcome::Refused);
+    assert_eq!(last.sync.failed_passes, 3);
+    assert_eq!(last.sync.at, T0 + 2 * HOUR);
+    assert_eq!(last.open, record.open, "the cache of open issues is kept");
+    let failing = failing_reason(&last).expect("the config fails the pass");
+    assert!(failing.contains("no alert token is named"), "{failing}");
+    assert_eq!(unusable_record(None, "x", T0).sync.failed_passes, 1);
 }

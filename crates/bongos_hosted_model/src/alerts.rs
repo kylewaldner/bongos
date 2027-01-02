@@ -414,6 +414,35 @@ pub struct SyncFacts {
     pub outcome: SyncOutcome,
     /// Scrubbed; empty when the sync went well.
     pub reason: String,
+    /// How many passes in a row, this one included, the sync did not go well; 0 after one that
+    /// did.
+    pub failed_passes: u64,
+}
+
+/// After this many passes in a row whose sync did not go well, the pass fails visibly.
+pub const ALERT_FAIL_AFTER: u64 = 3;
+
+/// Why the pass fails for its alert sync: `Some` when the sync did not go well on
+/// [`ALERT_FAIL_AFTER`] passes in a row or more.
+pub fn failing_reason(record: &AlertsRecord) -> Option<String> {
+    let sync = &record.sync;
+    if sync.outcome == SyncOutcome::Ok || sync.failed_passes < ALERT_FAIL_AFTER {
+        return None;
+    }
+    let word = match sync.outcome {
+        SyncOutcome::Ok => "ok",
+        SyncOutcome::Unreachable => "unreachable",
+        SyncOutcome::Refused => "refused",
+    };
+    let reason = if sync.reason.is_empty() {
+        "no reason was recorded"
+    } else {
+        sync.reason.as_str()
+    };
+    Some(format!(
+        "the alert sync failed {} passes in a row ({word}): {reason}",
+        sync.failed_passes
+    ))
 }
 
 /// Who can read the alert repository and the project repository, as last checked.

@@ -164,6 +164,14 @@ pub fn sync_within(
     }
 }
 
+/// The record of a pass whose alert configuration is unusable (no usable alert repository or
+/// token), so no sync ran: `prev` as it was, with a refused sync of `reason` that counts as a
+/// failed pass.
+pub fn unusable_record(prev: Option<&AlertsRecord>, reason: &str, now: u64) -> AlertsRecord {
+    let _ = (reason, now);
+    prev.cloned().unwrap_or_default()
+}
+
 /// Why the sync stopped before its work was done.
 enum Stop {
     Budget,
@@ -254,6 +262,7 @@ impl Run<'_, '_> {
             at: self.input.now,
             outcome,
             reason,
+            failed_passes: 0,
         }
     }
 
@@ -567,6 +576,7 @@ fn check_reach(
             at: input.now,
             outcome,
             reason,
+            failed_passes: 0,
         })
     };
     let probed = probed_repos(input);

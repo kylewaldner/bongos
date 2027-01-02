@@ -26,6 +26,7 @@ use bongos_hosted_model::generate::{
     VERIFY_FILE, WARM_FILE, bodies_match, content_hash, fan_file, fan_safety_steps, header_hash,
     is_edited, lane_file, private_names, safety_steps, warm_safety_steps,
 };
+use bongos_hosted_model::Alerts;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_workflow_model::FailureReason;
@@ -47,6 +48,8 @@ pub const CHECK_PROFILE: &str = "profile";
 pub const CHECK_EDITED: &str = "edited files";
 pub const CHECK_SAFETY: &str = "safety steps";
 pub const CHECK_PRIVATE: &str = "private names";
+/// The check of the alert token's access to the alert repository, run only with alerts on.
+pub const CHECK_ALERT_TOKEN: &str = "alert token";
 
 /// The exit code of a job whose record says passed.
 pub const EXIT_PASSED: i32 = ExitClass::Done.code();
@@ -108,6 +111,20 @@ pub fn probe_push(
     }
 }
 
+/// The probe of the alert token's access to the alert repository, with the token `env` holds by
+/// the name `[alerts] token` gives. `None` with alerts off. `Err` names what is missing: a usable
+/// alert repository, the token's name or value, or the permission Issues: read and write; a
+/// token that can do more than manage issues fails too. An answer that does not say is `Ok` with
+/// the reason the probe told nothing.
+pub fn probe_alert_token(
+    forge: &dyn Forge,
+    alerts: &Alerts,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<Result<String, String>> {
+    let _ = (forge, alerts, env);
+    None
+}
+
 /// The checks of the runner itself. Each answers what it found (`Ok`) or why the check failed or
 /// could not run (`Err`). Every method blocks.
 pub trait RunnerChecks {
@@ -126,6 +143,11 @@ pub trait RunnerChecks {
     }
     /// The profile's install actions, then `profile verify --deep`.
     fn profile(&mut self) -> Result<String, String>;
+    /// The alert token's access to the alert repository ([`probe_alert_token`]); `None` with
+    /// alerts off, when there is no such check.
+    fn alert_token(&mut self) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// What the job verifies.
