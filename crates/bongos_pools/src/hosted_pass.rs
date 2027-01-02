@@ -119,6 +119,36 @@ pub trait PassHolds: Send {
     fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport;
 }
 
+/// What the queue-item give-back of the dispatcher pass is built from: the pass's engine and
+/// shared state, the project, its `[self_healing]` table and the queues file at the commit the
+/// pass reads.
+pub struct ItemGiveBackRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    /// The text of the queues file ([`bongos_lanes::github_host::QUEUES_DEFINITIONS_FILE`]) at
+    /// that commit; empty when there is none.
+    pub queues_text: String,
+}
+
+/// Gives back a queue item whose hosted run was lost: the health step's
+/// [`bongos_hosted::health::HealthSeams::give_back_item`], over the queue records this crate owns.
+/// It runs on the pass's own thread and blocks it.
+pub trait ItemGiveBack: Send {
+    /// Gives item `seq` of `queue` back after the run `run_id` of `holder` was lost (`why`), one
+    /// try used; `Ok(false)` when it is no longer claimed by `holder` under `run_id`.
+    fn give_back(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, bongos_hosted::health::WriteError>;
+}
+
 /// The folder of the state directory the push triggers' `git ls-remote` runs in: outside every
 /// job root, and not a repository.
 const SWEEP_DIR: &str = "trigger-sweep";
@@ -909,8 +939,32 @@ pub fn gated_pass_holds(request: PassHoldsRequest, cx: &mut App) -> Gated<Box<dy
     Gated::On(Box::new(pass_holds(&request.pools_text)))
 }
 
-/// Gives the hosted dispatcher pass its pools hooks (the trigger and dead-hold steps it calls
-/// directly, through [`gated_pass_triggers`] and [`gated_pass_holds`]).
+/// The queue-item give-back of the hosted dispatcher pass of `request`: off while `pools.enabled`
+/// is off (then the health step has no queue to write, so it gives back no item), otherwise the
+/// give-back over the queues its queues file declares, under the `queues` settings' limits.
+pub fn gated_item_give_back(
+    request: ItemGiveBackRequest,
+    cx: &mut App,
+) -> Gated<Box<dyn ItemGiveBack>> {
+    if !crate::PoolsSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        return Gated::Off(Gate::PoolsOff);
+    }
+    let limits = crate::QueuesSettings::try_get(cx)
+        .map(|settings| QueueLimits {
+            max_attempts: settings.max_attempts,
+            failures_kept: settings.failures_kept,
+        })
+        .unwrap_or_default();
+    Gated::On(Box::new(pass_item_give_back(
+        request,
+        limits,
+        cx.background_executor(),
+    )))
+}
+
+/// Gives the hosted dispatcher pass its pools hooks (the trigger, dead-hold and item give-back
+/// steps it calls directly, through [`gated_pass_triggers`], [`gated_pass_holds`] and
+/// [`gated_item_give_back`]).
 pub fn install(cx: &mut App) {
     bongos_lanes::github_host::set_stop_sink(
         std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
@@ -943,25 +997,6 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
-    bongos_lanes::github_host::set_item_give_back(
-        std::rc::Rc::new(|request, cx| {
-            if !crate::PoolsSettings::get_global(cx).enabled {
-                return None;
-            }
-            let limits = crate::QueuesSettings::try_get(cx)
-                .map(|settings| QueueLimits {
-                    max_attempts: settings.max_attempts,
-                    failures_kept: settings.failures_kept,
-                })
-                .unwrap_or_default();
-            Some(Box::new(pass_item_give_back(
-                request,
-                limits,
-                cx.background_executor(),
-            )))
-        }),
-        cx,
-    );
     bongos_lanes::github_host::set_pass_queues(
         std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
         cx,
@@ -981,7 +1016,7 @@ pub struct PassItemGiveBack {
 
 /// The give-back of `request`, under `limits` where a queue sets no `max_attempts`.
 pub fn pass_item_give_back(
-    request: bongos_lanes::github_host::ItemGiveBackRequest,
+    request: ItemGiveBackRequest,
     limits: QueueLimits,
     background: &gpui::BackgroundExecutor,
 ) -> PassItemGiveBack {
@@ -1016,7 +1051,7 @@ pub fn pass_item_give_back(
     }
 }
 
-impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
+impl ItemGiveBack for PassItemGiveBack {
     fn give_back(
         &mut self,
         queue: &str,
