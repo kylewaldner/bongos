@@ -4999,17 +4999,7 @@ mod heal_owner {
         run: &str,
     ) -> Result<bool, StateError> {
         let waiter = InstantWaiter::default();
-        take_for_heal(
-            remote,
-            &task(id),
-            item,
-            run,
-            "tip-1",
-            AT,
-            policy(),
-            &waiter,
-        )
-        .await
+        take_for_heal(remote, &task(id), item, run, "tip-1", AT, policy(), &waiter).await
     }
 
     async fn end_on(
@@ -5050,7 +5040,11 @@ mod heal_owner {
         let swaps = remote.swap_count();
 
         for id in ["t2", "t3", "t4", "t5", "absent"] {
-            assert_eq!(take_on(&remote, id, "fixes#1", "r1").await, Ok(false), "{id}");
+            assert_eq!(
+                take_on(&remote, id, "fixes#1", "r1").await,
+                Ok(false),
+                "{id}"
+            );
         }
         assert_eq!(remote.swap_count(), swaps, "a refused take writes nothing");
         assert_eq!(task_claim(&remote, "t2"), Some(unheld));
@@ -5093,12 +5087,18 @@ mod heal_owner {
         };
         remote.put(tkey("t1"), toml::to_string(&moved).unwrap());
         assert_eq!(take_on(&remote, "t1", "fixes#2", "r9").await, Ok(false));
-        assert_eq!(task_claim(&remote, "t1").unwrap().healer, healer("fixes#1", "r1"));
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r1")
+        );
         remote.put(tkey("t1"), toml::to_string(&first).unwrap());
 
         // The same item's retake (its first run was lost) names the new run.
         assert_eq!(take_on(&remote, "t1", "fixes#1", "r2").await, Ok(true));
-        assert_eq!(task_claim(&remote, "t1").unwrap().healer, healer("fixes#1", "r2"));
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r2")
+        );
         assert_eq!(
             end_on(&remote, "t1", "fixes#1", "r1", HealEnd::Keep).await,
             Ok(false),
@@ -5160,9 +5160,16 @@ mod heal_owner {
             Ok(false),
             "another run's end is refused"
         );
-        assert_eq!(end_on(&remote, "t1", "fixes#1", "r1", hand_back.clone()).await, Ok(true));
+        assert_eq!(
+            end_on(&remote, "t1", "fixes#1", "r1", hand_back.clone()).await,
+            Ok(true)
+        );
         let handed = task_claim(&remote, "t1").unwrap();
-        assert_eq!((handed.state, handed.lane.clone()), (None, None), "released");
+        assert_eq!(
+            (handed.state, handed.lane.clone()),
+            (None, None),
+            "released"
+        );
         assert_eq!(handed.healer, None);
         let note = handed.note.clone().unwrap();
         assert_eq!((note.held_by, note.attempts), (None, 2), "tries kept");
@@ -5181,13 +5188,22 @@ mod heal_owner {
             "a second end finds the healer gone"
         );
 
-        assert_eq!(end_on(&remote, "t2", "fixes#1", "r1", HealEnd::Release).await, Ok(true));
+        assert_eq!(
+            end_on(&remote, "t2", "fixes#1", "r1", HealEnd::Release).await,
+            Ok(true)
+        );
         let released = task_claim(&remote, "t2").unwrap();
-        assert_eq!((released.state, released.healer, released.hand_back), (None, None, None));
+        assert_eq!(
+            (released.state, released.healer, released.hand_back),
+            (None, None, None)
+        );
         let note = released.note.unwrap();
         assert_eq!((note.held_by, note.attempts), (None, 2), "tries kept");
 
-        assert_eq!(end_on(&remote, "t3", "fixes#1", "r1", HealEnd::Keep).await, Ok(true));
+        assert_eq!(
+            end_on(&remote, "t3", "fixes#1", "r1", HealEnd::Keep).await,
+            Ok(true)
+        );
         let kept_record = task_claim(&remote, "t3").unwrap();
         assert_eq!(
             kept_record,
@@ -5265,7 +5281,10 @@ mod heal_owner {
             assert_eq!(swap.len(), 1);
             assert_eq!(swap[0].expected, read.version(&tkey("t1")));
         }
-        assert_eq!(task_claim(&remote, "t1").unwrap().healer, healer("fixes#1", "r1"));
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().healer,
+            healer("fixes#1", "r1")
+        );
 
         // The fix's take lands between a lane's read and its swap: the lane reads again and
         // skips the task, so only the fix holds it.
