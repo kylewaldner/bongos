@@ -27,9 +27,10 @@ use crate::test_support::hosted::{
     GITHUB_AUTHORITY, NoStore, RecordingTriggers, main_commit, project, silent_lane,
 };
 use bongos_lanes::github_host::{
-    PassHolds, PassWatchRules, task_facts, watcher_files_at, with_record_results,
+    PassWatchRules, task_facts, watcher_files_at, with_record_results,
 };
 use bongos_lanes::test_support::FakeRemote;
+use bongos_pools::hosted_pass::PassHolds;
 
 #[test]
 fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {

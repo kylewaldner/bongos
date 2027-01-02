@@ -1382,8 +1382,8 @@ pub(crate) mod fix_queue_pass {
         assert!(asked.lock().unwrap().is_empty());
     }
 
-    /// Sets `pools.enabled` in the settings the trigger step reads.
-    fn set_pools(cx: &mut gpui::TestAppContext, on: bool) {
+    /// Sets `pools.enabled` in the settings the trigger and dead-hold steps read.
+    pub(crate) fn set_pools(cx: &mut gpui::TestAppContext, on: bool) {
         use gpui::BorrowAppContext as _;
         use settings::Settings as _;
         crate::trigger_stops_tests::set_project_writes(cx, false);
