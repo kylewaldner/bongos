@@ -16,7 +16,7 @@ const ITEM_SECRET: &str = "secret";
 const ITEM_QUESTION_WITH_NO_DEFAULT: &str = "question-with-no-default";
 
 /// Reasons (normalized) that only a person can answer.
-const SECRET_REASONS: &[&str] = &["missing secret"];
+const SECRET_REASONS: &[&str] = &["missing secret", "forge access refused"];
 const PROTECTED_REASONS: &[&str] = &["protected path", "protected path touched"];
 const GATE_REASONS: &[&str] = &["gate cancelled", "gate wait"];
 /// Reasons (normalized) of ends that heal by themselves; never filed as a stop.
