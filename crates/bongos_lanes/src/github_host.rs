@@ -49,15 +49,13 @@ mod hosted_hooks;
 
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HooksSet, HostedSettingsObserver,
-    ItemGiveBack, ItemGiveBackFactory, ItemGiveBackRequest, PassHolds, PassHoldsFactory,
-    PassHoldsRequest, PassQueueNames, PassQueuesFactory, PassWatchFactory, PassWatchRules,
-    RunnerVerify, StopSinkFactory, StopTriggersFactory, changed_records_on, heal_budget,
-    heal_in_flight, hooks_set, hosted_settings_changed, hosted_settings_observers,
-    hosted_settings_read, item_give_back_hook, last_hosted_settings, on_hosted_settings,
-    pass_holds_hook, pass_queues_hook, pass_watch_hook, set_changed_records, set_heal_budget,
-    set_healing_probe, set_item_give_back, set_pass_holds, set_pass_queues, set_pass_watch,
-    set_runner_verify, set_stop_sink, set_stop_triggers, stop_sink, stop_triggers, task_facts,
-    verify_hook,
+    ItemGiveBack, ItemGiveBackFactory, ItemGiveBackRequest, PassQueueNames, PassQueuesFactory,
+    PassWatchFactory, PassWatchRules, RunnerVerify, StopSinkFactory, StopTriggersFactory,
+    changed_records_on, heal_budget, heal_in_flight, hooks_set, hosted_settings_changed,
+    hosted_settings_observers, hosted_settings_read, item_give_back_hook, last_hosted_settings,
+    on_hosted_settings, pass_queues_hook, pass_watch_hook, set_changed_records, set_heal_budget,
+    set_healing_probe, set_item_give_back, set_pass_queues, set_pass_watch, set_runner_verify,
+    set_stop_sink, set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook,
 };
 
 /// The namespace of the host command and the name of the read mode.

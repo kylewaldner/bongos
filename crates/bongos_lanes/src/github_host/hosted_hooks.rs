@@ -3,7 +3,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use bongos_hosted::dispatch::{PassStore, SeamInput, SeamReport};
 use bongos_hosted_model::HostedSettings;
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
 use bongos_supervision_model::pass::Thresholds;
@@ -54,24 +53,6 @@ pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_mod
     }
     facts
 }
-
-/// What the dead-hold step of the dispatcher pass is built from: the project and the pools file
-/// at the commit the pass reads.
-pub struct PassHoldsRequest {
-    pub project: String,
-    /// The text of the pools file ([`POOLS_DEFINITIONS_FILE`]) at that commit; empty when there is
-    /// none.
-    pub pools_text: String,
-}
-
-/// The pass's dead-hold step: releases the pool holds of hosted jobs whose run is gone. It runs on
-/// the pass's own thread, in the health step after the give-backs, over the pass's store.
-pub trait PassHolds: Send {
-    fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport;
-}
-
-/// Builds the dead-hold step of the dispatcher pass; `None` runs the pass with no such step.
-pub type PassHoldsFactory = Rc<dyn Fn(PassHoldsRequest, &mut App) -> Option<Box<dyn PassHolds>>>;
 
 /// What the queue-item give-back of the dispatcher pass is built from: the pass's engine and
 /// shared state, the project, its `[self_healing]` table and the queues file at the commit the
@@ -209,7 +190,6 @@ struct HostedHooks {
     stop_triggers: Option<StopTriggersFactory>,
     observers: Vec<HostedSettingsObserver>,
     verify: Option<RunnerVerify>,
-    pass_holds: Option<PassHoldsFactory>,
     item_give_back: Option<ItemGiveBackFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
@@ -232,7 +212,6 @@ impl Global for LastHostedSettings {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HooksSet {
     pub verify: bool,
-    pub pass_holds: bool,
     pub item_give_back: bool,
     pub pass_queues: bool,
     pub pass_watch: bool,
@@ -251,7 +230,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
     };
     HooksSet {
         verify: hooks.verify.is_some(),
-        pass_holds: hooks.pass_holds.is_some(),
         item_give_back: hooks.item_give_back.is_some(),
         pass_queues: hooks.pass_queues.is_some(),
         pass_watch: hooks.pass_watch.is_some(),
@@ -274,11 +252,6 @@ pub fn hosted_settings_observers(cx: &App) -> Vec<HostedSettingsObserver> {
 /// What the profile check of `github verify-job` runs, when one is set.
 pub fn verify_hook(cx: &App) -> Option<RunnerVerify> {
     cx.try_global::<HostedHooks>()?.verify.clone()
-}
-
-/// What builds the dead-hold step of the dispatcher pass, when one is set.
-pub fn pass_holds_hook(cx: &App) -> Option<PassHoldsFactory> {
-    cx.try_global::<HostedHooks>()?.pass_holds.clone()
 }
 
 /// What builds the queue-item give-back of the dispatcher pass, when one is set.
@@ -304,12 +277,6 @@ pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
 /// Sets what the profile check of `github verify-job` runs.
 pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
     cx.default_global::<HostedHooks>().verify = Some(verify);
-}
-
-/// Sets what builds the dead-hold step of the dispatcher pass (the pools crate, which sits above
-/// this one, owns the pool records and their declarations).
-pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
-    cx.default_global::<HostedHooks>().pass_holds = Some(factory);
 }
 
 /// Sets what builds the queue-item give-back of the dispatcher pass's health step (the pools
