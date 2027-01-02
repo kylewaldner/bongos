@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -56,10 +56,13 @@ use crate::launch_extras::{
     NodeLaunchExtrasOutput, NodeLaunchInfo,
 };
 use crate::mcp;
-use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
+use crate::process::{NodeProcess, ProcessRecord};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{AgentEnd, Finish, LimitStop};
-use crate::supervisor::{Exit, TryRef, exit_detail};
+use crate::supervisor::{
+    AgentCli, Exit, LOGGED_OUT_WORDS, TryEntry, TryRef, TryTable, exit_detail, read_stream,
+    says_logged_out,
+};
 use crate::tool_policy::StepPolicy;
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
@@ -477,6 +480,42 @@ impl ClaudeCli {
     }
 }
 
+impl AgentCli for ClaudeCli {
+    type Node = ClaudeNode;
+
+    fn args(&self, node: &ClaudeNode, system_file: &Path) -> Vec<String> {
+        ClaudeCli::args(self, node, system_file)
+    }
+
+    /// [`classify`], with the budget enforced when the CLI takes `--max-budget-usd`.
+    fn classify(
+        &self,
+        key: &NodeKey,
+        node: &ClaudeNode,
+        stream: &str,
+        stderr: &str,
+        exit: Exit,
+    ) -> Outcome {
+        classify(
+            key,
+            node,
+            &self.command,
+            self.has_flag("--max-budget-usd"),
+            stream,
+            stderr,
+            exit,
+        )
+    }
+
+    fn scan_stream(&self, path: &Path) -> String {
+        read_stream(path)
+    }
+
+    fn logged_out_words(&self) -> &'static [&'static str] {
+        LOGGED_OUT_WORDS
+    }
+}
+
 fn has_flag(caps: &Capabilities, flag: &str) -> bool {
     caps.has_flag(flag)
         || HIDDEN_FLAGS.iter().any(|hidden| {
@@ -822,70 +861,8 @@ fn lost_session(result: Option<&Value>, stderr: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(crate) fn says_logged_out(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("not logged in")
-        || text.contains("invalid api key")
-        || text.contains("please run /login")
-}
-
 /// How much of the end of stderr [`classify`] gets.
 pub(crate) const STDERR_TAIL: u64 = 64 * 1024;
-
-/// Reads a stream file line by line and keeps only what [`classify`] looks at: the first init
-/// event, the last rate limit event and the last one that was not allowed, and the last result
-/// event, so a long stream is never held in memory.
-pub(crate) fn read_stream(path: &Path) -> String {
-    let Ok(file) = File::open(path) else {
-        return String::new();
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let (mut init, mut result): (Option<String>, Option<String>) = (None, None);
-    let (mut limit, mut refused): (Option<String>, Option<String>) = (None, None);
-    let mut buffer = Vec::new();
-    loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(&buffer);
-        let line = line.trim_end();
-        let Ok(event) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        match event.get("type").and_then(Value::as_str) {
-            Some("result") => result = Some(line.to_string()),
-            Some("rate_limit_event") => {
-                let allowed = event
-                    .get("rate_limit_info")
-                    .and_then(|info| info.get("status"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| usage::ALLOWED_STATUSES.contains(&status));
-                if !allowed {
-                    refused = Some(line.to_string());
-                }
-                limit = Some(line.to_string());
-            }
-            Some("system")
-                if init.is_none()
-                    && event.get("subtype").and_then(Value::as_str) == Some("init") =>
-            {
-                init = Some(line.to_string());
-            }
-            _ => {}
-        }
-    }
-    let limits = match (refused, limit) {
-        (Some(refused), Some(limit)) if refused != limit => vec![refused, limit],
-        (refused, limit) => limit.or(refused).into_iter().collect(),
-    };
-    init.into_iter()
-        .chain(limits)
-        .chain(result)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 /// The last `limit` bytes of a file (lossy UTF-8), or nothing when it cannot be read.
 pub(crate) fn read_tail(path: &Path, limit: u64) -> String {
@@ -939,7 +916,17 @@ pub struct ClaudeRunner {
     /// The launch seam of this runner; the global one ([`launch_extras::set_node_launch_extras`])
     /// when `None`.
     extras: Option<Arc<dyn NodeLaunchExtras>>,
-    tries: Vec<(Try, NodeProcess)>,
+    tries: TryTable<Try, NodeProcess>,
+}
+
+impl TryEntry for Try {
+    fn run(&self) -> &str {
+        &self.run
+    }
+
+    fn key(&self) -> &NodeKey {
+        &self.key
+    }
 }
 
 impl ClaudeRunner {
@@ -951,7 +938,7 @@ impl ClaudeRunner {
             base_env,
             probe: os_sandbox_probe(),
             extras: None,
-            tries: Vec::new(),
+            tries: TryTable::new(),
         }
     }
 
@@ -1186,7 +1173,7 @@ impl ClaudeRunner {
             }
         })?;
         let record = process.record();
-        self.tries.push((
+        self.tries.push(
             Try {
                 run: run.to_string(),
                 key: key.clone(),
@@ -1198,74 +1185,29 @@ impl ClaudeRunner {
                 policy: policy_start,
             },
             process,
-        ));
+        );
         Ok(record)
     }
 
     /// The tries that ended since the last call, and those the time cap stopped.
     pub fn poll(&mut self) -> Vec<Finish> {
-        let mut ended: Vec<(Try, NodeProcess, Exit)> = Vec::new();
-        let mut index = 0;
-        while index < self.tries.len() {
-            let (entry, process) = &mut self.tries[index];
-            let timed_out = entry.started.elapsed() >= entry.node.caps.max_time;
-            if !process.has_exited() && !timed_out {
-                index += 1;
-                continue;
-            }
-            let (entry, mut process) = self.tries.remove(index);
-            let exit = if process.has_exited() {
-                match process.child().try_status() {
-                    Ok(Some(status)) => status.code().map_or(Exit::Abnormal, Exit::Code),
-                    _ => Exit::Abnormal,
-                }
-            } else {
-                Exit::TimedOut
-            };
-            ended.push((entry, process, exit));
-        }
-        // One shared stop for the timed-out tries and for the exited ones whose group still has a
-        // live member (background children must not outlive the node). A group with no live
-        // member is left alone: its id may be reused.
-        let mut stopping: Vec<NodeProcess> = Vec::new();
-        let mut done: Vec<(Try, Exit)> = Vec::new();
-        for (entry, process, exit) in ended {
-            if exit == Exit::TimedOut || group_alive(process.record().pid) {
-                stopping.push(process);
-            }
-            done.push((entry, exit));
-        }
-        stop_all(&mut stopping);
-        done.into_iter()
-            .map(|(entry, exit)| self.finish(entry, exit))
-            .collect()
+        let cli = &self.cli;
+        self.tries.poll(
+            Instant::now(),
+            |entry, exit| Self::finish(cli, entry, exit),
+            |entry, now| now.saturating_duration_since(entry.started) >= entry.node.caps.max_time,
+        )
     }
 
     /// Stops these tries (one shared grace period); they are never reported by
     /// [`ClaudeRunner::poll`].
     pub fn stop(&mut self, tries: &[TryRef]) {
-        let (stopped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tries)
-            .into_iter()
-            .partition(|(entry, _)| {
-                tries
-                    .iter()
-                    .any(|t| t.run == entry.run && t.key == entry.key)
-            });
-        self.tries = kept;
-        let mut processes: Vec<NodeProcess> = Vec::new();
-        let mut confined = Vec::new();
-        for (entry, process) in stopped {
-            processes.push(process);
-            confined.extend(
-                entry
-                    .confined
-                    .map(|running| (entry.key, entry.node.try_dir, running)),
-            );
-        }
-        stop_all(&mut processes);
         // The process groups are gone: the work of each stopped try is imported all the same.
-        for (key, try_dir, running) in confined {
-            let settled = running.settle(&key, &output_files(&try_dir));
+        for entry in self.tries.stop(tries) {
+            let Some(running) = entry.confined else {
+                continue;
+            };
+            let settled = running.settle(&entry.key, &output_files(&entry.node.try_dir));
             if let Some(failure) = settled.failure {
                 log::error!(
                     "workflows: the git of a stopped agent step: {}",
@@ -1277,27 +1219,20 @@ impl ClaudeRunner {
 
     /// The tries in flight.
     pub fn in_flight(&self) -> Vec<TryRef> {
-        self.tries
-            .iter()
-            .map(|(entry, _)| TryRef {
-                run: entry.run.clone(),
-                key: entry.key.clone(),
-            })
-            .collect()
+        self.tries.in_flight()
     }
 
-    fn finish(&self, mut entry: Try, exit: Exit) -> Finish {
+    fn finish(cli: &ClaudeCli, mut entry: Try, exit: Exit) -> Finish {
         let settled = entry
             .confined
             .take()
             .map(|running| running.settle(&entry.key, &output_files(&entry.node.try_dir)))
             .unwrap_or_default();
-        let mut classified = classify(
+        let mut classified = AgentCli::classify(
+            cli,
             &entry.key,
             &entry.node,
-            &self.cli.command,
-            self.cli.has_flag("--max-budget-usd"),
-            &read_stream(&entry.node.try_dir.join(STREAM_FILE)),
+            &cli.scan_stream(&entry.node.try_dir.join(STREAM_FILE)),
             &read_tail(&entry.node.try_dir.join(STDERR_FILE), STDERR_TAIL),
             exit,
         );
