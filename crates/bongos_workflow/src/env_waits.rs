@@ -1,7 +1,7 @@
 //! The seams of environment waits (feature 53, D3) and the engine's side of them.
 //!
 //! While `unattended_runs.enabled` is on, a node whose try fails with an environment failure
-//! waits instead of failing or being retried ([`crate::runtime::Runtime::record_env_waits`]).
+//! waits instead of failing or being retried (`crate::runtime::Runtime::record_env_waits`).
 //! Another crate fills two seams here, neither of which names a type of its own:
 //! - [`EnvironmentProbes`]: what is done about each wait ([`EnvironmentProbe::action_for`]) and
 //!   whether the environment is fine again ([`EnvironmentProbe::recheck`]). With none set every

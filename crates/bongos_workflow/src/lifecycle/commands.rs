@@ -148,6 +148,7 @@ impl<R: Runner> Lifecycle<R> {
     /// not count against `retries`; completed keys are not rerun. A resume is a person clearing
     /// every environment wait of the run. A run its judge halted is refused: only a person
     /// passes a judge's halt ([`Self::resume_as`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resume(&mut self, run: &str) -> Result<(), Refusal> {
         self.resume_as(run, None)
     }
@@ -511,6 +512,7 @@ impl<R: Runner> Lifecycle<R> {
 
     /// The prompt the next try of `key` gets from `base`: when the last decision on its gate was
     /// a revision, the comment and the previous result follow under "Revision requested:".
+    #[cfg(any(test, feature = "test-support"))]
     pub fn prompt_for(&self, run: &str, key: &NodeKey, base: &str) -> String {
         match self.state(run) {
             Some(state) => prompt_with_revision(&state, key, base),

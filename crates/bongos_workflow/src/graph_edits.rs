@@ -2,7 +2,7 @@
 //!
 //! A node may return `graph_edits` output fields. At the node's end, after its typed result is
 //! validated and before the scheduler routes on it, the runtime holds the key
-//! ([`crate::runtime::Runtime::take_graph_edit_submissions`]): the try stays running, holds no
+//! (`crate::runtime::Runtime::take_graph_edit_submissions`): the try stays running, holds no
 //! session slot and shows "landing graph edits" in the run view, while the engine hands each
 //! field, one at a time, to the [`GraphEditSink`] set here. The sink makes the change and lands it
 //! through the project repository; its [`GraphEditReceipt`] ends the hold. On `Landed` the
@@ -332,7 +332,7 @@ pub fn rebalance_verified(definition: &Definition, state: &RunState) -> Option<V
 
 /// The line a run waiting at its end shows while its graph edits land: the graph edits source's
 /// status of its last key, when that says how the landing waits.
-pub fn run_end_line<R: crate::runtime::Runner>(
+pub(crate) fn run_end_line<R: crate::runtime::Runner>(
     lifecycle: &crate::lifecycle::Lifecycle<R>,
     run: &str,
     cx: &App,

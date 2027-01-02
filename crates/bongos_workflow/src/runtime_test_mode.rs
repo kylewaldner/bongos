@@ -1,6 +1,6 @@
 //! Test mode and scripted agent nodes in the runtime.
 //!
-//! A test-mode run ([`Runtime::set_test_mode`], else its binding's facts) refuses everything that
+//! A test-mode run (`Runtime::set_test_mode`, else its binding's facts) refuses everything that
 //! would leave the machine and records each refusal as `TestModeRefused` in its log:
 //! - a `merge` program node merges nothing: its try succeeds with `{ result = "merged",
 //!   bongos_test_mode = true }` and the graph goes on (`merge`); the marker is an engine-owned
@@ -19,10 +19,10 @@
 //!   test-mode rules loaded no command wait runs (`no-test-mode-rules`);
 //! - a program node's network denial is recorded (`network`) and still fails the node;
 //! - each call the test-mode tool-call rules refused in an agent step is recorded under the
-//!   rule's id ([`Runtime::set_test_mode_rules`]);
+//!   rule's id (`Runtime::set_test_mode_rules`);
 //! - a `graph_edits` field is refused (`graph-edits`) and fails the try: a test run lands nothing.
 //!
-//! Scripted nodes ([`Runtime::set_script`]): a try of an agent node with a script finishes at
+//! Scripted nodes (`Runtime::set_script`): a try of an agent node with a script finishes at
 //! once with the script's next result, checked against the node's output, and runs no process,
 //! so it holds no session slot. A node with no result left fails `node output invalid`. Agent
 //! nodes with no script run as any other, but in a test-mode run with no test-mode rules loaded

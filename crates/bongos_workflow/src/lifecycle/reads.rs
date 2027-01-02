@@ -191,6 +191,7 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// Whether `run` is one another process drives, shown here from its records.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_observed(&self, run: &str) -> bool {
         self.observed_run(run).is_some()
     }

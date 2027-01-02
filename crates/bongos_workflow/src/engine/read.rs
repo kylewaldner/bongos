@@ -54,7 +54,7 @@ impl WorkflowEngine {
     }
 
     /// Offers every spreading fan-out to `placement` from now on
-    /// ([`crate::runtime::Runtime::set_fan_placement`]).
+    /// (`crate::runtime::Runtime::set_fan_placement`).
     pub fn install_fan_placement(&self, placement: Box<dyn FanPlacement>) {
         self.lifecycle().runtime_mut().set_fan_placement(placement);
     }

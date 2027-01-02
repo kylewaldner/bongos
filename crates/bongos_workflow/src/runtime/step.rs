@@ -7,6 +7,7 @@ impl<R: Runner> Runtime<R> {
     /// are free, and carries out what [`scheduler::step`] gives each executing run, until nothing
     /// changes. Whether anything changed. With no app to freeze in, a fan with a node running a
     /// detached built-in stays here ([`fan_placement::freeze_without_app`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn tick(&mut self) -> bool {
         let detached = self.detached_programs.clone();
         self.tick_with(&mut fan_placement::freeze_without_app(&detached))

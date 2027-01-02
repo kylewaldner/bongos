@@ -21,6 +21,7 @@ impl<R: Runner> Runtime<R> {
         self.rules = rules;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn unattended_rules(&self) -> &UnattendedRules {
         &self.rules
     }
@@ -188,6 +189,7 @@ impl<R: Runner> Runtime<R> {
     /// `PrereqWaitCleared` with `text`, after which the key resumes its session told `text` (or
     /// reruns with it under "Prerequisite reached:"), and queues the run. Refused when there is
     /// no such wait, so a second clear never reruns the key twice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn clear_prereq_wait(
         &mut self,
         id: &str,
@@ -350,6 +352,7 @@ impl<R: Runner> Runtime<R> {
 
     /// The wait of run `id` at `key`, with how many waits that key started (what tells this wait
     /// from a later one of the same key); `None` when it has none.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn env_wait(&self, id: &str, key: &WaitKey) -> Option<(EnvWait, u32)> {
         let state = self.state(id)?;
         let wait = state.env_waits.get(key)?.clone();
@@ -362,6 +365,7 @@ impl<R: Runner> Runtime<R> {
     /// results. With `count`, only the wait that was the key's `count`-th (a recheck of an
     /// earlier wait clears nothing). Refused when there is no such wait, so a second clear of one
     /// wait never reruns the key twice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn clear_wait(
         &mut self,
         id: &str,

@@ -1,7 +1,7 @@
 //! The engine runtime (feature 20, D12): the run loop over [`scheduler::step`], the run, session
 //! and branch limits, the Queued state, halt, cancel, quit and the load after a relaunch.
 //!
-//! The runtime owns the live runs, each with its open `events.jsonl` (D5). [`Runtime::tick`] takes
+//! The runtime owns the live runs, each with its open `events.jsonl` (D5). `Runtime::tick` takes
 //! the finished tries from the [`Runner`], appends them, then asks [`scheduler::step`] what each
 //! executing run does next and carries it out, appending one event per command, until nothing
 //! changes. The run state is never kept apart from the log: it is [`replay`] of the events.
@@ -10,7 +10,7 @@
 //! - Runs: at most `max_concurrent_runs` hand-started runs execute at once. The rest wait Queued
 //!   in start order (a `Queued` event) and start when a slot frees. A lane's or a landing check's
 //!   run is not counted and never waits for a slot ([`StartedBy::counts_toward_run_limit`]). A run
-//!   held back ([`Runtime::hold_back`], a definition at its `instances`) waits Queued until it is
+//!   held back (`Runtime::hold_back`, a definition at its `instances`) waits Queued until it is
 //!   let start. A run holds its slot while it has a process
 //!   running or something to do now; gates, sleeping polls and Queued nodes hold no slot (D12), so
 //!   a run whose only live work waits on those is parked and frees its slot. A parked run that has
@@ -29,10 +29,10 @@
 //! engine lands each field through the graph edit sink ([`crate::graph_edits`]); its finish is
 //! appended once every field landed, or it fails `GraphEditRefused`. A run that lands at its end
 //! only stages each field (`GraphEditsStaged`); at its succeeded end the engine appends `Ending`
-//! ([`Runtime::begin_ending`]) and lands them before it settles. Such a run stays held, never
+//! (`Runtime::begin_ending`) and lands them before it settles. Such a run stays held, never
 //! queued: a quit does not interrupt it, and a load offers it to the engine again
-//! ([`Runtime::take_settling`]) instead of queueing it.
-//! Admission ([`NodeAdmission`], set with [`Runtime::set_admission`]): every start of a key asks
+//! (`Runtime::take_settling`) instead of queueing it.
+//! Admission ([`NodeAdmission`], set with `Runtime::set_admission`): every start of a key asks
 //! it first. `Go` starts it; `Wait` appends nothing, keeps the key in the run's `pool_waiting` (no
 //! session slot, and a run with nothing else to do now is parked) and asks again at its next start
 //! command, so a waiting key never has a `NodeStarted` and its try's time cap begins with its
@@ -44,16 +44,16 @@
 //! polled and stopped through that built-in instead of the [`Runner`]; it is recorded with pid 0.
 //!
 //! Halt and cancel stop the run's processes through [`Runner::stop`], within 5 s (D12). Quit stops
-//! every process and appends `Interrupted` with the keys in flight. [`Runtime::load`] never resumes
+//! every process and appends `Interrupted` with the keys in flight. `Runtime::load` never resumes
 //! a run by itself: it stops processes a crash left behind (only those whose pid and start time
 //! both match the record), marks a run with a started key and no finish interrupted, lets each
 //! built-in clean up after its interrupted keys ([`BuiltinNode::recover`]), and gives an
 //! interrupted, halted, ended, cancelled or held run no command until Kyle acts.
 //!
-//! Drain and hand-over: [`Runtime::drain`] starts no new node in any run and resolves once no
+//! Drain and hand-over: `Runtime::drain` starts no new node in any run and resolves once no
 //! node process runs (gates and sleeping polls hold none; a checks key whose check was stopped
-//! counts as parked once [`Runtime::checks_drained`] recorded it). [`Runtime::hand_over`] then
-//! appends `HandedOver` to every live run and [`Runtime::unload`] drops runs without writing.
+//! counts as parked once `Runtime::checks_drained` recorded it). `Runtime::hand_over` then
+//! appends `HandedOver` to every live run and `Runtime::unload` drops runs without writing.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -405,7 +405,7 @@ pub struct NodeStart<'a> {
 }
 
 /// A process a check of a run's success end asks the runtime to run
-/// ([`Runtime::request_process`]): what to run, where, and with what added to its environment.
+/// (`Runtime::request_process`): what to run, where, and with what added to its environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessRequest {
     pub program: String,
@@ -674,7 +674,7 @@ impl RuntimeError {
 /// Why a built-in's start gate takes no edit and no revision.
 pub const START_GATE_AS_IS: &str = "This step asks about an exact text: approve it as is, or cancel it and start a new run to change the text.";
 
-/// How the engine settles a run the scheduler would end succeeded ([`Runtime::hold_success`]).
+/// How the engine settles a run the scheduler would end succeeded (`Runtime::hold_success`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Settlement {
     /// End it succeeded.
@@ -693,96 +693,11 @@ pub enum Settlement {
     EnvWait(EnvWait),
 }
 
-/// The live runs and the loop that drives them.
-pub struct Runtime<R: Runner> {
-    limits: Limits,
-    runner: R,
-    /// In start order: that is the queue order and the order runs are stepped.
-    runs: Vec<LiveRun>,
-    /// Queued runs, oldest first.
-    queue: VecDeque<String>,
-    /// Set by [`Runtime::quit`]: nothing starts after it.
-    quitting: bool,
-    /// Whether a succeeded end waits for the engine ([`Runtime::hold_success`]).
-    hold_success: bool,
-    /// Runs whose succeeded end waits for [`Runtime::settle`], oldest first, not yet taken.
-    settling: Vec<String>,
-    /// The built-in program nodes, run instead of through `runner`.
-    builtins: BuiltinNodes,
-    /// Queued runs not admitted until let start ([`Runtime::hold_back`]).
-    held_back: BTreeSet<String>,
-    /// Run slots taken by a person's test cases, which run in a bench's own runtime.
-    case_slots: usize,
-    /// Set by [`Runtime::drain`], cleared by [`Runtime::undrain`]: no node starts.
-    draining: bool,
-    /// The drains waiting for no node process to run.
-    drain_waiters: Vec<oneshot::Sender<()>>,
-    /// The grants of the live runs, per run and scope, in memory only.
-    consents: Arc<dyn RunConsentStore>,
-    /// Whether a graph edit sink is set ([`Runtime::set_graph_edits`]); without one a try
-    /// returning a `graph_edits` field fails.
-    graph_edits: bool,
-    /// The graph edit fields of held tries, not yet taken by the engine, in order.
-    graph_submissions: Vec<GraphEditSubmission>,
-    /// What decides whether a key may start now ([`Runtime::set_admission`]); every start goes
-    /// with none.
-    admission: Option<Box<dyn NodeAdmission>>,
-    /// Whether environment failures wait instead of failing or being retried
-    /// (`unattended_runs.enabled`, [`Runtime::set_env_waits`]).
-    env_waits: bool,
-    /// Whether a start asks the start gates first ([`Runtime::set_start_gates`]); only while
-    /// environment waits are on.
-    gated: bool,
-    /// The start gates' questions and answers ([`StartGateQueue`]).
-    start_gates: StartGateQueue,
-    /// What the engine does with questions, decisions and stops while environment waits are on
-    /// ([`Runtime::set_unattended_rules`]).
-    rules: UnattendedRules,
-    /// The tool-call rules a test-mode run's agent steps get besides their own
-    /// ([`Runtime::set_test_mode_rules`]): their refusals are recorded as `TestModeRefused`, and
-    /// a `command` wait of a test-mode run that one refuses never runs.
-    test_mode_rules: Vec<bongos_unattended_model::policy::Rule>,
-    /// Where a node's gate reads the project's `[[gates]]` rules when it opens
-    /// ([`Runtime::set_gate_rules`]); with none every gate asks.
-    gate_rules: Option<Box<dyn GateRuleSource>>,
-    /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
-    /// spread is kept here and runs as a plain fan-out.
-    fan_placement: Option<Box<dyn FanPlacement>>,
-    /// The runs the placement was told to give up (once each, whichever way the run ended).
-    placement_released: BTreeSet<String>,
-    /// The runs loaded from disk whose placed fans the placement has not been offered yet.
-    to_adopt: Vec<String>,
-    /// The runs whose placement gave their task back ([`Runtime::given_back`]), until their
-    /// cancel ends them as given back.
-    given_back: BTreeMap<String, GivenBack>,
-    /// The spreads whose placement answered [`Placed::Wait`]: not offered again until the next
-    /// tick, by run and fan.
-    spread_waits: BTreeSet<(String, NodeKey)>,
-    /// The spreads waiting for their placement since an earlier answer, until another answer
-    /// or their run's cancel: a wait is logged once, on the change into waiting.
-    spread_waiting: BTreeSet<(String, NodeKey)>,
-    /// How many waits were logged.
-    #[cfg(test)]
-    waits_logged: usize,
-    /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
-    /// be placed, and a branch of it run here reads a frozen document.
-    fan_out_checks: bool,
-    /// The programs registered as detached built-ins ([`Runtime::set_detached_programs`]): a
-    /// [`Runtime::tick`] with no freeze keeps a fan with such a node here.
-    detached_programs: BTreeSet<String>,
-    /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
-    /// process only: a crash before the finish is appended leaves the key placed, and the
-    /// placement's news after the restart adopts it again.
-    /// A key returned unfinished loses its entry, so a later placement of it adopts afresh.
-    adopting: BTreeMap<(String, NodeKey), PendingAdoption>,
-    /// The adoptions that ended, not yet appended as finishes, in order, by run, key and id.
-    adopted: Vec<(String, NodeKey, u64, Result<Value, String>)>,
-    /// The id the next pending adoption gets.
-    next_adoption: u64,
-    /// The files the hosted branch of a placed key reported, by run and key, from its finish's
-    /// news until that finish is appended (a finish held for its graph edits keeps them).
-    placed_files: BTreeMap<(String, NodeKey), Vec<FinishedFile>>,
-}
+mod runtime_type;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use runtime_type::Runtime;
+#[cfg(any(test, feature = "test-support"))]
+pub use runtime_type::Runtime;
 
 /// A run's give-back its placement asked for ([`FanNews::GiveBack`], [`Placed::GiveBack`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -817,7 +732,7 @@ struct PendingAdoption {
 }
 
 /// A bundle the engine adopts through the detached built-in of `program`
-/// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]), then reports with [`Runtime::adopted`].
+/// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]), then reports with `Runtime::adopted`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adoption {
     pub run: String,
@@ -825,7 +740,7 @@ pub struct Adoption {
     /// The `use` of the key's node; `None` when it has none (adopting it fails).
     pub program: Option<String>,
     pub bundle: String,
-    /// Which adoption of the key it is; [`Runtime::adopted`] is told it back.
+    /// Which adoption of the key it is; `Runtime::adopted` is told it back.
     pub id: u64,
 }
 
@@ -1040,6 +955,7 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Whether an admission is set.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_admission(&self) -> bool {
         self.admission.is_some()
     }
@@ -1088,11 +1004,13 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// The store of the grants to run without the OS sandbox.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn consents(&self) -> &Arc<dyn RunConsentStore> {
         &self.consents
     }
 
     /// Keeps the grants in `store` from now on; the grants of the old store are not carried over.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_consents(&mut self, store: Arc<dyn RunConsentStore>) {
         self.consents = store;
     }
@@ -1218,6 +1136,7 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Whether a drain is in force.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_draining(&self) -> bool {
         self.draining
     }
@@ -1252,6 +1171,7 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Appends `HandedOver { to_pid }` to every loaded run that is not over, once each.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hand_over(&mut self, to_pid: u32) {
         for run in &mut self.runs {
             if !run.state().is_over() {
@@ -1324,6 +1244,7 @@ impl<R: Runner> Runtime<R> {
         self.builtins = builtins;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn builtins(&self) -> &BuiltinNodes {
         &self.builtins
     }
@@ -1344,6 +1265,7 @@ impl<R: Runner> Runtime<R> {
 
     /// Ends or holds a run taken with [`Runtime::take_settling`]. Refused when the run is over
     /// (cancelled meanwhile, say) or the scheduler would no longer end it succeeded.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn settle(&mut self, id: &str, settlement: Settlement) -> Result<(), RuntimeError> {
         self.settle_noted(id, settlement, None)
     }
@@ -1425,10 +1347,12 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn runner(&self) -> &R {
         &self.runner
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn runner_mut(&mut self) -> &mut R {
         &mut self.runner
     }
@@ -1488,6 +1412,7 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// The ids of the loaded runs, in start order.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run_ids(&self) -> Vec<String> {
         self.runs.iter().map(|run| run.id.clone()).collect()
     }

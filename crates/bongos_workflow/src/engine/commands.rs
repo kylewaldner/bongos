@@ -342,7 +342,7 @@ impl WorkflowEngine {
         self.lifecycle().refuse_unattested(run, key, attested)
     }
 
-    /// Answers `run`'s pending ask to run without the OS sandbox ([`Lifecycle::answer_unsandboxed`]):
+    /// Answers `run`'s pending ask to run without the OS sandbox (`Lifecycle::answer_unsandboxed`):
     /// `allowed` lets every program and wait of the run go without it for the rest of the run in
     /// this process; otherwise its held keys fail `refused: no OS sandbox`. `by` is who answered.
     pub fn answer_unsandboxed(
@@ -404,7 +404,7 @@ impl WorkflowEngine {
     }
 
     /// `workflow: clear finished`, the part that needs no question: the runs that ended succeeded
-    /// or were cancelled leave the Runs panel ([`Lifecycle::clear_finished`]). The runs on disk
+    /// or were cancelled leave the Runs panel (`Lifecycle::clear_finished`). The runs on disk
     /// are loaded first when they are not yet; the panel and the live-modes registry are told.
     pub fn clear_finished(&self, cx: &mut App) -> ClearOutcome {
         self.load_runs_once(cx);
@@ -503,7 +503,7 @@ impl WorkflowEngine {
     }
 
     /// Starts no new node in any run until [`Self::undrain`]; resolves once no node process runs
-    /// ([`crate::runtime::Runtime::drain`]).
+    /// (`crate::runtime::Runtime::drain`).
     pub fn drain(&self) -> futures::channel::oneshot::Receiver<()> {
         self.lifecycle().runtime_mut().drain()
     }
@@ -514,7 +514,7 @@ impl WorkflowEngine {
     }
 
     /// Records that a drain stopped the check of checks key `key` of `run`
-    /// ([`crate::runtime::Runtime::checks_drained`]): the key counts as parked, and the run starts
+    /// (`crate::runtime::Runtime::checks_drained`): the key counts as parked, and the run starts
     /// it again from its checkpoint, with no person, wherever it is loaded next.
     pub fn checks_drained(&self, run: &str, key: &NodeKey, cx: &mut App) -> Result<(), String> {
         let recorded = self
@@ -551,7 +551,7 @@ impl WorkflowEngine {
     }
 
     /// While `on`, no run starts or restarts under `files` (a project's files): its writer moves
-    /// to another process ([`Lifecycle::refuse_starts_under`]).
+    /// to another process (`Lifecycle::refuse_starts_under`).
     pub fn refuse_starts_under(&self, files: &Path, on: bool) {
         self.lifecycle().refuse_starts_under(files, on);
     }

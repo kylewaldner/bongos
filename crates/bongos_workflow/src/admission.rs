@@ -2,7 +2,7 @@
 //! starts (the pools feature), and the check that keeps a node's `needs` from being silently
 //! ignored while nothing reads it.
 //!
-//! - [`NodeAdmission`] is asked before every start of a key ([`crate::runtime::Runtime`]): `Go`
+//! - [`NodeAdmission`] is asked before every start of a key (`crate::runtime::Runtime`): `Go`
 //!   starts it as before, `Wait` appends nothing (the key holds no session slot, and the run is
 //!   parked when nothing else of it can go on), `Refused` fails the try like a runner's start
 //!   failure, with [`FailureReason::PoolRefused`](bongos_workflow_model::FailureReason). With no
