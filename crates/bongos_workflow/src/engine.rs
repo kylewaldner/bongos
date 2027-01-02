@@ -78,6 +78,7 @@ use crate::worktrees::{Git, RunWorktree, TaskCheckout};
 mod checks;
 mod commands;
 mod landing;
+mod read;
 mod settle;
 mod start;
 
@@ -1331,7 +1332,7 @@ impl WorkflowEngine {
     /// The live runs. Never held across a call into the live-modes registry, whose `workflows`
     /// source locks it too.
     pub fn lifecycle(&self) -> MutexGuard<'_, Lifecycle<EngineRunner>> {
-        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lock_runs()
     }
 
     /// Awaits the start preflights of a run the lifecycle holds for them, then lets it start (its
