@@ -63,9 +63,11 @@ fn an_open_gate_shows_needs_you_beside_its_attention_in_the_row_and_the_view(
     );
     assert_eq!(arrival.chain, None);
 
-    let plain_row = RunRow::of(&engine.lifecycle(), &run).unwrap();
+    let plain_row = engine.read(|view| RunRow::of(view, &run)).unwrap();
     let plain_wait = plain_row.env_wait.expect("a gate is a wait");
-    let row = RunRow::of_with(&engine.lifecycle(), &run, Some(&arrival)).unwrap();
+    let row = engine
+        .read(|view| RunRow::of_with(view, &run, Some(&arrival)))
+        .unwrap();
     let wait = row.env_wait.clone().unwrap();
     assert_eq!(
         wait,
@@ -90,14 +92,16 @@ fn with_no_verdict_the_row_and_the_view_are_unchanged(cx: &mut TestAppContext) {
     let engine = engine_of(&world, cx);
     let run = start(&engine, &world, "gated", cx);
 
-    let rows = RunRow::all(&engine.lifecycle());
+    let rows = engine.read(RunRow::all);
     assert_eq!(
-        RunRow::all_with(&engine.lifecycle(), &|_| None),
+        engine.read(|view| RunRow::all_with(view, &|_| None)),
         rows,
         "a source with no verdict leaves every row as it was"
     );
     assert_eq!(
-        RunRow::of_with(&engine.lifecycle(), &run, None).unwrap(),
+        engine
+            .read(|view| RunRow::of_with(view, &run, None))
+            .unwrap(),
         rows[0]
     );
     assert_eq!(
@@ -125,11 +129,10 @@ fn with_the_setting_off_the_graph_is_not_consulted_and_nothing_changes(cx: &mut 
         None
     );
 
-    let plain = RunRow::all(&engine.lifecycle());
+    let plain = engine.read(RunRow::all);
     let with_graph = cx.update(|cx| {
-        RunRow::all_with(&engine.lifecycle(), &|run| {
-            crate::wait_arrival::read(&engine, run, cx)
-        })
+        engine
+            .read(|view| RunRow::all_with(view, &|run| crate::wait_arrival::read(&engine, run, cx)))
     });
     assert_eq!(with_graph, plain);
 }

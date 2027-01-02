@@ -69,9 +69,11 @@ fn enabling_by_default_starts_nothing_and_changes_no_task(cx: &mut TestAppContex
     cx.update(|cx| linked.engine.publish(cx));
     cx.run_until_parked();
     {
-        let lifecycle = linked.engine.lifecycle();
-        assert!(lifecycle.all_runs().is_empty(), "no run exists");
-        assert!(RunRow::all(&lifecycle).is_empty());
+        assert!(
+            linked.engine.read(|view| view.all_runs()).is_empty(),
+            "no run exists"
+        );
+        assert!(linked.engine.read(RunRow::all).is_empty());
     }
     {
         let runner = linked.runner.lock().unwrap();

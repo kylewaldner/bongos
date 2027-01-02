@@ -167,13 +167,13 @@ fn observe_runs_shows_the_runs_another_process_writes_without_touching_them() {
         Some(attempt_dir(&run_dir_of(&world, &run), 1))
     );
     drop(shown);
-    let rows = crate::runs_panel::RunRow::all(&client);
+    let rows = crate::runs_panel::RunRow::all_in(&client);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].run, run);
     assert_eq!(rows[0].status, RunStatus::Running);
     assert_eq!(rows[0].nodes, vec!["work".to_string()]);
     assert_eq!(
-        crate::status_item::Summary::of(&client).running,
+        crate::status_item::Summary::of_in(&client).running,
         vec!["work".to_string()]
     );
     assert!(crate::gates::needs_you(&client).is_empty());
@@ -201,7 +201,7 @@ fn observe_runs_shows_the_runs_another_process_writes_without_touching_them() {
     let needs = crate::gates::needs_you(&client);
     assert_eq!(needs.len(), 1, "{needs:?}");
     assert_eq!(needs[0].task_id, LEAF);
-    assert_eq!(crate::status_item::Summary::of(&client).needing, 1);
+    assert_eq!(crate::status_item::Summary::of_in(&client).needing, 1);
     assert!(client.take_events().is_empty());
 
     // A cleared run is no longer shown, and neither is any once the project is not another's.

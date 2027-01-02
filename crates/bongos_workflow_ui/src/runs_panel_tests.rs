@@ -54,7 +54,7 @@ fn start_task(
 }
 
 fn rows_of(engine: &WorkflowEngine) -> Vec<RunRow> {
-    RunRow::all(&engine.lifecycle())
+    engine.read(RunRow::all)
 }
 
 #[gpui::test]

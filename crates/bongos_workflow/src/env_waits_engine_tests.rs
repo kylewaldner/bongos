@@ -81,7 +81,7 @@ fn with_no_probe_the_wait_is_ask_and_only_a_persons_resume_clears_it(cx: &mut Te
         1,
         "not retried"
     );
-    let row = RunRow::of(&linked.engine.lifecycle(), &run).unwrap();
+    let row = linked.engine.read(|view| RunRow::of(view, &run)).unwrap();
     assert_eq!(
         row.status_text(),
         "Waiting on environment: disk below floor, work: scripted failure"
