@@ -208,6 +208,7 @@ fn run(
         history,
         tip,
         base,
+        changed: None,
     });
     assert_eq!(outcome.pin_commit, "pin");
     outcome.tests.into_iter().map(|t| t.verdict).collect()
@@ -231,6 +232,66 @@ fn outcome_of(verdicts: Vec<TestVerdict>) -> crate::flaky::FlakyOutcome {
             .collect(),
         skipped: None,
     }
+}
+
+#[test]
+fn a_first_time_test_in_the_branch_diff_is_unclassified() {
+    let registry = registry(&[]);
+    let failing = keys(&["billing::invoice::totals", "other::thing::works"]);
+    let policy = FlakyPolicy::PORTABLE;
+    let tip: Tip = failing
+        .iter()
+        .map(|k| (k.clone(), passes(&["t1", "t2", "t3"])))
+        .collect();
+    let base: Base = failing
+        .iter()
+        .map(|k| (k.clone(), Ok(passes(&["b1", "b2", "b3"]))))
+        .collect();
+    let changed = keys(&["crates/x/src/billing/invoice.rs"]);
+    let outcome = classify(ClassifyInput {
+        check: "unit",
+        pin_commit: "pin",
+        failing: &failing,
+        registry: &registry,
+        policy: &policy,
+        history: &BTreeMap::new(),
+        tip: &tip,
+        base: &base,
+        changed: Some(&changed),
+    });
+    assert_eq!(
+        outcome.tests[0].verdict,
+        TestVerdict::Unclassified {
+            why: crate::flaky::CHANGED_BY_BRANCH.to_string()
+        }
+    );
+    assert!(matches!(
+        outcome.tests[1].verdict,
+        TestVerdict::FirstTime { .. }
+    ));
+}
+
+#[test]
+fn changed_by_branch_matches_the_module_file() {
+    use crate::flaky::changed_by_branch;
+    let crate_file = keys(&["crates/x/src/billing/invoice.rs"]);
+    assert!(changed_by_branch("billing::invoice::totals", &crate_file));
+    assert!(changed_by_branch("billing::invoice", &crate_file));
+    assert!(changed_by_branch(
+        "billing::invoice::tests::totals",
+        &crate_file
+    ));
+    assert!(!changed_by_branch(
+        "billing::receipt::tests::totals",
+        &crate_file
+    ));
+    assert!(!changed_by_branch("billing::receipt::totals", &crate_file));
+    let tests_file = keys(&["crates/bongos_checks/src/flaky_run_tests.rs"]);
+    assert!(changed_by_branch("flaky_run_tests::foo", &tests_file));
+    assert!(!changed_by_branch("flaky_run::foo", &tests_file));
+    let mod_file = keys(&["src/billing/mod.rs"]);
+    assert!(changed_by_branch("billing::works", &mod_file));
+    assert!(!changed_by_branch("billing::works", &[]));
 }
 
 #[test]
@@ -272,6 +333,7 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
         history: &BTreeMap::new(),
         tip: &tip,
         base: &base,
+        changed: None,
     });
     assert_eq!(
         named.tests[0].signature,
@@ -330,6 +392,126 @@ fn a_failed_tip_rerun_is_a_regression_for_registered_and_new_tests() {
     let outcome = outcome_of(verdicts);
     assert!(outcome.blocks_accepting());
     assert!(!outcome.clears(&keys(&["k0"])));
+}
+
+#[test]
+fn a_tip_failure_is_also_rerun_at_the_base_until_a_base_rerun_does_not_fail() {
+    let registry = registry(&["a"]);
+    let failing = keys(&["a", "new"]);
+    let tip: Tip = failing
+        .iter()
+        .map(|k| (k.clone(), vec![rerun("t1", RerunResult::Fail)]))
+        .collect();
+    let plan = |base: BTreeMap<String, Vec<Rerun>>| {
+        plan_reruns(&PlanInput {
+            check: "unit",
+            failing: &failing,
+            registry: &registry,
+            policy: &FlakyPolicy::PORTABLE,
+            history: &BTreeMap::new(),
+            tip: &tip,
+            base: &base,
+        })
+    };
+    let fresh = plan(BTreeMap::new());
+    assert_eq!(fresh["a"], RerunPlan { tip: 0, base: 3 });
+    assert_eq!(fresh["new"], RerunPlan { tip: 0, base: 3 });
+    let later = plan(BTreeMap::from([
+        ("a".to_string(), vec![rerun("b1", RerunResult::Fail)]),
+        ("new".to_string(), passes(&["b1"])),
+    ]));
+    assert_eq!(later["a"], RerunPlan { tip: 0, base: 2 });
+    assert_eq!(
+        later["new"],
+        RerunPlan { tip: 0, base: 0 },
+        "a base pass decides"
+    );
+}
+
+#[test]
+fn a_tip_failure_failing_at_every_base_rerun_fails_at_base_and_clears() {
+    let registry = registry(&["a"]);
+    let failing = keys(&["a", "new"]);
+    let tip: Tip = failing
+        .iter()
+        .map(|k| (k.clone(), vec![rerun("t1", RerunResult::Fail)]))
+        .collect();
+    let fails = vec![
+        rerun("b1", RerunResult::Fail),
+        rerun("b2", RerunResult::Fail),
+        rerun("b3", RerunResult::Fail),
+    ];
+    let base: Base = failing
+        .iter()
+        .map(|k| (k.clone(), Ok(fails.clone())))
+        .collect();
+    let outcome = classify(ClassifyInput {
+        check: "unit",
+        pin_commit: "pin",
+        failing: &failing,
+        registry: &registry,
+        policy: &FlakyPolicy::PORTABLE,
+        history: &BTreeMap::new(),
+        tip: &tip,
+        base: &base,
+        changed: None,
+    });
+    let at_base = TestVerdict::FailsAtBase {
+        tip: keys(&["t1"]),
+        base: keys(&["b1", "b2", "b3"]),
+    };
+    let verdicts: Vec<TestVerdict> = outcome.tests.iter().map(|t| t.verdict.clone()).collect();
+    assert_eq!(verdicts, vec![at_base.clone(), at_base]);
+    assert!(outcome.clears(&failing));
+    assert!(!outcome.blocks_accepting());
+    assert_eq!(outcome.note(), "pass, 2 flaky (fails at base)");
+}
+
+#[test]
+fn a_tip_failure_that_passes_or_cannot_run_at_the_base_blocks() {
+    let registry = Registry::default();
+    let failing = keys(&["passes", "budget", "unsure"]);
+    let tip: Tip = failing
+        .iter()
+        .map(|k| (k.clone(), vec![rerun("t1", RerunResult::Fail)]))
+        .collect();
+    let base: Base = BTreeMap::from([
+        (
+            "passes".to_string(),
+            Ok(vec![
+                rerun("b1", RerunResult::Fail),
+                rerun("b2", RerunResult::Pass),
+            ]),
+        ),
+        ("budget".to_string(), Err("base budget reached".to_string())),
+        (
+            "unsure".to_string(),
+            Ok(vec![rerun("b1", RerunResult::Inconclusive)]),
+        ),
+    ]);
+    let verdicts = run(
+        &failing,
+        &registry,
+        &FlakyPolicy::PORTABLE,
+        &BTreeMap::new(),
+        &tip,
+        &base,
+    );
+    assert_eq!(
+        verdicts,
+        vec![
+            TestVerdict::Regression {
+                rerun: "t1".to_string()
+            },
+            TestVerdict::Unclassified {
+                why: "base budget reached".to_string()
+            },
+            TestVerdict::Unclassified {
+                why: "failed at the tip, base rerun was inconclusive".to_string()
+            },
+        ]
+    );
+    assert!(outcome_of(verdicts).blocks_accepting());
 }
 
 #[test]
@@ -404,7 +586,7 @@ fn more_new_failures_than_the_cap_are_not_accepted_and_need_no_base_reruns() {
     });
     assert_eq!(plan["a"], RerunPlan { tip: 0, base: 0 });
     assert_eq!(plan["n1"], RerunPlan { tip: 0, base: 0 });
-    assert_eq!(plan["n3"], RerunPlan { tip: 0, base: 0 });
+    assert_eq!(plan["n3"], RerunPlan { tip: 0, base: 3 });
     let verdicts = run(
         &failing,
         &registry,

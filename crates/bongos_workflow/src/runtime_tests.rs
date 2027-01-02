@@ -1842,3 +1842,48 @@ fn halt_line_names_recovered_refusals() {
         "workflows: run r1 halted"
     );
 }
+
+/// The value of `BONGOS_JOB_DEADLINE` among `edits`, the last that sets it.
+fn job_deadline_in(edits: &[bongos_workflow_model::EnvEdit]) -> Option<String> {
+    edits.iter().rev().find_map(|edit| match edit {
+        bongos_workflow_model::EnvEdit::Set { name, value } if name == "BONGOS_JOB_DEADLINE" => {
+            Some(value.clone())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_node_started_in_a_hosted_job_is_handed_the_job_deadline() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.set_job_deadline(Some(1_700_000_000));
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.bind(&run_id(1), end_binding(temp.path()));
+    runtime.tick();
+
+    let starts = &runtime.runner().start_edits;
+    assert_eq!(starts.len(), 1, "{starts:#?}");
+    let edits = starts[0]
+        .1
+        .as_deref()
+        .expect("the start had the run's binding");
+    assert_eq!(job_deadline_in(edits).as_deref(), Some("1700000000"));
+}
+
+#[test]
+fn a_node_started_outside_a_hosted_job_has_no_job_deadline() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.bind(&run_id(1), end_binding(temp.path()));
+    runtime.tick();
+
+    let starts = &runtime.runner().start_edits;
+    assert_eq!(starts.len(), 1, "{starts:#?}");
+    let edits = starts[0]
+        .1
+        .as_deref()
+        .expect("the start had the run's binding");
+    assert_eq!(job_deadline_in(edits), None);
+}

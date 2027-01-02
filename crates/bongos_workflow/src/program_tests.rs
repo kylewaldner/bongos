@@ -504,6 +504,33 @@ fn a_spread_branch_cut_at_its_time_cap_names_the_branch() {
 }
 
 #[test]
+fn exit_75_with_the_disk_marker_is_a_disk_below_floor_and_without_it_a_nonzero_exit() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let node = fixture.node("pass");
+    let classify = |stderr: &str| {
+        crate::runner_program::classify(
+            &key(),
+            &node,
+            crate::runner_program::Exit::Code(75),
+            false,
+            &crate::runner_program::DenialLog::ended(Vec::new()),
+            crate::runner_program::ResultFile::Missing,
+            stderr,
+        )
+        .unwrap_err()
+    };
+    let marked = classify(
+        "bongos: disk below floor: 3 GB free for /t, floor 15 GB\nbongos: free space by hand\n",
+    );
+    assert_eq!(marked.reason, FailureReason::DiskBelowFloor);
+    assert!(marked.detail.contains("disk below floor: 3 GB free"));
+    let plain = classify("something else failed\n");
+    assert_eq!(plain.reason, FailureReason::ProgramExitedNonzero);
+}
+
+#[test]
 fn halt_stops_the_process_within_five_seconds() {
     let Some(mut fixture) = Fixture::new() else {
         return;

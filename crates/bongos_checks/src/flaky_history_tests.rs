@@ -224,6 +224,7 @@ fn classify(
             hosted: false,
             included: &Included::All,
             rerun_by: None,
+            changed: None,
         },
         |_, _, _| {
             *asked += 1;

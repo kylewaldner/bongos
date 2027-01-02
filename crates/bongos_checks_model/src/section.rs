@@ -182,6 +182,11 @@ fn flaky_line(key: &str, verdict: &TestVerdict) -> Option<String> {
             tip.join(", "),
             base.join(", ")
         ),
+        TestVerdict::FailsAtBase { tip, base } => format!(
+            "fails at base: {key}, failed at tip {} and base {}",
+            tip.join(", "),
+            base.join(", ")
+        ),
         _ => return None,
     };
     Some(text)

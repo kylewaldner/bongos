@@ -41,11 +41,15 @@
 //! without one, so it counts as failing; the next run on the same key finds that finished record
 //! again (its parts are kept) and classifies it then, before it is reported.
 //!
-//! Registered tests are judged here (known, not rerun, or a regression). Tests not in the
-//! registry also get their tip reruns (a failure is a regression); when more of them failed than
-//! the policy's `first_time_cap`, none is rerun at the base commit and each is not accepted.
-//! Otherwise each one whose tip reruns all passed runs again alone on the base tree
-//! ([`base_phase`]): `Params { items: [key], repeat_index, tree: Base, at, flaky_rerun }`, where `at` is
+//! Registered tests are judged here (known, not rerun, regression or fails at base). Tests not in
+//! the registry also get their tip reruns; when more of them failed than the policy's
+//! `first_time_cap`, none whose tip reruns passed is rerun at the base commit and each is not
+//! accepted. Otherwise each one whose tip reruns all passed runs again alone on the base tree
+//! ([`base_phase`]), and so does every test, registered or not, whose tip rerun failed. For that
+//! one a base pass makes it a regression, and a fail at every base rerun, each base record naming
+//! the test in its failing list (a base failing with no test named never counts), makes it fails
+//! at base, which clears it as not this branch's regression. A base rerun runs with
+//! `Params { items: [key], repeat_index, tree: Base, at, flaky_rerun }`, where `at` is
 //! `None` for the first base rerun (the engine checks out the merge base) and then the first base
 //! record's `base`, so every base rerun of the phase runs on the same commit. A base rerun counts
 //! only when its record is a base record of the same check with those params on the phase's one
@@ -125,6 +129,8 @@ pub(crate) struct FailedRow<'a> {
     /// [`crate::engine::PreparedRun::rerun_by`]: a slice's tests not in the registry are rerun
     /// only when their reruns fit before it ([`near_limit`]). `None` sets no limit.
     pub rerun_by: Option<Instant>,
+    /// The branch's changed files, repo-relative; None when unknown.
+    pub changed: Option<&'a [String]>,
 }
 
 /// How a classification ended.
@@ -200,6 +206,7 @@ where
         history: &history,
         tip: &tips.reruns,
         base: &base,
+        changed: failed.changed,
     });
     cap_first_time(
         &mut outcome,
@@ -599,8 +606,10 @@ where
 }
 
 /// Runs the reruns at the base commit, one at a time, the failing keys in order, for each test
-/// the plan sends there (not registered, every tip rerun passed, the first-time cap not passed),
-/// until the plan needs none; a key in `skipped` ([`near_limit`]) is not rerun. Each key's base
+/// the plan sends there (a tip rerun failed; or not registered, every tip rerun passed, the
+/// first-time cap not passed), until the plan needs none. For a test whose tip rerun failed, a
+/// base fail whose record does not name the test is inconclusive. A key in `skipped`
+/// ([`near_limit`]) is not rerun. Each key's base
 /// reruns, or why they did not all run. `None` when the run was stopped.
 async fn base_phase<F, Fut>(
     failed: &FailedRow<'_>,
@@ -684,8 +693,18 @@ where
             at = ran.base.clone();
             base_key = Some(ran.tree_key.clone());
         }
+        // A base fail clears a tip failure only when the record names the test: a base broken
+        // as a whole must not clear the branch.
+        let tip_failed = tip
+            .get(key)
+            .is_some_and(|reruns| reruns.iter().any(|r| r.result == RerunResult::Fail));
         let result = if counts {
-            rerun_result(failed, registry, &ran, key)
+            match rerun_result(failed, registry, &ran, key) {
+                RerunResult::Fail if tip_failed && !ran.failing.iter().any(|k| k == key) => {
+                    RerunResult::Inconclusive
+                }
+                result => result,
+            }
         } else {
             RerunResult::Inconclusive
         };
