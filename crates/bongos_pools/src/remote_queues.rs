@@ -1320,9 +1320,7 @@ impl RemoteQueueStore {
             )
             .await;
             if let Err(error) = released {
-                log::warn!(
-                    "queues: releasing task {id} held by fix {name}: {error:#}"
-                );
+                log::warn!("queues: releasing task {id} held by fix {name}: {error:#}");
             }
         }
     }
