@@ -57,7 +57,7 @@ impl WorkflowStatus {
 
     fn summary(&self, cx: &App) -> Option<Summary> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        Some(Summary::of(&engine.lifecycle()))
+        Some(engine.read(Summary::of))
     }
 }
 

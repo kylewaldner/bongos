@@ -10,6 +10,7 @@ use bongos_workflow_model::record::CapReached;
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
 use crate::run_view::{format_cost, format_ms, unattended_text};
+use crate::runs_view::RunsView;
 use crate::runtime::Runner;
 use crate::wait_arrival::{RunArrival, with_arrival};
 
@@ -137,30 +138,53 @@ impl HostedBranchRetries {
 }
 
 impl RunRow {
-    /// The rows of every run `lifecycle` shows (those it drives, then those it reads for another
+    /// The rows of every run the engine shows (those it drives, then those it reads for another
     /// process), in start order.
-    pub fn all<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<Self> {
-        Self::all_with(lifecycle, &|_| None)
+    pub fn all(view: &RunsView<'_>) -> Vec<Self> {
+        Self::all_in(view.lifecycle())
     }
 
     /// [`Self::all`] with the wait graph's verdict on each run, from `arrival_of`.
-    pub fn all_with<R: Runner>(
+    pub fn all_with(
+        view: &RunsView<'_>,
+        arrival_of: &dyn Fn(&str) -> Option<RunArrival>,
+    ) -> Vec<Self> {
+        Self::all_with_in(view.lifecycle(), arrival_of)
+    }
+
+    pub fn of(view: &RunsView<'_>, run: &str) -> Option<Self> {
+        Self::of_in(view.lifecycle(), run)
+    }
+
+    /// [`Self::of`] with the wait graph's verdict on the run appended to its wait text.
+    pub fn of_with(view: &RunsView<'_>, run: &str, arrival: Option<&RunArrival>) -> Option<Self> {
+        Self::of_with_in(view.lifecycle(), run, arrival)
+    }
+
+    /// [`Self::all`] over any lifecycle.
+    pub(crate) fn all_in<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<Self> {
+        Self::all_with_in(lifecycle, &|_| None)
+    }
+
+    /// [`Self::all_with`] over any lifecycle.
+    pub(crate) fn all_with_in<R: Runner>(
         lifecycle: &Lifecycle<R>,
         arrival_of: &dyn Fn(&str) -> Option<RunArrival>,
     ) -> Vec<Self> {
         lifecycle
             .shown_runs()
             .iter()
-            .filter_map(|run| Self::of_with(lifecycle, run, arrival_of(run).as_ref()))
+            .filter_map(|run| Self::of_with_in(lifecycle, run, arrival_of(run).as_ref()))
             .collect()
     }
 
-    pub fn of<R: Runner>(lifecycle: &Lifecycle<R>, run: &str) -> Option<Self> {
-        Self::of_with(lifecycle, run, None)
+    /// [`Self::of`] over any lifecycle.
+    pub(crate) fn of_in<R: Runner>(lifecycle: &Lifecycle<R>, run: &str) -> Option<Self> {
+        Self::of_with_in(lifecycle, run, None)
     }
 
-    /// [`Self::of`] with the wait graph's verdict on the run appended to its wait text.
-    pub fn of_with<R: Runner>(
+    /// [`Self::of_with`] over any lifecycle.
+    pub(crate) fn of_with_in<R: Runner>(
         lifecycle: &Lifecycle<R>,
         run: &str,
         arrival: Option<&RunArrival>,

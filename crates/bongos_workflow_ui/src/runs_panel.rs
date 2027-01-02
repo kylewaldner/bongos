@@ -47,9 +47,8 @@ impl RunsPanel {
         let rows = cx
             .try_global::<WorkflowEngine>()
             .map(|engine| {
-                RunRow::all_with(&engine.lifecycle(), &|run| {
-                    wait_arrival::read(engine, run, cx)
-                })
+                engine
+                    .read(|view| RunRow::all_with(view, &|run| wait_arrival::read(engine, run, cx)))
             })
             .unwrap_or_default();
         let rows = match cx.try_global::<bongos_workflow::runs_panel::HostedRunInfos>() {
