@@ -1023,5 +1023,8 @@ async fn a_trigger_stop_is_filed_by_its_trigger_and_ranks_first(_cx: &mut TestAp
         .unwrap()
         .with_timezone(&chrono::Utc);
     assert_eq!(stored[0].pushed.by, "trigger fixer");
-    assert_eq!(bongos_pools_model::scope::pull_rank(&stored[0], now, 60).0, -1);
+    assert_eq!(
+        bongos_pools_model::scope::pull_rank(&stored[0], now, 60).0,
+        -1
+    );
 }
