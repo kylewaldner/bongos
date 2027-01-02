@@ -1067,3 +1067,141 @@ fn hosted_zero_update_every_hours_is_refused_with_its_line() {
 fn hosted_an_unknown_alerts_key_is_refused_with_its_line() {
     assert_error_at(&alerts_text("\nbogus = 1\n"), 4, "[alerts]");
 }
+
+const BRANCH_FIX_KEYS: [&str; 6] = [
+    "branch_fix",
+    "branch_retries",
+    "base_failures",
+    "base_wait_hours",
+    "evidence_file_kib",
+    "evidence_value_kib",
+];
+
+#[test]
+fn branch_fix_settings_default_off() {
+    let healing = HostedSettings::parse("schema = 1\n").unwrap().self_healing;
+    assert!(!healing.branch_fix);
+    assert_eq!(healing.branch_retries, 3);
+    assert_eq!(healing.base_failures, BaseFailures::Wait);
+    assert_eq!(healing.base_wait_hours, 4);
+    assert_eq!(healing.evidence_file_kib, 32);
+    assert_eq!(healing.evidence_value_kib, 8);
+    assert!(!SelfHealing::on_for_tests("heals").branch_fix_on());
+    assert!(!SelfHealing::default().branch_fix_on());
+    for key in BRANCH_FIX_KEYS {
+        assert!(SELF_HEALING_KEYS.contains(&key), "{key}");
+    }
+}
+
+#[test]
+fn branch_fix_range_errors() {
+    let cases = [
+        (
+            "branch_retries = 0",
+            "branch_retries is out of range: it must be 1 to 10",
+        ),
+        (
+            "branch_retries = 11",
+            "branch_retries is out of range: it must be 1 to 10",
+        ),
+        (
+            "base_wait_hours = 0",
+            "base_wait_hours is out of range: it must be 1 to 72",
+        ),
+        (
+            "base_wait_hours = 73",
+            "base_wait_hours is out of range: it must be 1 to 72",
+        ),
+        (
+            "evidence_file_kib = 0",
+            "evidence_file_kib is out of range: it must be 1 to 256",
+        ),
+        (
+            "evidence_file_kib = 257",
+            "evidence_file_kib is out of range: it must be 1 to 256",
+        ),
+        (
+            "evidence_value_kib = 0",
+            "evidence_value_kib is out of range: it must be 1 to 64",
+        ),
+        (
+            "evidence_value_kib = 65",
+            "evidence_value_kib is out of range: it must be 1 to 64",
+        ),
+        (
+            "evidence_file_kib = 4\nevidence_value_kib = 5",
+            "evidence_value_kib (5) is above evidence_file_kib (4)",
+        ),
+    ];
+    for (lines, message) in cases {
+        let found = errors(&healing_text(lines));
+        assert!(
+            found.iter().any(|d| d.message.contains(message)),
+            "{lines}: {found:?}"
+        );
+    }
+    let edges = "branch_retries = 10\nbase_wait_hours = 72\nevidence_file_kib = 256\nevidence_value_kib = 64\n";
+    let healing = HostedSettings::parse(&healing_text(edges))
+        .unwrap()
+        .self_healing;
+    assert_eq!(healing.evidence_value_kib, 64);
+    assert!(HostedSettings::parse(&healing_text("evidence_file_kib = 8\n")).is_ok());
+}
+
+#[test]
+fn branch_fix_true_is_refused() {
+    let found = errors(&healing_text("branch_fix = true\n"));
+    assert!(
+        found.iter().any(|d| d
+            .message
+            .contains("fixing on the task branch is not yet available in this release")),
+        "{found:?}"
+    );
+    assert!(HostedSettings::parse(&healing_text("branch_fix = false\n")).is_ok());
+    let on = SelfHealing::on_for_tests("heals").with_branch_fix();
+    assert!(on.branch_fix);
+    assert!(on.branch_fix_on());
+    assert!(!SelfHealing::default().with_branch_fix().branch_fix_on());
+}
+
+#[test]
+fn base_failures_unknown_word_is_refused() {
+    let found = errors(&healing_text("base_failures = \"ignore\"\n"));
+    assert!(
+        found
+            .iter()
+            .any(|d| d.message.contains("\"wait\"") && d.message.contains("\"pass\"")),
+        "{found:?}"
+    );
+    let wait = HostedSettings::parse(&healing_text("base_failures = \"wait\"\n")).unwrap();
+    assert_eq!(wait.self_healing.base_failures, BaseFailures::Wait);
+    let pass = HostedSettings::parse(&healing_text("base_failures = \"pass\"\n")).unwrap();
+    assert_eq!(pass.self_healing.base_failures, BaseFailures::Pass);
+}
+
+#[test]
+fn old_self_healing_table_parses_unchanged() {
+    let text = healing_text(
+        "enabled = true\nqueue = \"heals\"\nmax_heals = 5\nretries = false\nretry_factor = 3\nchange_rounds = 9\n",
+    );
+    let parsed = HostedSettings::parse(&text).unwrap();
+    assert_eq!(
+        parsed.self_healing,
+        SelfHealing {
+            enabled: true,
+            queue: Some("heals".into()),
+            max_heals: 5,
+            retries: false,
+            retry_factor: 3,
+            change_rounds: 9,
+            ..SelfHealing::default()
+        }
+    );
+    let healing = parsed.self_healing;
+    assert!(!healing.branch_fix);
+    assert_eq!(healing.branch_retries, 3);
+    assert_eq!(healing.base_failures, BaseFailures::Wait);
+    assert_eq!(healing.base_wait_hours, 4);
+    assert_eq!(healing.evidence_file_kib, 32);
+    assert_eq!(healing.evidence_value_kib, 8);
+}

@@ -381,6 +381,35 @@ fn a_job_changing_the_retry_keys_is_refused_by_hosted_protected() {
 }
 
 #[test]
+fn a_job_changing_the_branch_fix_keys_is_refused_by_hosted_protected() {
+    let keys = [
+        "branch_fix = true",
+        "branch_retries = 5",
+        "base_failures = \"pass\"",
+        "base_wait_hours = 8",
+        "evidence_file_kib = 64",
+        "evidence_value_kib = 16",
+    ];
+    for key in keys {
+        let author = Author::workflow("ship");
+        let root = TempDir::new().unwrap();
+        let repo = project_with(&root, GITHUB_AT_1, true);
+        let copy = new_copy(&repo, "amber-otter-0001", &author);
+        write_definition(
+            &copy,
+            "github/github.toml",
+            &format!("schema = 1\n\n[self_healing]\n{key}\n"),
+        );
+        commit_in(&repo, &copy, "tune branch fix");
+        let message = refusal(checked_check(&repo, &copy, &author, HOSTED_PROTECTED_CHECK));
+        assert!(
+            message.contains("definitions/github/github.toml"),
+            "{key}: {message}"
+        );
+    }
+}
+
+#[test]
 fn a_persons_change_to_the_self_healing_table_is_allowed() {
     assert_eq!(self_healing_outcome(&person()), CheckOutcome::Pass);
 }

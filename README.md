@@ -2915,6 +2915,12 @@ once, and a lost runner is never held against a fix.
   | `retry_on_definitions` | `true` | changed definitions open an exhausted item again |
   | `change_rounds` | `8` | rounds a release or definitions change may start, 0 to 50 |
   | `engine_queue` | none | the queue an engine diagnosis is filed in |
+  | `branch_fix` | `false` | fix a failed task on its task branch, while `enabled`; `true` is refused in this release |
+  | `branch_retries` | `3` | attempts of a fix item on its task branch before it exhausts, 1 to 10 |
+  | `base_failures` | `"wait"` | what a task does when its base fails: `"wait"` or `"pass"` |
+  | `base_wait_hours` | `4` | the longest a task waits for a base fix item, 1 to 72 |
+  | `evidence_file_kib` | `32` | size bound of each evidence file, 1 to 256 |
+  | `evidence_value_kib` | `8` | size bound of each evidence value, 1 to 64 and at most `evidence_file_kib` |
 
 - **The words.** `queue list` (`--json` has them as `healing.retry_text`, and the state itself as
   `healing.retry`), the needs-you item and the held lines of `github status` and the window say, in
