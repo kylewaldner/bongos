@@ -1246,16 +1246,29 @@ pub(crate) struct LastRunRead {
     pub state: bongos_workflow_model::record::RunState,
 }
 
+/// The task branch a give-back sent, as the stop facts name it.
+#[derive(Clone, Debug)]
+pub(crate) struct GivenBranch {
+    /// The task branch's name.
+    pub branch: String,
+    /// The branch the repository's tasks are based on, when known.
+    pub base: Option<String>,
+    pub given: bongos_work_engine::branch_sync::GivenBack,
+}
+
 /// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
 /// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
 /// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
 /// limit, a stall, an overrun). With `tests` (the job's scrub, given with
 /// `github_lanes.run_reporting` on) the facts list the failing tests of the run's checks nodes,
-/// each line scrubbed; without it they list none, so a name is never filed unscrubbed.
+/// each line scrubbed; without it they list none, so a name is never filed unscrubbed. With a
+/// `given` branch that has a tip, the facts name the task branch ([`StopExtra::branch`]) and the
+/// output of the failed checks node ([`StopExtra::failing_output`], scrubbed with `tests`).
 pub(crate) fn stop_facts_of(
     task: &str,
     last: &LastRunRead,
     tests: Option<&Scrub>,
+    given: Option<&GivenBranch>,
 ) -> Option<bongos_hosted_model::healing::StopFacts> {
     use bongos_hosted_model::healing::{StopExtra, StopFacts, StopSource, cap_tests};
     let state = &last.state;
@@ -1286,6 +1299,25 @@ pub(crate) fn stop_facts_of(
             (extra.tests, extra.tests_more) = cap_tests(lines.iter().map(|line| scrub.text(line)));
         }
     }
+    if let Some(given) = given
+        && let Some(tip) = given.given.tip.clone()
+    {
+        let node = failure
+            .and_then(|failure| failure.node.as_ref())
+            .map(|key| key.node.clone());
+        extra.branch = Some(bongos_pools_model::queue::TaskBranch {
+            task: task.to_string(),
+            branch: given.branch.clone(),
+            base: given.base.clone(),
+            tip,
+            snapshot: given.given.snapshot.clone(),
+            node,
+            run: last.run.clone(),
+            discarded: None,
+        });
+        extra.failing_output = failing_output_of(state, failure)
+            .and_then(|output| tests.map(|scrub| scrub.text(&output)));
+    }
     Some(StopFacts {
         run: Some(last.run.clone()),
         workflow: Some(last.workflow.clone()),
@@ -1306,6 +1338,28 @@ pub(crate) fn stop_facts_of(
     })
 }
 
+/// The `failing_output` of the last failed try of the checks node `failure` names (else of the
+/// last failed try that has one); `None` when there is none.
+fn failing_output_of(
+    state: &bongos_workflow_model::record::RunState,
+    failure: Option<&bongos_workflow_model::failure::Failure>,
+) -> Option<String> {
+    let node = failure
+        .and_then(|failure| failure.node.as_ref())
+        .map(|key| key.node.as_str());
+    state.finished.iter().rev().find_map(|finished| {
+        if node.is_some_and(|node| finished.key.node != node) {
+            return None;
+        }
+        let result = finished.result.as_ref()?;
+        if result.get("verdict").and_then(|verdict| verdict.as_str()) != Some("fail") {
+            return None;
+        }
+        let output = result.get("failing_output")?.as_str()?;
+        (!output.is_empty()).then(|| output.to_string())
+    })
+}
+
 /// The facts of the stop run `run` of a task ended on, as the give-back of its lane reads them
 /// ([`stop_facts_of`]); `None` for a run of no task, an unknown run or one that did not stop.
 pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healing::StopFacts> {
@@ -1318,7 +1372,7 @@ pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healin
         workflow: record.workflow.clone(),
         state: lifecycle.state(run)?,
     };
-    stop_facts_of(&task, &last, tests_scrub(cx).as_ref())
+    stop_facts_of(&task, &last, tests_scrub(cx).as_ref(), None)
 }
 
 /// The scrub the failing tests of a stop are filed through: the job's, with
@@ -1427,6 +1481,8 @@ struct HostGiveBack {
     changed_records: bool,
     /// The tasks whose push this give-back made pushed a branch: only these get a record.
     pushed: BTreeSet<String>,
+    /// What each pushed task's give-back sent, for [`GiveBackSeams::stop_facts`].
+    given: BTreeMap<String, GivenBranch>,
 }
 
 impl GiveBackSeams for HostGiveBack {
@@ -1478,7 +1534,12 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
-        stop_facts_of(task, self.last_runs.get(task)?, self.tests_scrub.as_ref())
+        stop_facts_of(
+            task,
+            self.last_runs.get(task)?,
+            self.tests_scrub.as_ref(),
+            self.given.get(task),
+        )
     }
 
     fn files_stops(&self) -> bool {
@@ -1555,14 +1616,22 @@ impl GiveBackSeams for HostGiveBack {
             guard: push.guard.clone(),
         };
         // A last snapshot that fails is a failed push: the claim is not released after it.
-        let pushed = smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
+        let given = smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
             &push.target,
             &ending,
         ))
         .map_err(|error| error.to_string())?;
-        if pushed == bongos_work_engine::branch_sync::Pushed::Pushed {
+        if given.pushed == bongos_work_engine::branch_sync::Pushed::Pushed {
             self.pushed.insert(task.to_string());
         }
+        self.given.insert(
+            task.to_string(),
+            GivenBranch {
+                branch: push.branch.clone(),
+                base: push.base.clone(),
+                given,
+            },
+        );
         Ok(())
     }
 
@@ -1847,6 +1916,7 @@ pub(crate) fn give_back_over(
         evidence,
         changed_records: false,
         pushed: BTreeSet::new(),
+        given: BTreeMap::new(),
     };
     bongos_hosted::finish::give_back(&mut seams, request)
 }
@@ -1895,6 +1965,7 @@ pub(crate) fn record_changed_over(
         evidence: None,
         changed_records,
         pushed: BTreeSet::from([task.to_string()]),
+        given: BTreeMap::new(),
     };
     seams.record_changed(task)
 }
@@ -2117,6 +2188,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let mut seams = HostGiveBack {
             changed_records,
             pushed: BTreeSet::new(),
+            given: BTreeMap::new(),
             evidence,
             last_runs,
             tests_scrub,

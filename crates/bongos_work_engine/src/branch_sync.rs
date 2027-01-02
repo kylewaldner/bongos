@@ -801,6 +801,18 @@ pub struct GiveBack {
     pub guard: SnapshotGuard,
 }
 
+/// What a give-back did: the push, the task branch commit it concerns and the last snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GivenBack {
+    pub pushed: Pushed,
+    /// The task branch commit the push sent, or the local branch commit when nothing was pushed;
+    /// `None` when there is no local branch.
+    pub tip: Option<String>,
+    /// The commit the last snapshot wrote; `None` when none was taken (or the non-strict
+    /// give-back dropped its failure).
+    pub snapshot: Option<String>,
+}
+
 /// The last snapshot of a give-back, guarded by its [`SnapshotGuard`], then pushed.
 async fn last_snapshot(
     target: &SyncTarget,
@@ -818,19 +830,19 @@ async fn last_snapshot(
 /// task's snapshot ref is deleted; otherwise (a failed or dead job, a refused push) it is kept,
 /// with the work in it. What the push came to. A snapshot the guard refuses is not dropped: the
 /// give-back fails with it ([`FailureReason::ProtectedPath`]) and pushes nothing.
-pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
-    if let Some(work) = &give_back.work
-        && let Err(error) = last_snapshot(target, give_back, work).await
-    {
-        if error.reason == FailureReason::ProtectedPath {
-            return Err(error);
+pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<GivenBack, SyncError> {
+    let mut snapshot = None;
+    if let Some(work) = &give_back.work {
+        match last_snapshot(target, give_back, work).await {
+            Ok(commit) => snapshot = Some(commit),
+            Err(error) if error.reason == FailureReason::ProtectedPath => return Err(error),
+            Err(error) => log::warn!(
+                "branch sync: the last snapshot of {} was dropped: {error}",
+                give_back.task_id
+            ),
         }
-        log::warn!(
-            "branch sync: the last snapshot of {} was dropped: {error}",
-            give_back.task_id
-        );
     }
-    push_given_back(target, give_back).await
+    push_given_back(target, give_back, snapshot).await
 }
 
 /// [`give_back`] for an end that releases the task's claim afterwards: a last snapshot that
@@ -839,15 +851,20 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
 pub async fn give_back_strict(
     target: &SyncTarget,
     give_back: &GiveBack,
-) -> Result<Pushed, SyncError> {
+) -> Result<GivenBack, SyncError> {
+    let mut snapshot = None;
     if let Some(work) = &give_back.work {
-        last_snapshot(target, give_back, work).await?;
+        snapshot = Some(last_snapshot(target, give_back, work).await?);
     }
-    push_given_back(target, give_back).await
+    push_given_back(target, give_back, snapshot).await
 }
 
 /// The task branch's push of a give-back, after its last snapshot.
-async fn push_given_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
+async fn push_given_back(
+    target: &SyncTarget,
+    give_back: &GiveBack,
+    snapshot: Option<String>,
+) -> Result<GivenBack, SyncError> {
     let pushed = push(target, &give_back.branch).await?;
     // With no branch pushed, the snapshot may hold the only copy of the work: it is kept.
     if give_back.succeeded
@@ -859,7 +876,13 @@ async fn push_given_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pu
             give_back.task_id
         );
     }
-    Ok(pushed)
+    let git = target.git()?;
+    let tip = resolve(&git, &head_ref(&give_back.branch)).await?;
+    Ok(GivenBack {
+        pushed,
+        tip,
+        snapshot,
+    })
 }
 
 /// The tree a given-back task's work is at on `origin`, as a hosted note counts tries on it: the

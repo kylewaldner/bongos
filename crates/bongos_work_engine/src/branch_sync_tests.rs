@@ -1032,7 +1032,9 @@ fn a_strict_give_back_fails_on_a_failed_last_snapshot_and_pushes_nothing() {
     );
 
     // The lenient give-back drops the snapshot and pushes the branch.
-    let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
+    let pushed = smol::block_on(give_back(&fixture.target(), &ending))
+        .unwrap()
+        .pushed;
     assert_eq!(pushed, Pushed::Pushed);
     assert_eq!(fixture.remote_tip("t1"), Some(ahead));
 }
@@ -1052,7 +1054,7 @@ fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
         guard: SnapshotGuard::default(),
     };
 
-    let pushed = smol::block_on(give_back(&target, &ending)).unwrap();
+    let pushed = smol::block_on(give_back(&target, &ending)).unwrap().pushed;
     assert_eq!(pushed, Pushed::Pushed);
     let kept = fixture
         .remote_snapshot()
@@ -1063,12 +1065,71 @@ fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
     );
 
     ending.succeeded = true;
-    let pushed = smol::block_on(give_back(&target, &ending)).unwrap();
+    let pushed = smol::block_on(give_back(&target, &ending)).unwrap().pushed;
     assert_eq!(pushed, Pushed::Pushed);
     assert_eq!(fixture.remote_snapshot(), None, "a success deletes it");
     assert_eq!(fixture.remote_tip("t1"), Some(tip));
     // Deleting a snapshot that is gone is no error.
     smol::block_on(delete_snapshot(&target, "t1")).unwrap();
+}
+
+#[test]
+fn give_back_returns_tip_and_snapshot() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let target = fixture.target();
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: false,
+        guard: SnapshotGuard::default(),
+    };
+
+    let lenient = smol::block_on(give_back(&target, &ending)).unwrap();
+    assert_eq!(lenient.pushed, Pushed::Pushed);
+    assert_eq!(lenient.tip, Some(tip.clone()));
+    assert_eq!(lenient.tip, fixture.remote_tip("t1"));
+    assert!(lenient.snapshot.is_some());
+    assert_eq!(lenient.snapshot, fixture.remote_snapshot());
+
+    let strict = smol::block_on(give_back_strict(&target, &ending)).unwrap();
+    assert_eq!(strict.pushed, Pushed::Pushed);
+    assert_eq!(strict.tip, Some(tip.clone()));
+    assert!(strict.snapshot.is_some());
+    assert_eq!(strict.snapshot, fixture.remote_snapshot());
+
+    // With no work to snapshot there is no snapshot, and the tip is still the branch's.
+    let bare = GiveBack {
+        work: None,
+        ..ending.clone()
+    };
+    for given in [
+        smol::block_on(give_back(&target, &bare)).unwrap(),
+        smol::block_on(give_back_strict(&target, &bare)).unwrap(),
+    ] {
+        assert_eq!(given.pushed, Pushed::Pushed);
+        assert_eq!(given.tip, Some(tip.clone()));
+        assert_eq!(given.snapshot, None);
+    }
+
+    // With no local branch nothing is pushed and there is no tip.
+    let gone = GiveBack {
+        branch: "gone".to_string(),
+        work: None,
+        ..ending
+    };
+    let given = smol::block_on(give_back(&target, &gone)).unwrap();
+    assert_eq!(
+        given,
+        GivenBack {
+            pushed: Pushed::NoBranch,
+            tip: None,
+            snapshot: None
+        }
+    );
 }
 
 #[test]
@@ -1085,7 +1146,9 @@ fn a_successful_job_with_no_branch_to_push_keeps_its_snapshot() {
         guard: SnapshotGuard::default(),
     };
 
-    let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
+    let pushed = smol::block_on(give_back(&fixture.target(), &ending))
+        .unwrap()
+        .pushed;
 
     assert_eq!(pushed, Pushed::NoBranch);
     let kept = fixture
@@ -1265,7 +1328,9 @@ fn the_document_guard_passes_a_snapshot_with_no_guarded_path() {
         },
     };
 
-    let pushed = smol::block_on(give_back_strict(&fixture.target(), &ending)).unwrap();
+    let pushed = smol::block_on(give_back_strict(&fixture.target(), &ending))
+        .unwrap()
+        .pushed;
 
     assert_eq!(pushed, Pushed::Pushed);
     let snapshot = fixture.remote_snapshot().expect("the snapshot is pushed");
