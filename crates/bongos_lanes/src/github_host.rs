@@ -79,7 +79,6 @@ mod pass_queues;
 mod pass_seams;
 mod plan;
 mod settings;
-mod view;
 mod writers;
 
 pub use give_back::{give_back, last_runs_of};
@@ -129,10 +128,6 @@ pub use settings::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
-pub use view::{
-    HostedView, desktop_hosted_view, hosted_view, hosted_view_of, hosted_view_with,
-    lane_runs_listed, plan_waits, read_hosted_view, warm_runs_listed,
-};
 pub use writers::{
     EVIDENCE_OFF, EvidenceFlight, EvidenceSource, FORCED_EVIDENCE_WAITS, GiveBackEvidence,
     SharedEvidence, SharedWriter, begin_evidence, begin_write, evidence_input, evidence_now,
@@ -679,6 +674,22 @@ impl HostedViews {
     pub fn of<'a>(project: &str, cx: &'a App) -> Option<&'a HostedView> {
         cx.try_global::<Self>()?.0.get(project)
     }
+}
+
+/// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
+/// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct HostedView {
+    pub caps: Vec<crate::hosted_support::CapUsage>,
+    /// The halted tasks holding no lane, from the records the view already read.
+    pub halted: bongos_hosted::alert_needs::HeldRead,
+    pub waits: Vec<crate::hosted_support::HostedWait>,
+    pub held: Vec<(String, crate::hosted_support::TaskClaim)>,
+    pub runs: BTreeMap<String, (String, Option<String>)>,
+    /// The progress the lane refs among the records carry, by lane.
+    pub progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
+    /// Where the records were read; `None` for a pass, which reads them live.
+    pub provenance: Option<Provenance>,
 }
 
 impl HostedView {
