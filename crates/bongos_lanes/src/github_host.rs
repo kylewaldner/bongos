@@ -31,7 +31,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
-    PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
+    PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored,
 };
 use bongos_hosted::evidence::{
     Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
@@ -75,7 +75,6 @@ use crate::hosted_support::{ClaimClass, ClaimNotes, RemoteAuthority, file_at};
 mod give_back;
 mod hosted_hooks;
 mod job_verbs;
-mod pass;
 mod pass_queues;
 mod pass_seams;
 mod plan;
@@ -105,9 +104,6 @@ pub use job_verbs::{
     evidence_from_window, evidence_read, healing, payload_acted, pick_under_budget, planned_pick,
     read_evidence, release_from_window, release_halted_on, release_task, run_is_live,
     run_live_answer, state_is_live,
-};
-pub use pass::{
-    AfterPass, AlertSyncCx, alerts_after_pass, dispatch, sync_alert_record, with_fix_lines,
 };
 pub use pass_queues::{
     HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,

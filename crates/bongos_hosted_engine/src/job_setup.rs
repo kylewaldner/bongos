@@ -12,17 +12,19 @@ use bongos_hosted_model::generate::DEFAULT_BRANCH_ENV;
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes::github_host::{
-    AGENT_PROBE_TRIES, AlertSyncCx, EvidenceScrubSource, PassState, RanChecks, agent_check,
+    AGENT_PROBE_TRIES, EvidenceScrubSource, PassState, RanChecks, agent_check,
     ambient_actions_options, fan_out_of, hosted_read_async, hosted_settings_read_kept,
     hosted_settings_readable, in_transaction, job_budget, lane_clone_keep, load,
-    plan_settings_async, preflight_hook, process_scrub, set_process_scrub_source,
-    sync_alert_record, unix_now, verify_hook, watch_hosted_settings, workflow_repository,
+    plan_settings_async, preflight_hook, process_scrub, set_process_scrub_source, unix_now,
+    verify_hook, watch_hosted_settings, workflow_repository,
 };
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
+
+use crate::pass::{AlertSyncCx, sync_alert_record};
 
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
 /// of the declared code repositories under `<state dir>/repositories`, and the credential helper
