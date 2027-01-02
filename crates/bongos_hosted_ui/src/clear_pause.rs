@@ -58,11 +58,10 @@ impl ClearPauseSource for RepoClearPause {
     }
 
     fn pause_read(&self) -> Result<PauseRead, String> {
-        let view = smol::block_on(bongos_lanes::github_host::held_read(&self.repo))
+        let view = smol::block_on(bongos_hosted_engine::held_read(&self.repo))
             .map_err(|error| format!("reading the pause: {error:#}"))?;
-        let max_pause_minutes =
-            smol::block_on(bongos_lanes::github_host::max_pause_minutes(&self.repo))
-                .map_err(|error| format!("reading the pause limit: {error:#}"))?;
+        let max_pause_minutes = smol::block_on(bongos_hosted_engine::max_pause_minutes(&self.repo))
+            .map_err(|error| format!("reading the pause limit: {error:#}"))?;
         Ok(PauseRead {
             view,
             max_pause_minutes,

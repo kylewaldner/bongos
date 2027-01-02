@@ -27,6 +27,7 @@ mod give_back;
 mod job_setup;
 mod job_verbs;
 mod pass;
+mod plan;
 #[cfg(test)]
 mod progress_write_tests;
 mod router;
@@ -39,6 +40,10 @@ mod view;
 use gpui::App;
 
 pub use job_verbs::{clear_pause_from_window, evidence_from_window, release_from_window};
+pub use plan::{
+    PlanBuildError, api_limits, fan_cap, held_read, held_view_of, load, max_pause_minutes,
+    plan_from_files, planned_kinds, read_status_records,
+};
 pub use view::read_hosted_view;
 
 /// Registers the host command and the read mode `github`.
