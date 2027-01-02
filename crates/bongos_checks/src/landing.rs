@@ -556,7 +556,7 @@ async fn run_landing(
         Ok(record) => record,
         Err(error) => return CheckOutcome::no_verdict(format!("the check run: {error:#}")),
     };
-    // The flaky registry clears a landing's registered flakes as it clears a task gate's.
+    // Clears registered flakes as a task gate does; a landing has no base branch (no base tree).
     if plan.settings.flaky_registry {
         let included = included_of(&output_dir, &record);
         if record.verdict == Verdict::Fail {
@@ -576,7 +576,6 @@ async fn run_landing(
                 changed: None,
             };
             let rerun = |params: Params, started_by: StartedBy, stop: CancelToken| {
-                // A landing has no base branch, so a base rerun has no tree to run on.
                 let run = (params.tree != Some(TreeKind::Base)).then(|| {
                     let settings = TaskChecksSettings {
                         no_verdict_reruns: 0,
