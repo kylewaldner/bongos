@@ -1587,4 +1587,112 @@ fn a_consumer_does_not_choose_a_root_guarded_by_a_newer_release() {
             "{release}: the guarded root comes first"
         );
     }
+
+// The give-back of a lost run under self-healing's retries records the definitions the pass read
+// as what the exhausted root ran under.
+#[gpui::test]
+async fn a_give_back_exhaustion_records_the_requests_definitions_under_the_root(
+    cx: &mut gpui::TestAppContext,
+) {
+    use bongos_hosted_model::{DefinitionsAt, SelfHealing};
+    use bongos_lanes::github_host::{ItemGiveBack, ItemGiveBackRequest};
+    use bongos_pools_model::{Healing, ItemState};
+
+    use crate::hosted_pass::pass_item_give_back;
+    use crate::remote_queues::{QueueRecord, queue_key};
+
+    const HOLDER: &str = "hosted-build-1";
+    const RUN: &str = "6502";
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let hosted = RemoteQueueStore::new(
+        engine(HOLDER),
+        remote.clone(),
+        {
+            let clock = clock.clone();
+            Arc::new(move || clock.seconds())
+        },
+        RetryPolicy::default(),
+        Arc::new(InstantWaiter),
+        600,
+    );
+    hosted
+        .enqueue(
+            "fixes",
+            "id-1",
+            BTreeMap::from([("title".to_string(), "one".to_string())]),
+            "kim",
+        )
+        .await
+        .unwrap();
+    hosted
+        .take(
+            "fixes",
+            bongos_pools_model::ClaimBy::Lane("build-1".to_string()),
+            RUN,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let key = queue_key("fixes").unwrap();
+    let mut seeded: QueueRecord = toml::from_str(&remote.body(&key).unwrap()).unwrap();
+    seeded.items[0].run = Some(bongos_hosted_model::note::HostedRun {
+        run_id: RUN.to_string(),
+        attempt: 1,
+        url: format!("https://example.invalid/runs/{RUN}"),
+    });
+    seeded.items[0].item.healing = Some(Healing {
+        depth: 1,
+        ..Healing::default()
+    });
+    remote.put(key.clone(), &toml::to_string(&seeded).unwrap());
+
+    let settings = SelfHealing {
+        repair_depth: 1,
+        environment_failures: 1,
+        ..SelfHealing::on_for_tests("fixes").with_retries()
+    };
+    let mut give_back = pass_item_give_back(
+        ItemGiveBackRequest {
+            project: "p".to_string(),
+            engine: engine("dispatcher"),
+            state: remote.clone(),
+            retry: RetryPolicy::default(),
+            self_healing: settings,
+            queues_text: String::new(),
+            definitions: Some(DefinitionsAt {
+                commit: "c0ffee0123456789".to_string(),
+                tree: "7ee7ee0123456789".to_string(),
+            }),
+        },
+        crate::queues::QueueLimits::default(),
+        &cx.background_executor,
+    );
+    assert!(
+        give_back
+            .give_back(
+                "fixes",
+                1,
+                HOLDER,
+                RUN,
+                "runner-lost: hosted run 6502 ended with the item still claimed",
+            )
+            .unwrap()
+    );
+
+    let after: QueueRecord = toml::from_str(&remote.body(&key).unwrap()).unwrap();
+    let item = &after.items[0].item;
+    assert_eq!(item.state, ItemState::Exhausted);
+    let under = item
+        .healing
+        .as_ref()
+        .unwrap()
+        .retry
+        .as_ref()
+        .unwrap()
+        .under
+        .clone()
+        .unwrap();
+    assert_eq!(under.commit.as_deref(), Some("c0ffee0123456789"));
+    assert_eq!(under.tree.as_deref(), Some("7ee7ee0123456789"));
 }

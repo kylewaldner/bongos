@@ -10,6 +10,10 @@
 //! - A root exhausted under an older release than this engine's (semantic version order) starts
 //!   a round after that release, while `retry_on_release` is on, change rounds are left and the
 //!   release has not been tried at these definitions before.
+//! - Otherwise a root exhausted under a different definitions tree than the pass's starts a round
+//!   after that change, while `retry_on_definitions` is on, change rounds are left and the pair of
+//!   this engine's release and the new tree has not been tried. A release round is checked
+//!   first; a root starts at most one round per sweep.
 //!
 //! A round is one swap of the record ([`start_round`]): it checks again that the root is still
 //! exhausted under what the pass read, with the same counters, then opens the root again, closes
@@ -183,6 +187,47 @@ fn release_round(
     })
 }
 
+/// The round a changed definitions tree starts for `root`: while `retry_on_definitions` is on,
+/// the pass read `definitions`, its tree differs from the one the root exhausted under (a root
+/// with no tree is filled in, never reopened), change rounds are left and the pair of
+/// `own_release` and the new tree has not been tried. `None` otherwise.
+fn definitions_round(
+    settings: &SelfHealing,
+    own_release: Option<&str>,
+    definitions: Option<&DefinitionsAt>,
+    root: &Seen,
+    at: &str,
+) -> Option<Round> {
+    if !settings.retry_on_definitions || root.change_rounds >= settings.change_rounds {
+        return None;
+    }
+    let definitions = definitions?;
+    let old_tree = root.under.tree.as_deref()?;
+    if old_tree == definitions.tree {
+        return None;
+    }
+    let pair = Under {
+        release: own_release.map(str::to_string),
+        commit: Some(definitions.commit.clone()),
+        tree: Some(definitions.tree.clone()),
+    };
+    if root
+        .tried
+        .iter()
+        .any(|tried| tried.release == pair.release && tried.tree == pair.tree)
+    {
+        return None;
+    }
+    Some(Round {
+        kind: Retried::Definitions {
+            tree: definitions.tree.clone(),
+            at: at.to_string(),
+        },
+        round_release: own_release.map(str::to_string),
+        pair,
+    })
+}
+
 /// Starts `round` for `root` of `queue` in one swap of the record read: when the root is still
 /// exhausted under what the sweep read, with the same counters and no live repair, it is open
 /// again with no attempt and no environment ends counted, the schedule the last round wrote is
@@ -312,7 +357,9 @@ pub async fn sweep(
     );
     let mut lines = Vec::new();
     for root in &seen {
-        let Some(round) = release_round(settings, own_release, definitions, root, &at) else {
+        let Some(round) = release_round(settings, own_release, definitions, root, &at)
+            .or_else(|| definitions_round(settings, own_release, definitions, root, &at))
+        else {
             continue;
         };
         match start_round(store, queue, root, &round, settings.change_rounds, &at).await {
