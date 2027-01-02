@@ -79,6 +79,12 @@ const SELF_HEALING_KEYS: &[&str] = &[
     "retry_on_definitions",
     "change_rounds",
     "engine_queue",
+    "branch_fix",
+    "branch_retries",
+    "base_failures",
+    "base_wait_hours",
+    "evidence_file_kib",
+    "evidence_value_kib",
 ];
 const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
 const TIMING_KEYS: &[&str] = &[
@@ -358,6 +364,26 @@ impl Default for FanSettings {
     }
 }
 
+/// What a task does when its base branch fails its checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BaseFailures {
+    /// Wait for a fix item on the base.
+    #[default]
+    Wait,
+    /// Go on as if the base passed.
+    Pass,
+}
+
+impl BaseFailures {
+    /// The word the settings file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            BaseFailures::Wait => "wait",
+            BaseFailures::Pass => "pass",
+        }
+    }
+}
+
 /// The `[self_healing]` table: whether a stopped hosted run is healed, and how far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfHealing {
@@ -395,6 +421,18 @@ pub struct SelfHealing {
     pub change_rounds: u32,
     /// The queue engine problems are filed in, if any.
     pub engine_queue: Option<String>,
+    /// Whether a failed task is fixed on its task branch; only read while `enabled`.
+    pub branch_fix: bool,
+    /// Attempts of a fix item on its task branch before it exhausts, 1 to 10.
+    pub branch_retries: u32,
+    /// What a task does when its base fails: `wait` or `pass`.
+    pub base_failures: BaseFailures,
+    /// The longest a task waits for a base fix item, in hours, 1 to 72.
+    pub base_wait_hours: u32,
+    /// The size bound of each evidence file, in KiB, 1 to 256.
+    pub evidence_file_kib: u32,
+    /// The size bound of each evidence value, in KiB, 1 to 64 and at most `evidence_file_kib`.
+    pub evidence_value_kib: u32,
 }
 
 /// The commit the dispatcher pass read definitions at and the tree id of its definitions
@@ -425,6 +463,12 @@ impl Default for SelfHealing {
             retry_on_definitions: true,
             change_rounds: 8,
             engine_queue: None,
+            branch_fix: false,
+            branch_retries: 3,
+            base_failures: BaseFailures::Wait,
+            base_wait_hours: 4,
+            evidence_file_kib: 32,
+            evidence_value_kib: 8,
         }
     }
 }
@@ -446,6 +490,20 @@ impl SelfHealing {
             retries: true,
             ..self
         }
+    }
+
+    /// The same settings with fixing on the task branch on, whatever they were. For tests: the
+    /// file itself cannot turn it on yet.
+    pub fn with_branch_fix(self) -> SelfHealing {
+        SelfHealing {
+            branch_fix: true,
+            ..self
+        }
+    }
+
+    /// Whether a failed task is fixed on its task branch: self-healing is on and so is the key.
+    pub fn branch_fix_on(&self) -> bool {
+        self.enabled && self.branch_fix
     }
 
     /// Whether failed runs are retried: self-healing is on and so are retries.
@@ -1059,6 +1117,7 @@ impl HostedSettings {
             }
             for (key, slot) in [
                 ("retries", &mut healing.retries),
+                ("branch_fix", &mut healing.branch_fix),
                 ("retry_on_release", &mut healing.retry_on_release),
                 ("retry_on_definitions", &mut healing.retry_on_definitions),
             ] {
@@ -1066,6 +1125,25 @@ impl HostedSettings {
                     let path = format!("self_healing.{key}");
                     if let Some(value) = reader.boolean(&path, key, item) {
                         *slot = value;
+                    }
+                }
+            }
+            if let Some(item) = table.get("base_failures") {
+                if let Some(text) =
+                    reader.string("self_healing.base_failures", "base_failures", item)
+                {
+                    match text.as_str() {
+                        "wait" => healing.base_failures = BaseFailures::Wait,
+                        "pass" => healing.base_failures = BaseFailures::Pass,
+                        other => {
+                            let line = index.of(item.span());
+                            reader.report(
+                                line,
+                                format!(
+                                    "base_failures must be \"wait\" or \"pass\", not \"{other}\""
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -1087,6 +1165,10 @@ impl HostedSettings {
                 ("retry_factor", &mut healing.retry_factor),
                 ("retry_rounds", &mut healing.retry_rounds),
                 ("change_rounds", &mut healing.change_rounds),
+                ("branch_retries", &mut healing.branch_retries),
+                ("base_wait_hours", &mut healing.base_wait_hours),
+                ("evidence_file_kib", &mut healing.evidence_file_kib),
+                ("evidence_value_kib", &mut healing.evidence_value_kib),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("self_healing.{key}");
@@ -1421,6 +1503,34 @@ impl HostedSettings {
                     format!("{key} is out of range: it must be {least} to {most}"),
                 );
             }
+        }
+        if healing.branch_fix {
+            problem(
+                &["self_healing.branch_fix"],
+                "fixing on the task branch is not yet available in this release".to_string(),
+            );
+        }
+        for (key, value, least, most) in [
+            ("branch_retries", healing.branch_retries, 1, 10),
+            ("base_wait_hours", healing.base_wait_hours, 1, 72),
+            ("evidence_file_kib", healing.evidence_file_kib, 1, 256),
+            ("evidence_value_kib", healing.evidence_value_kib, 1, 64),
+        ] {
+            if value < least || value > most {
+                problem(
+                    &[&format!("self_healing.{key}")],
+                    format!("{key} is out of range: it must be {least} to {most}"),
+                );
+            }
+        }
+        if healing.evidence_value_kib > healing.evidence_file_kib {
+            problem(
+                &["self_healing.evidence_value_kib"],
+                format!(
+                    "evidence_value_kib ({}) is above evidence_file_kib ({})",
+                    healing.evidence_value_kib, healing.evidence_file_kib
+                ),
+            );
         }
         if self.approvals.unattended && !healing.enabled {
             problem(
