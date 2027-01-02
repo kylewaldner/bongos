@@ -12,7 +12,7 @@ use bongos_work_model::fixtures::{done, file_mut, id_of, pr_ship, tree};
 use bongos_work_model::store::WorkTree;
 
 use crate::pass::with_fix_lines;
-use bongos_lanes::github_host::{HostedQueues, free_fix_item, hosted_explain, queue_fixes};
+use crate::pass_queues::{HostedQueues, free_fix_item, hosted_explain, queue_fixes};
 
 const LINKS_TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
      pulls = { queue = \"fixes\", workflow = \"fix\" }\n[[kind]]\nname = \"review\"\ncount = 1\n";
@@ -487,12 +487,12 @@ fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
     let a = id_of(&finished_tree, "a");
     let b = id_of(&open_tree, "b");
 
-    let item = bongos_lanes::github_host::assignment_item(&finished, &assignment(&a));
+    let item = crate::pass_queues::assignment_item(&finished, &assignment(&a));
     assert_eq!(
         (item.id.as_str(), item.class),
         (a.as_str(), WorkClass::Finish)
     );
-    let item = bongos_lanes::github_host::assignment_item(&open.graph, &assignment(&b));
+    let item = crate::pass_queues::assignment_item(&open.graph, &assignment(&b));
     assert_eq!(
         (item.id.as_str(), item.class),
         (b.as_str(), WorkClass::Step)

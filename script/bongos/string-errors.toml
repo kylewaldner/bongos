@@ -94,7 +94,7 @@ string_results = 155
 text_matches = 0
 
 [crates.bongos_hosted_engine]
-string_results = 72
+string_results = 73
 text_matches = 0
 
 [crates.bongos_hosted_model]
@@ -130,7 +130,7 @@ string_results = 1
 text_matches = 0
 
 [crates.bongos_lanes]
-string_results = 106
+string_results = 105
 text_matches = 0
 
 [crates.bongos_lanes_model]

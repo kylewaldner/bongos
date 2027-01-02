@@ -27,6 +27,7 @@ mod give_back;
 mod job_setup;
 mod job_verbs;
 mod pass;
+mod pass_queues;
 mod pass_seams;
 mod plan;
 #[cfg(test)]
@@ -42,6 +43,10 @@ mod writers;
 use gpui::App;
 
 pub use job_verbs::{clear_pause_from_window, evidence_from_window, release_from_window};
+pub use pass_queues::{
+    HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
+    queue_fixes,
+};
 pub use pass_seams::{
     CodeRefs, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, PassState,
     ambient_actions_options, ended_items_of, fix_items_of, health_step, records_of, watchers_step,

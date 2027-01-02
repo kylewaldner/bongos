@@ -24,33 +24,28 @@
 //! `hosted/verify` last, by one swap.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use ::settings::Settings as _;
 use anyhow::Result;
 use bongos_forge::RepoRef;
 use bongos_hosted::checkouts::Repository;
-use bongos_hosted::dispatch::{Records, Stored};
 use bongos_hosted::evidence::Scrub;
 use bongos_hosted::verify_job::RunnerChecks;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
-use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::Progress;
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo, SharedWrites};
 use bongos_project_repo_model::Problem;
-use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, Provenance, RecordKey};
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, Provenance};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_work_engine::pr_watch;
 use bongos_workflow_model::FailureReason;
 use gpui::App;
 
 use crate::hosted_support::file_at;
 
 mod hosted_hooks;
-mod pass_queues;
 mod settings;
 
 pub use hosted_hooks::{
@@ -64,10 +59,6 @@ pub use hosted_hooks::{
     set_heal_budget, set_healing_probe, set_item_give_back, set_pass_holds, set_pass_queues,
     set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
     set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
-};
-pub use pass_queues::{
-    HostedQueues, QueueView, assignment_item, free_fix_item, graph_with_verdicts, hosted_explain,
-    queue_fixes,
 };
 pub use settings::{
     PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,
