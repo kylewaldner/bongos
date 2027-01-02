@@ -3,7 +3,33 @@
 //! `bongos_lanes::github_host` and `bongos_lanes::hosted_support`.
 
 mod branch;
+#[cfg(test)]
+mod github_host_alerts_tests;
+#[cfg(test)]
+mod github_host_give_back_tests;
+#[cfg(test)]
+mod github_host_jobs_tests;
+#[cfg(test)]
+mod github_host_pass_queues_tests;
+#[cfg(test)]
+mod github_host_pass_seams_tests;
+#[cfg(test)]
+mod github_host_pass_tests;
+#[cfg(test)]
+mod github_host_plan_tests;
+#[cfg(test)]
+mod github_host_settings_tests;
+#[cfg(test)]
+mod github_host_view_tests;
+#[cfg(test)]
+mod github_host_writers_tests;
+#[cfg(test)]
+mod progress_write_tests;
 mod router;
+#[cfg(test)]
+mod test_support {
+    pub mod hosted;
+}
 
 use gpui::App;
 

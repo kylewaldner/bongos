@@ -7,8 +7,8 @@ use std::sync::Arc;
 use bongos_hosted::progress::{Outcome, ProgressWriter};
 use bongos_lanes_model::{Progress, ProgressLifecycle};
 
-use crate::github_host::{SharedWriter, begin_write, run_write};
-use crate::remote_claims::ProgressWrite;
+use bongos_lanes::github_host::{SharedWriter, begin_write, run_write};
+use bongos_lanes::remote_claims::ProgressWrite;
 
 const INTERVAL: u32 = 30;
 

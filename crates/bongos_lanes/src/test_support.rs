@@ -18,7 +18,6 @@ use tempfile::TempDir;
 use crate::hooks::{BeforeJob, JobEnd, JobHook, JobHookCx};
 
 pub mod fake_remote;
-pub mod hosted;
 
 pub use crate::dispatcher_tests::adopt_tests::TreeHarness;
 pub use crate::dispatcher_tests::leaf;
@@ -245,8 +244,8 @@ pub(crate) fn tree_with(tasks: &[(&str, &str)]) -> DefinitionTree {
 
 /// Never sleeps; records each delay.
 #[derive(Default)]
-pub(crate) struct InstantWaiter {
-    pub(crate) delays: Mutex<Vec<Duration>>,
+pub struct InstantWaiter {
+    pub delays: Mutex<Vec<Duration>>,
 }
 
 impl RetryWaiter for InstantWaiter {

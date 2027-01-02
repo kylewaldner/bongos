@@ -87,7 +87,7 @@ mod writers;
 pub use give_back::{give_back, last_runs_of};
 #[cfg(any(test, feature = "test-support"))]
 pub use give_back::{give_back_over, record_changed_over};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use give_back::{kept_halted, write_changed_record, write_pause_on};
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
@@ -101,7 +101,7 @@ pub use hosted_hooks::{
     set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
     set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use job_setup::{VERIFY_SANDBOX_PROBE, runner_checks, verify_alerts};
 pub use job_setup::{cache_key, preflight, prepare, verify_job, warm};
 pub use job_verbs::{
@@ -129,13 +129,13 @@ pub use plan::{
     load_at, max_pause_minutes, plan_from_files, planned_kinds, read_records_with_status,
     read_status_records,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use plan::{project_workflow_hashes, remote_records_with_status, status_task_keys};
 pub use settings::{
     PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,
     job_budget, job_budget_async, plan_settings, plan_settings_async, watch_hosted_settings,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
 pub use view::{
     HostedView, desktop_hosted_view, hosted_view, hosted_view_of, hosted_view_with,
