@@ -153,6 +153,8 @@ impl MountTable for FakeMounts {
 pub(crate) struct FakeSources {
     pub(crate) now: Cell<DateTime<Utc>>,
     pub(crate) free: Cell<Option<u64>>,
+    /// Free space of one path, ahead of `free`.
+    pub(crate) free_at: RefCell<Vec<(PathBuf, u64)>>,
     /// The free space a cleanup leaves, when it frees any.
     pub(crate) free_after_cleanup: Cell<Option<u64>>,
     pub(crate) mounts: FakeMounts,
@@ -177,6 +179,7 @@ impl FakeSources {
         Rc::new(Self {
             now: Cell::new(base()),
             free: Cell::new(Some(500 * GB)),
+            free_at: RefCell::default(),
             free_after_cleanup: Cell::new(None),
             mounts: FakeMounts::default(),
             drives: RefCell::default(),
@@ -205,7 +208,10 @@ impl EnvSources for FakeSources {
         self.now.get()
     }
 
-    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        if let Some((_, bytes)) = self.free_at.borrow().iter().find(|(at, _)| at == path) {
+            return Some(*bytes);
+        }
         self.free.get()
     }
 
@@ -780,6 +786,44 @@ async fn with_no_profile_nothing_is_mounted_and_the_run_floor_applies(cx: &mut T
         matches!(&gate, NodeGo::Wait(failure)
             if failure.reason == FailureReason::DiskBelowFloor
                 && failure.detail.contains("1 GB free, floor 2 GB")),
+        "{gate:?}"
+    );
+}
+
+// The start gate also reads the floors of the lane's locations: a node waits when the lane's
+// target is below its floor while the run worktree is fine.
+#[gpui::test]
+async fn a_node_start_waits_when_the_lane_target_is_below_its_floor(cx: &mut TestAppContext) {
+    setup(cx);
+    let root = TempDir::new().unwrap();
+    let target = root.path().join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let bench = Bench::new();
+    let sources = FakeSources::new();
+    {
+        let mut facts = bench.facts.borrow_mut();
+        facts.lane = Some(LaneId::new("disk", 1));
+        facts.lane_dirs.insert("target".to_string(), target.clone());
+    }
+    sources.floors.borrow_mut().push(ProfileFloor {
+        name: "disk-1:target".to_string(),
+        path: target.clone(),
+        floor_bytes: GB,
+        from: "project profile Desk: lane disk-1 target".to_string(),
+    });
+    let handler = handler(&sources, bench.log(), cx);
+    bench.add(1, PROGRAM);
+    let key = NodeKey::new("build", 1);
+    assert_eq!(
+        cx.update(|cx| handler.gate(&run_id(1), &key, cx)),
+        NodeGo::Go
+    );
+    sources.free_at.borrow_mut().push((target, 500));
+    let gate = cx.update(|cx| handler.gate(&run_id(1), &key, cx));
+    assert!(
+        matches!(&gate, NodeGo::Wait(failure)
+            if failure.reason == FailureReason::DiskBelowFloor
+                && failure.detail.contains("500 B free, floor 1 GB")),
         "{gate:?}"
     );
 }

@@ -45,7 +45,7 @@ log_init() {
     # shellcheck disable=SC2012
     ls -1t "$BONGOS_LOG_DIR"/"$1"-2*.log 2>/dev/null | tail -n +16 | xargs -r rm -f
     export BONGOS_LOG_ACTIVE=1 BONGOS_LOG_FILE=$LOG
-    exec 3>&1 >>"$LOG" 2>&1
+    exec 3>&1 4>&2 >>"$LOG" 2>&1
   fi
   trap 'finish_report $?' EXIT
   trap 'exit 130' INT
@@ -169,7 +169,9 @@ target_free_gb() {
 }
 
 # Hard stop only: when the target drive has less than BONGOS_HARD_FREE_GIB GB free (an integer,
-# default 15), print an error and return 1. It never deletes anything; to reclaim space by hand, run
+# default 15), print a line starting "bongos: disk below floor:" (the marker the workflow runner
+# matches to report an environment failure, not a red gate) and return 75. It never deletes
+# anything; to reclaim space by hand, run
 # script/bongos/sweep (stale artifacts) or remove build output you no longer need. An empty or
 # non-integer value falls back to 15; 0 turns the stop off. The check runs only when a command
 # starts, so a cold workspace compile can still write tens of GB after a start at 16 GB free.
@@ -178,9 +180,12 @@ require_space() {
   case $floor_gb in ''|*[!0-9]*) floor_gb=15 ;; esac
   avail_gb=$(target_free_gb)
   if [ "$avail_gb" -lt "$floor_gb" ]; then
-    echo "bongos: only ${avail_gb} GB free for $CARGO_TARGET_DIR; need at least ${floor_gb} GB" >&2
+    local marker="bongos: disk below floor: ${avail_gb} GB free for $CARGO_TARGET_DIR, floor ${floor_gb} GB"
+    echo "$marker" >&2
+    # log_init sends stderr to the log; fd 4 is the caller's own stderr, where the runner reads it.
+    if { true >&4; } 2>/dev/null; then echo "$marker" >&4; fi
     echo "bongos: free space by hand, for example with script/bongos/sweep, or lower BONGOS_HARD_FREE_GIB" >&2
-    return 1
+    return 75
   fi
 }
 
