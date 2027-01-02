@@ -423,61 +423,62 @@ fn observe_runs(
     let Some(engine) = cx.try_global::<WorkflowEngine>() else {
         return Vec::new();
     };
-    let active = engine.lifecycle().active_runs();
+    let active = engine.read(|view| view.active_runs());
     let ids: Vec<String> = active
         .into_iter()
         .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
         .collect();
-    let lifecycle = engine.lifecycle();
-    ids.iter()
-        .filter_map(|run| {
-            let definition = lifecycle.record(run)?.clone();
-            let state = lifecycle.state(run)?;
-            let status = RunStatus::of(&state);
-            let (lifecycle_state, attention) = lifecycle_of(status, state.attention().as_ref());
-            let failure = match &state.ended {
-                Some((EndState::Failed, Some(failure))) => Some(Failure {
-                    class: failure.class.label().to_string(),
-                    reason: failure.reason.label().to_string(),
-                    key: failure.key.clone(),
-                }),
-                _ => None,
-            };
-            let attempt = lifecycle.current_attempt_dir(run);
-            let log_at = attempt
-                .as_ref()
-                .and_then(|dir| modified_ms(&dir.join(EVENTS_FILE)));
-            let nodes = nodes_of(&state, attempt.as_deref(), bounds);
-            // The latest agent event: the run log's last write or the newest output of a node, so
-            // a streaming agent is not reported as silent.
-            let last_event_at = nodes
-                .iter()
-                .filter_map(|node| node.last_output_at)
-                .chain(log_at)
-                .max();
-            let failed_at = failure.as_ref().and(last_event_at);
-            Some(ObservedRun {
-                definition,
-                lifecycle: lifecycle_state,
-                attention,
-                failure,
-                failed_at,
-                // The run log keeps no time per event: the last write of the log is when the event
-                // that raised the attention (the newest one) happened.
-                attention_since: (attention != Attention::None)
-                    .then_some(last_event_at)
-                    .flatten(),
-                // `started_at` falls back to the record's `created` in the writer.
-                started_at: None,
-                progress_at: attempt.as_deref().and_then(|dir| progress_at(&state, dir)),
-                last_event_at,
-                checked: state.finished.iter().any(|finished| finished.succeeded()),
-                time_limit_at: None,
-                overrun_dismissed: dismissed.contains(run),
-                nodes,
+    engine.read(|lifecycle| {
+        ids.iter()
+            .filter_map(|run| {
+                let definition = lifecycle.record(run)?.clone();
+                let state = lifecycle.state(run)?;
+                let status = RunStatus::of(&state);
+                let (lifecycle_state, attention) = lifecycle_of(status, state.attention().as_ref());
+                let failure = match &state.ended {
+                    Some((EndState::Failed, Some(failure))) => Some(Failure {
+                        class: failure.class.label().to_string(),
+                        reason: failure.reason.label().to_string(),
+                        key: failure.key.clone(),
+                    }),
+                    _ => None,
+                };
+                let attempt = lifecycle.current_attempt_dir(run);
+                let log_at = attempt
+                    .as_ref()
+                    .and_then(|dir| modified_ms(&dir.join(EVENTS_FILE)));
+                let nodes = nodes_of(&state, attempt.as_deref(), bounds);
+                // The latest agent event: the run log's last write or the newest output of a node, so
+                // a streaming agent is not reported as silent.
+                let last_event_at = nodes
+                    .iter()
+                    .filter_map(|node| node.last_output_at)
+                    .chain(log_at)
+                    .max();
+                let failed_at = failure.as_ref().and(last_event_at);
+                Some(ObservedRun {
+                    definition,
+                    lifecycle: lifecycle_state,
+                    attention,
+                    failure,
+                    failed_at,
+                    // The run log keeps no time per event: the last write of the log is when the event
+                    // that raised the attention (the newest one) happened.
+                    attention_since: (attention != Attention::None)
+                        .then_some(last_event_at)
+                        .flatten(),
+                    // `started_at` falls back to the record's `created` in the writer.
+                    started_at: None,
+                    progress_at: attempt.as_deref().and_then(|dir| progress_at(&state, dir)),
+                    last_event_at,
+                    checked: state.finished.iter().any(|finished| finished.succeeded()),
+                    time_limit_at: None,
+                    overrun_dismissed: dismissed.contains(run),
+                    nodes,
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
 }
 
 /// When the run log of the attempt in `attempt_dir` was last written, in Unix milliseconds: the
@@ -924,14 +925,23 @@ struct EndedRun {
 fn ended_run(run: &str, state: RunStatus, cx: &App) -> Option<EndedRun> {
     let engine = cx.try_global::<WorkflowEngine>()?;
     let project = engine.run_project_id(run)?;
-    let lifecycle = engine.lifecycle();
-    let workflow = lifecycle
-        .record(run)
-        .map(|record| record.workflow.clone())
-        .unwrap_or_default();
+    let (workflow, ended, attempt) = engine.read(|lifecycle| {
+        let workflow = lifecycle
+            .record(run)
+            .map(|record| record.workflow.clone())
+            .unwrap_or_default();
+        let (ended, attempt) = if state == RunStatus::Failed {
+            (
+                lifecycle.state(run).and_then(|state| state.ended),
+                lifecycle.current_attempt_dir(run),
+            )
+        } else {
+            (None, None)
+        };
+        (workflow, ended, attempt)
+    });
     let text = format!("Run {run} of {workflow} {}", state.label());
     let failure = if state == RunStatus::Failed {
-        let ended = lifecycle.state(run).and_then(|state| state.ended);
         let (key, detail) = match ended {
             Some((EndState::Failed, Some(failure))) => {
                 let detail = if failure.detail.is_empty() {
@@ -943,8 +953,7 @@ fn ended_run(run: &str, state: RunStatus, cx: &App) -> Option<EndedRun> {
             }
             _ => (String::new(), "no failure recorded".to_string()),
         };
-        let at = lifecycle
-            .current_attempt_dir(run)
+        let at = attempt
             .and_then(events_modified)
             .unwrap_or_else(|| system_clock()());
         Some((key, format!("{text}: {detail}"), at))

@@ -660,17 +660,16 @@ impl HealContext {
         if status == RunStatus::Running && self.shared().estimated.insert(run.to_string()) {
             self.write_estimate(&engine, &project, run, cx);
         }
-        let (heal_id, triage) = {
-            let lifecycle = engine.lifecycle();
-            let Some(record) = lifecycle.record(run) else {
-                return;
-            };
+        let Some((heal_id, triage)) = engine.read(|lifecycle| {
+            let record = lifecycle.record(run)?;
             let heal_id = heal_id_of(record);
             let triage = heal_id
                 .as_ref()
                 .and_then(|_| lifecycle.state(run))
                 .and_then(|state| triage_text(&state));
-            (heal_id, triage)
+            Some((heal_id, triage))
+        }) else {
+            return;
         };
         if let Some(heal_id) = &heal_id {
             self.shared()
@@ -794,7 +793,7 @@ impl HealContext {
         run: &str,
         cx: &mut App,
     ) {
-        let Some(record) = engine.lifecycle().record(run).cloned() else {
+        let Some(record) = engine.read(|view| view.record(run).cloned()) else {
             return;
         };
         let Some((repo, writer)) = self.repo(project).and_then(|repo| {
@@ -836,18 +835,21 @@ impl HealContext {
 
     /// The agent tries of heal run `run` of `project` that ended since the last look, each once.
     fn new_try_ends(&self, engine: &WorkflowEngine, project: &str, run: &str) -> Vec<TryEnd> {
-        let lifecycle = engine.lifecycle();
-        let (Some(record), Some(state)) = (lifecycle.record(run), lifecycle.state(run)) else {
+        let Some((record, state, attempt)) = engine.read(|lifecycle| {
+            let (Some(record), Some(state)) = (lifecycle.record(run), lifecycle.state(run)) else {
+                return None;
+            };
+            Some((record.clone(), state, lifecycle.current_attempt_dir(run)))
+        }) else {
             return Vec::new();
         };
-        let attempt = lifecycle.current_attempt_dir(run);
         let routing = self.shared().routing.get(project).cloned().flatten();
         let continues = RunStatus::of(&state).is_active();
         let mut shared = self.shared();
         try_ends(
             run,
             &state,
-            record,
+            &record,
             attempt.as_deref(),
             routing.as_ref(),
             continues,
@@ -1081,10 +1083,11 @@ impl RunFactsSource for EngineRunFacts {
         if engine.run_project_id(run_id).as_deref() != Some(project) {
             return None;
         }
-        let lifecycle = engine.lifecycle();
-        let record = lifecycle.record(run_id)?;
-        let state = lifecycle.state(run_id)?;
-        Some(facts_of(run_id, record, &state))
+        engine.read(|lifecycle| {
+            let record = lifecycle.record(run_id)?;
+            let state = lifecycle.state(run_id)?;
+            Some(facts_of(run_id, record, &state))
+        })
     }
 }
 
@@ -1253,7 +1256,7 @@ impl HealEngine for QueuedEngine {
     fn cost_usd(&self, _project: &str, run: &str) -> f64 {
         self.0
             .engine()
-            .and_then(|engine| engine.lifecycle().state(run))
+            .and_then(|engine| engine.read(|view| view.state(run)))
             .map_or(0.0, |state| state.cost_usd)
     }
 }
@@ -1275,7 +1278,7 @@ impl OverrunStops for EngineOverrunStops {
             .0
             .engine()
             .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
-        match engine.lifecycle().status(run_id) {
+        match engine.read(|view| view.status(run_id)) {
             Some(status) if status.is_active() => {}
             Some(status) => return Err(format!("run {run_id} is {}", status.label())),
             None => return Err(format!("there is no run {run_id}")),
@@ -1387,8 +1390,7 @@ impl HealRerunEngine for QueuedRerun {
             .engine()
             .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
         let state = engine
-            .lifecycle()
-            .state(run)
+            .read(|view| view.state(run))
             .ok_or_else(|| refused(format!("there is no run {run}")))?;
         let Some((EndState::Failed, Some(failure))) = &state.ended else {
             return Err(refused(format!("run {run} is not failed")));
@@ -1562,10 +1564,11 @@ struct EngineFailures(Arc<HealContext>);
 impl HealFailures for EngineFailures {
     fn failure(&self, _project: &str, heal: &ActiveHeal) -> HealFailure {
         let read = self.0.engine().and_then(|engine| {
-            let lifecycle = engine.lifecycle();
-            let record = lifecycle.record(&heal.run)?.clone();
-            let state = lifecycle.state(&heal.run)?;
-            Some((record, state))
+            engine.read(|lifecycle| {
+                let record = lifecycle.record(&heal.run)?.clone();
+                let state = lifecycle.state(&heal.run)?;
+                Some((record, state))
+            })
         });
         let failure = read.as_ref().and_then(|(_, state)| match &state.ended {
             Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
@@ -1618,10 +1621,13 @@ impl HealBriefs for StoreBriefs {
     fn input(&self, _project: &str, heal: &ActiveHeal) -> BriefInput {
         let mut input = BriefInput::default();
         if let Some(engine) = self.context.engine() {
-            let lifecycle = engine.lifecycle();
-            if let Some((EndState::Failed, Some(failure))) =
-                lifecycle.state(&heal.run).and_then(|state| state.ended)
-            {
+            let (ended, attempt) = engine.read(|lifecycle| {
+                (
+                    lifecycle.state(&heal.run).and_then(|state| state.ended),
+                    lifecycle.current_attempt_dir(&heal.run),
+                )
+            });
+            if let Some((EndState::Failed, Some(failure))) = ended {
                 input.failure = BriefFailure {
                     class: failure.class.label().to_string(),
                     reason: failure.reason.label().to_string(),
@@ -1634,7 +1640,7 @@ impl HealBriefs for StoreBriefs {
                         .unwrap_or_default(),
                 };
             }
-            if let Some(dir) = lifecycle.current_attempt_dir(&heal.run) {
+            if let Some(dir) = attempt {
                 input.evidence = BriefEvidence {
                     stream: dir.join("stream.jsonl").to_string_lossy().into_owned(),
                     policy: dir.join("policy.jsonl").to_string_lossy().into_owned(),
@@ -1681,7 +1687,7 @@ impl HealLearning for RepoLearning {
         let dir = self
             .0
             .engine()
-            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+            .and_then(|engine| engine.read(|view| view.current_attempt_dir(run)))
             .ok_or_else(|| format!("run {run} has no attempt folder here"))?;
         use std::io::Write as _;
         std::fs::OpenOptions::new()
@@ -1790,16 +1796,17 @@ impl HealLandingSeam for RepoLanding {
             .0
             .engine()
             .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
-        let lifecycle = engine.lifecycle();
-        let record = lifecycle
-            .record(heal_run)
-            .ok_or_else(|| format!("the heal run {heal_run} has no record here"))?;
-        let state = lifecycle
-            .state(heal_run)
-            .ok_or_else(|| format!("the state of heal run {heal_run} cannot be read"))?;
-        Ok(HealRunRecord {
-            state,
-            pass_limits: record.pass_limits.clone(),
+        engine.read(|lifecycle| {
+            let record = lifecycle
+                .record(heal_run)
+                .ok_or_else(|| format!("the heal run {heal_run} has no record here"))?;
+            let state = lifecycle
+                .state(heal_run)
+                .ok_or_else(|| format!("the state of heal run {heal_run} cannot be read"))?;
+            Ok(HealRunRecord {
+                state,
+                pass_limits: record.pass_limits.clone(),
+            })
         })
     }
 
@@ -1868,7 +1875,7 @@ impl HealLandingSeam for RepoLanding {
         };
         self.0
             .engine()
-            .and_then(|engine| engine.lifecycle().status(&run))
+            .and_then(|engine| engine.read(|view| view.status(&run)))
             .is_some_and(|status| status.is_active())
     }
 
@@ -1876,19 +1883,19 @@ impl HealLandingSeam for RepoLanding {
         let engine = self.0.engine()?;
         if let Some(run) = self.0.heal_run(heal_id)
             && engine
-                .lifecycle()
-                .status(&run)
+                .read(|view| view.status(&run))
                 .is_some_and(|status| status.is_active())
         {
             return Some(run);
         }
-        let lifecycle = engine.lifecycle();
-        lifecycle.active_runs().into_iter().rev().find(|run| {
-            lifecycle
-                .record(run)
-                .and_then(heal_id_of)
-                .is_some_and(|id| id == heal_id)
-                && engine.run_project_id(run).as_deref() == Some(project)
+        engine.read(|lifecycle| {
+            lifecycle.active_runs().into_iter().rev().find(|run| {
+                lifecycle
+                    .record(run)
+                    .and_then(heal_id_of)
+                    .is_some_and(|id| id == heal_id)
+                    && engine.run_project_id(run).as_deref() == Some(project)
+            })
         })
     }
 }
@@ -1920,11 +1927,10 @@ impl RepoHealCheck {
 impl HealCheckWork for RepoHealCheck {
     fn working_copy(&self, run: &str) -> Option<PathBuf> {
         let engine = self.0.engine()?;
-        let lifecycle = engine.lifecycle();
-        match &lifecycle.record(run)?.tree {
+        engine.read(|lifecycle| match &lifecycle.record(run)?.tree {
             Some(RunTreeRecord::Existing { path }) => Some(path.clone()),
             _ => None,
-        }
+        })
     }
 
     fn context(&self, run: &str, copy: &Path) -> Result<CheckContext, String> {
