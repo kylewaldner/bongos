@@ -27,21 +27,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ::settings::Settings as _;
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use bongos_forge::{CallOptions, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
     PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored,
 };
-use bongos_hosted::evidence::{
-    Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
-    build as build_evidence, evidence_name,
-};
-use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded};
+use bongos_hosted::evidence::Scrub;
+use bongos_hosted::github_words::Loaded;
 use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
-use bongos_hosted::progress::{
-    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress,
-};
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::triggers::HostedTriggers;
 use bongos_hosted::verify_job::RunnerChecks;
@@ -62,8 +56,7 @@ use bongos_supervision_model::pass::Thresholds;
 use bongos_supervision_model::watchers::Declaration;
 use bongos_work_engine::pr_watch;
 use bongos_workflow_model::FailureReason;
-use gpui::{App, AppContext as _, Task};
-use serde_json::{Value, json};
+use gpui::App;
 
 use crate::hosted_support::file_at;
 
@@ -71,7 +64,6 @@ mod hosted_hooks;
 mod pass_queues;
 mod pass_seams;
 mod settings;
-mod writers;
 
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
@@ -100,12 +92,6 @@ pub use settings::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
-pub use writers::{
-    EVIDENCE_OFF, EvidenceFlight, EvidenceSource, FORCED_EVIDENCE_WAITS, GiveBackEvidence,
-    SharedEvidence, SharedWriter, begin_evidence, begin_write, evidence_input, evidence_now,
-    evidence_source_of, evidence_write, kind_of_engine, process_evidence_writer, progress,
-    run_write, unix_now,
-};
 
 /// The namespace of the host command and the name of the read mode.
 pub const GITHUB_NAMESPACE: &str = "github";

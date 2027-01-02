@@ -36,6 +36,7 @@ mod test_support {
     pub mod hosted;
 }
 mod view;
+mod writers;
 
 use gpui::App;
 
@@ -45,6 +46,12 @@ pub use plan::{
     plan_from_files, planned_kinds, read_status_records,
 };
 pub use view::read_hosted_view;
+pub use writers::{
+    EVIDENCE_OFF, EvidenceFlight, EvidenceSource, FORCED_EVIDENCE_WAITS, GiveBackEvidence,
+    SharedEvidence, SharedWriter, begin_evidence, begin_write, evidence_input, evidence_now,
+    evidence_source_of, evidence_write, kind_of_engine, process_evidence_writer, progress,
+    run_write, unix_now,
+};
 
 /// Registers the host command and the read mode `github`.
 pub fn init(cx: &mut App) {

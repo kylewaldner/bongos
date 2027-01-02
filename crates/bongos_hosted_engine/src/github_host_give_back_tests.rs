@@ -140,9 +140,8 @@ mod held_by_fix {
     use bongos_workflow_model::record::FinishedNode;
 
     use crate::give_back::{give_back_over, kept_halted};
-    use bongos_lanes::github_host::{
-        EvidenceSource, LastRunRead, evidence_input, scrub_of, tests_scrub_of,
-    };
+    use crate::writers::{EvidenceSource, evidence_input};
+    use bongos_lanes::github_host::{LastRunRead, scrub_of, tests_scrub_of};
     use bongos_lanes::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
