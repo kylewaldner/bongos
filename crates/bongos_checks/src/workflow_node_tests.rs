@@ -7,8 +7,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use bongos_workflow::present::run_view::{Mode, RunData, Snapshot};
 use bongos_workflow::process::ProcessRecord;
-use bongos_workflow::run_view::{Mode, RunData, Snapshot};
 use bongos_workflow::runtime::{Finish, RunSpec, Runner, Runtime};
 use bongos_workflow::{BuiltinNodes, NodeStatusSources};
 use bongos_workflow_model::record::EndState;

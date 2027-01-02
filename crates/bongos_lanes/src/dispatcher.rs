@@ -678,7 +678,9 @@ impl JobEngine for WorkflowEngine {
         state
             .running
             .iter()
-            .map(|(key, node)| bongos_workflow::run_view::try_dir(&attempt, key, node.try_number))
+            .map(|(key, node)| {
+                bongos_workflow::present::run_view::try_dir(&attempt, key, node.try_number)
+            })
             .collect()
     }
 

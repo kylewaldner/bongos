@@ -1458,7 +1458,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         let held = crate::remote_claims::HeldTasks::get("p", cx);
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, "t1");
-        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        let infos = cx.global::<bongos_workflow::present::runs_panel::HostedRunInfos>();
         assert_eq!(
             infos.0.get("77"),
             Some(&(
@@ -1677,7 +1677,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
         let held = crate::remote_claims::HeldTasks::get("p", cx);
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, "t1");
-        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        let infos = cx.global::<bongos_workflow::present::runs_panel::HostedRunInfos>();
         assert_eq!(
             infos.0.get("77"),
             Some(&(
@@ -2098,7 +2098,7 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         assert_eq!(lanes[0].0, LaneId::new("build", 1));
         assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
         let links = &cx
-            .global::<bongos_workflow::runs_panel::HostedBranchLinks>()
+            .global::<bongos_workflow::present::runs_panel::HostedBranchLinks>()
             .0;
         assert_eq!(
             links.get(&(request.id(), 0)).map(String::as_str),
@@ -6459,14 +6459,14 @@ fn two_projects_published_in_turn_each_read_their_own_view(cx: &mut TestAppConte
         assert_eq!(all, ["a-task", "b-task"]);
 
         // The Runs panel lists both projects' runs.
-        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        let infos = cx.global::<bongos_workflow::present::runs_panel::HostedRunInfos>();
         assert!(infos.0.contains_key("1") && infos.0.contains_key("2"));
 
         // One publish replaces one project's entry only.
         crate::github_host::publish_hosted_view("a", crate::github_host::HostedView::default(), cx);
         assert!(HostedCapUsage::get("a", cx).is_empty());
         assert_eq!(HostedCapUsage::get("b", cx)[0].cap, 8);
-        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        let infos = cx.global::<bongos_workflow::present::runs_panel::HostedRunInfos>();
         assert!(!infos.0.contains_key("1") && infos.0.contains_key("2"));
     });
 }
