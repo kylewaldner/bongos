@@ -761,17 +761,7 @@ fn head_lines(text: &str, count: usize) -> String {
     text.lines().take(count).collect::<Vec<_>>().join("\n")
 }
 
-/// The record directory of a try, `<attempt>/nodes/<node>/<branch>/<pass>-<try>`.
-pub fn try_dir(attempt: &Path, key: &NodeKey, try_number: u32) -> PathBuf {
-    let base = attempt.join("nodes").join(&key.node);
-    let leaf = format!("{}-{try_number}", key.pass);
-    let with_branch = base.join(key.branch_label()).join(&leaf);
-    if with_branch.exists() || !key.branch.is_empty() {
-        with_branch
-    } else {
-        base.join(leaf)
-    }
-}
+pub use crate::run_documents::try_dir;
 
 /// The last [`LOG_LINES`] lines of the output of a try (stdout, or the agent's stream, then
 /// stderr). These are files of the run's record, never of the worktree.

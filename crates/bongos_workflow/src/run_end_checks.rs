@@ -698,7 +698,7 @@ fn sessions(state: &RunState, attempt_dir: &std::path::Path) -> Vec<PathBuf> {
     keys.into_iter()
         .filter_map(|key| {
             let last = state.last_finish(key)?;
-            let stream = crate::present::run_view::try_dir(attempt_dir, key, last.try_number)
+            let stream = crate::run_documents::try_dir(attempt_dir, key, last.try_number)
                 .join(crate::runner_claude::STREAM_FILE);
             stream.is_file().then_some(stream)
         })

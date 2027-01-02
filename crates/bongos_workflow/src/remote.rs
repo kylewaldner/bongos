@@ -9,11 +9,11 @@ use serde_json::Value;
 use settings::Settings as _;
 use std::rc::Rc;
 
-use crate::SummaryChoices;
 use crate::WorkflowsSettings;
 use crate::actions::OFF_MESSAGE;
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{BY_PERSON, Refusal, RunId, StartRequest};
+use crate::present::summary::SummaryChoices;
 use bongos_workflow_model::{FailureReason, UnattendedChoice, UnattendedSource};
 
 /// The commands of the workflow engine a window (or the command line) sends to the writer.
@@ -87,7 +87,7 @@ impl OnOff {
     }
 }
 
-/// The name of the pre-run summary's unattended choice ([`crate::SummaryChoices`]).
+/// The name of the pre-run summary's unattended choice ([`crate::present::summary::SummaryChoices`]).
 pub const UNATTENDED_CHOICE: &str = "unattended";
 
 /// How this process reaches the writer of the projects it does not hold.

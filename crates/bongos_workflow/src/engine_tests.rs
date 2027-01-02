@@ -540,7 +540,7 @@ fn a_hand_start_with_the_unattended_toggle_off_records_the_start_choice(cx: &mut
         crate::ProjectUnattended::set(|_, _| true, cx);
         let mut toggled = std::collections::BTreeMap::new();
         toggled.insert("flip".to_string(), false);
-        crate::SummaryChoices::register(
+        crate::present::summary::SummaryChoices::register(
             "flip",
             |_, _| None,
             |request, value| {
@@ -552,7 +552,7 @@ fn a_hand_start_with_the_unattended_toggle_off_records_the_start_choice(cx: &mut
             cx,
         );
         let mut request = StartRequest::new(LEAF);
-        crate::SummaryChoices::apply(&toggled, &mut request, cx);
+        crate::present::summary::SummaryChoices::apply(&toggled, &mut request, cx);
         assert_eq!(request.unattended.map(|choice| choice.value), Some(false));
     });
     let mut request = StartRequest::new(LEAF);

@@ -10,7 +10,7 @@ use bongos_lanes::{SummaryAbout, SummarySection};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::AuthorKind;
 use bongos_work_model::commands::Context as WorkContext;
-use bongos_workflow::{SummaryFacts, SummaryLine};
+use bongos_workflow::present::summary::{SummaryFacts, SummaryLine};
 use bongos_workflow_model::definition::Scope;
 use bongos_workflow_model::{Definition, Layer};
 use gpui::App;
