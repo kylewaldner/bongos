@@ -12,10 +12,9 @@ use bongos_hosted::github_words::{Refusal, answer};
 use bongos_hosted_model::github_request::{GithubRoute, GithubVerb, RoutedVerb};
 use bongos_lanes::github_host::{
     GITHUB_NAMESPACE, GITHUB_OFF, PlanSettings, api_limits, cancel_check, claim_firing_verb,
-    clear_pause, dispatch, evidence_read, evidence_write, fan_cap, give_back, healing,
-    held_view_of, in_transaction, is_enabled, live_counts, load, plan_settings, planned_kinds,
-    planned_pick, progress, read_status_records, release_task, run_live_answer, run_reporting,
-    unix_now,
+    clear_pause, evidence_read, evidence_write, fan_cap, give_back, healing, held_view_of,
+    in_transaction, is_enabled, live_counts, load, plan_settings, planned_kinds, planned_pick,
+    progress, read_status_records, release_task, run_live_answer, run_reporting, unix_now,
 };
 use bongos_lanes::hosted_support::{location, read_only_repo};
 use bongos_project_repo::{PeerIdentity, ProjectRepo, StateReader};
@@ -61,7 +60,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
     match verb {
         GithubVerb::Prepare => return prepare(repo, cx),
         GithubVerb::Preflight => return preflight(repo, cx),
-        GithubVerb::Dispatch => return dispatch(repo, route.report, cx),
+        GithubVerb::Dispatch => return crate::pass::dispatch(repo, route.report, cx),
         GithubVerb::VerifyJob => {
             return match route.require_nonce() {
                 Ok(nonce) => verify_job(repo, nonce, cx),

@@ -11,9 +11,8 @@ use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use bongos_work_model::fixtures::{done, file_mut, id_of, pr_ship, tree};
 use bongos_work_model::store::WorkTree;
 
-use bongos_lanes::github_host::{
-    HostedQueues, free_fix_item, hosted_explain, queue_fixes, with_fix_lines,
-};
+use crate::pass::with_fix_lines;
+use bongos_lanes::github_host::{HostedQueues, free_fix_item, hosted_explain, queue_fixes};
 
 const LINKS_TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
      pulls = { queue = \"fixes\", workflow = \"fix\" }\n[[kind]]\nname = \"review\"\ncount = 1\n";
