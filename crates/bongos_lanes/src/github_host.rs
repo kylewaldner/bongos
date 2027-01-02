@@ -2596,6 +2596,7 @@ pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
         } else {
             Vec::new()
         },
+        created: 0,
     }
 }
 
@@ -2728,7 +2729,9 @@ pub(crate) fn begin_evidence(
         };
         return Err(outcome.text());
     }
-    let record = build_evidence(&evidence_input(source), scrub, healing.evidence_max_kib);
+    let mut input = evidence_input(source);
+    input.created = decider.stamp(&source.last.run, now);
+    let record = build_evidence(&input, scrub, healing.evidence_max_kib);
     match decider.begin(now, Some(&record), force) {
         EvidenceBegin::Skip(outcome) => Err(outcome.text()),
         EvidenceBegin::Write(record) => Ok(EvidenceFlight {
@@ -3531,21 +3534,7 @@ pub(crate) struct HostHealth {
 /// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
 /// that has not ended also names (that evidence is still in use, so it is never deleted).
 pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
-    use bongos_pools_model::ItemState;
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
-    let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
-        item.healing
-            .iter()
-            .flat_map(|healing| &healing.stops)
-            .filter_map(|stop| stop.evidence.clone())
-            .collect()
-    };
-    let (ended, open): (Vec<_>, Vec<_>) = view
-        .items
-        .into_iter()
-        .map(|entry| entry.item)
-        .partition(|item| matches!(item.state, ItemState::Done | ItemState::Closed));
-    let in_use: BTreeSet<String> = open.iter().flat_map(evidence_of).collect();
+    let (ended, in_use) = split_items(body).map_err(|error| error.message().to_string())?;
     Ok(ended
         .iter()
         .map(|item| bongos_hosted::health::EndedItem {
@@ -3556,6 +3545,36 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
                 .collect(),
         })
         .collect())
+}
+
+/// The evidence records the stops of `item` name.
+fn evidence_of(item: &bongos_pools_model::Item) -> Vec<String> {
+    item.healing
+        .iter()
+        .flat_map(|healing| &healing.stops)
+        .filter_map(|stop| stop.evidence.clone())
+        .collect()
+}
+
+/// The items of a fix queue's record `body` that ended (`Done` or `Closed`), and the evidence
+/// records the others (open, claimed or exhausted) name.
+fn split_items(
+    body: &str,
+) -> Result<(Vec<bongos_pools_model::Item>, BTreeSet<String>), toml::de::Error> {
+    use bongos_pools_model::ItemState;
+    let view = toml::from_str::<QueueView>(body)?;
+    let (ended, open): (Vec<_>, Vec<_>) = view
+        .items
+        .into_iter()
+        .map(|entry| entry.item)
+        .partition(|item| matches!(item.state, ItemState::Done | ItemState::Closed));
+    let in_use = open.iter().flat_map(evidence_of).collect();
+    Ok((ended, in_use))
+}
+
+/// The evidence records of a fix queue's record `body` that an item that has not ended names.
+pub(crate) fn live_evidence_of(body: &str) -> Option<BTreeSet<String>> {
+    split_items(body).ok().map(|(_, in_use)| in_use)
 }
 
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
@@ -3789,6 +3808,10 @@ impl HealthSeams for HostHealth {
         body: &str,
     ) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
         ended_items_of(body)
+    }
+
+    fn live_evidence(&mut self, _queue: &str, body: &str) -> Option<BTreeSet<String>> {
+        live_evidence_of(body)
     }
 
     fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
