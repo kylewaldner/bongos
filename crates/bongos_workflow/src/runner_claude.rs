@@ -821,6 +821,21 @@ pub fn classify(
         return fail(FailureReason::McpServerUnavailable, server);
     }
 
+    // An overloaded or unreachable API is the environment's, not the task's: the run waits on
+    // the network probe instead of counting a try.
+    let errored = result.is_none_or(|result| {
+        result
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    if errored
+        && exit != Exit::TimedOut
+        && let Some(said) = api_outage(result, stderr)
+    {
+        return fail(FailureReason::NetworkUnavailable, said);
+    }
+
     let Some(result) = result else {
         if says_logged_out(stderr) {
             return fail(
@@ -831,8 +846,9 @@ pub fn classify(
         if exit != Exit::Code(0) {
             return fail(FailureReason::AgentExitedNonzero, exit_detail(exit, stderr));
         }
+        // A crash with no result is a task failure, not a fault of the definition.
         return fail(
-            FailureReason::NodeOutputInvalid,
+            FailureReason::AgentExitedNonzero,
             "the agent ended without a result".to_string(),
         );
     };
@@ -1005,6 +1021,27 @@ fn lost_session(result: Option<&Value>, stderr: &str) -> Option<String> {
         .find(|line| {
             let line = line.to_lowercase();
             LOST_SESSION_WORDS.iter().any(|words| line.contains(words))
+        })
+        .map(str::to_string)
+}
+
+/// The line of the result text or stderr that says the API was overloaded (529) or unreachable.
+fn api_outage(result: Option<&Value>, stderr: &str) -> Option<String> {
+    let text = result
+        .and_then(|result| result.get("result"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    text.lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| {
+            let line = line.to_lowercase();
+            line.contains("overloaded")
+                || line.contains("api error: 529")
+                || line.contains("cant reach the api")
+                || line.contains("can't reach the api")
+                || line.contains("cannot reach the api")
+                || line.contains("eai_again")
         })
         .map(str::to_string)
 }
