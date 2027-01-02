@@ -410,11 +410,14 @@ impl GroupOp {
 }
 
 /// The group defaults a project's `[task_groups]` table declares; every field is optional.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `design_workflow` and `finish_workflow` name the workflows a new group branch starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectGroupDefaults {
     pub landing: Option<LandingMode>,
     pub landing_retries: Option<u32>,
     pub update_when_behind: Option<u32>,
+    pub design_workflow: Option<String>,
+    pub finish_workflow: Option<String>,
 }
 
 /// The group defaults of the user's settings.
@@ -459,7 +462,21 @@ pub fn project_defaults(project: &ProjectFile) -> Result<ProjectGroupDefaults> {
         landing,
         landing_retries: count(table, "landing_retries")?,
         update_when_behind: count(table, "update_when_behind")?,
+        design_workflow: workflow_name(table, "design_workflow")?,
+        finish_workflow: workflow_name(table, "finish_workflow")?,
     })
+}
+
+fn workflow_name(table: &toml::Table, key: &str) -> Result<Option<String>> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| Some(name.to_string()))
+            .ok_or_else(|| invalid(&format!("`task_groups.{key}` must be a workflow name"))),
+    }
 }
 
 fn count(table: &toml::Table, key: &str) -> Result<Option<u32>> {

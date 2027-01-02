@@ -635,6 +635,11 @@ fn each_group_wait_has_a_line_that_names_the_group_and_the_job() {
             GroupWait::NoWorkflow,
             "group g design: no workflow declared for this job",
         ),
+        (
+            GroupJob::Design,
+            GroupWait::NoDesignWorkflow,
+            "group g design: waits: no design workflow declared and the group has no children",
+        ),
     ];
     for (job, group_wait, line) in cases {
         assert_eq!(wait(job, group_wait), line);

@@ -138,7 +138,7 @@ pub fn group_decls(tree: &WorkTree, project: &str) -> Vec<GroupDecl> {
         decls.push(GroupDecl {
             id: TaskId::new(file.id.clone()),
             branch: branch.clone(),
-            project: defaults,
+            project: defaults.clone(),
             children: children_of(task, tree),
             done: file.status == bongos_work_model::Status::Done,
         });
@@ -1635,6 +1635,9 @@ pub fn reason_text(reason: &GroupWaitReason) -> String {
             GroupWait::DesignDone => "design already done".to_string(),
             GroupWait::FinishStarted => "finish already started".to_string(),
             GroupWait::NoWorkflow => "no workflow declared for this job".to_string(),
+            GroupWait::NoDesignWorkflow => {
+                "waits: no design workflow declared and the group has no children".to_string()
+            }
         },
     }
 }

@@ -269,6 +269,24 @@ mod policy_tests {
     }
 
     #[test]
+    fn project_workflow_names_are_parsed() {
+        let defaults = project_defaults(&project_with(
+            "[task_groups]\ndesign_workflow = \" d \"\nfinish_workflow = \"f\"",
+        ))
+        .unwrap();
+        assert_eq!(defaults.design_workflow.as_deref(), Some("d"));
+        assert_eq!(defaults.finish_workflow.as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn a_wrong_typed_workflow_name_is_an_error() {
+        let error =
+            project_defaults(&project_with("[task_groups]\ndesign_workflow = 3")).unwrap_err();
+        assert!(error.to_string().contains("task_groups.design_workflow"));
+        assert!(project_defaults(&project_with("[task_groups]\nfinish_workflow = 3")).is_err());
+    }
+
+    #[test]
     fn wrong_typed_counts_are_errors() {
         assert!(
             project_defaults(&project_with("[task_groups]\nlanding_retries = \"many\"")).is_err()

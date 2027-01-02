@@ -188,7 +188,10 @@ fn group_jobs_childless_group_with_design_workflow_is_a_candidate() {
     no_design.workflows.design = None;
     let pick = plain(&[no_design]);
     assert!(pick.candidates.is_empty());
-    assert!(pick.waits.is_empty());
+    assert_eq!(
+        wait_of(&pick, "g", GroupJob::Design),
+        Some(GroupWaitReason::Group(GroupWait::NoDesignWorkflow))
+    );
 }
 
 #[test]
