@@ -1057,6 +1057,36 @@ fn a_lane_run_adds_its_variables_and_edits_and_no_edit_changes_the_node_names() 
     assert!(edits_only.writable_dirs().is_empty());
 }
 
+#[test]
+fn a_run_in_a_hosted_job_gets_its_deadline_and_no_edit_spoofs_it() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let base = base_env(root.path());
+    let spoof = vec![EnvEdit::Set {
+        name: "BONGOS_JOB_DEADLINE".to_string(),
+        value: "1".to_string(),
+    }];
+
+    let hosted = crate::runtime::RunSetup {
+        env: spoof.clone(),
+        job_deadline: Some(1_700_000_000),
+        ..Default::default()
+    };
+    node.env = hosted.env_edits();
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+    assert_eq!(env["BONGOS_JOB_DEADLINE"], "1700000000");
+
+    // Outside a hosted job there is none, and the run's own edit never sets it.
+    let local = crate::runtime::RunSetup {
+        env: spoof,
+        job_deadline: None,
+        ..Default::default()
+    };
+    node.env = local.env_edits();
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+    assert!(!env.contains_key("BONGOS_JOB_DEADLINE"), "{env:#?}");
+}
+
 fn env_with_edits(edits: Vec<EnvEdit>) -> (BTreeMap<String, String>, String) {
     let root = TempDir::new().unwrap();
     let mut node = node(&definition(), "triage", root.path(), 1);

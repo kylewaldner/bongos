@@ -97,6 +97,7 @@ impl Fixture {
             role: crate::process::ProcessRole::Part,
             stderr: None,
             env: EnvBase::Own,
+            job_deadline: None,
             evidence: None,
             output_limit: Some(1024 * 1024),
             result_limit: 64 * 1024,
@@ -442,6 +443,34 @@ fn an_unset_variable_is_absent_and_the_check_variables_are_set() {
     ] {
         assert!(names.contains(&name.to_string()), "{name} in {names:?}");
     }
+}
+
+/// A check running `sh -c <script>` on a base holding `PATH` and a spoofed job deadline.
+fn deadline_spec(fixture: &Fixture, script: &str, job_deadline: Option<u64>) -> PartSpec {
+    let mut spec = fixture.spec(CheckDecl {
+        name: "deadline".to_string(),
+        command: Some(vec!["sh".to_string(), "-c".to_string(), script.to_string()]),
+        ..CheckDecl::default()
+    });
+    spec.env = EnvBase::Lane(vec![
+        ("PATH".to_string(), std::env::var("PATH").unwrap()),
+        ("BONGOS_JOB_DEADLINE".to_string(), "1".to_string()),
+    ]);
+    spec.job_deadline = job_deadline;
+    spec
+}
+
+#[test]
+fn a_check_in_a_hosted_job_gets_the_job_deadline_and_none_is_inherited() {
+    let fixture = fixture();
+    let hosted = deadline_spec(
+        &fixture,
+        "test \"$BONGOS_JOB_DEADLINE\" = 1700000000",
+        Some(1_700_000_000),
+    );
+    assert_eq!(block_on(run_part(hosted)).verdict, Verdict::Pass);
+    let local = deadline_spec(&fixture, "test -z \"${BONGOS_JOB_DEADLINE+set}\"", None);
+    assert_eq!(block_on(run_part(local)).verdict, Verdict::Pass);
 }
 
 #[test]

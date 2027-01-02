@@ -1222,6 +1222,7 @@ fn setup_of(
         project_repository,
         gate: None,
         token_grants: Default::default(),
+        job_deadline: None,
     }
 }
 
