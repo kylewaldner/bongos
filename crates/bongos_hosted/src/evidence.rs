@@ -380,8 +380,8 @@ pub trait EvidenceSink {
 pub struct EvidenceWriter {
     /// Seconds between attempts.
     interval: u64,
-    /// When the run whose record is written was first seen.
-    first_seen: Option<u64>,
+    /// The run whose record is written, and when it was first seen.
+    first_seen: Option<(String, u64)>,
     /// What the last successful write carried.
     written: Option<String>,
     /// When the last write was handed out, whatever it gave.
@@ -405,10 +405,17 @@ impl EvidenceWriter {
         u64::from(every_minutes.max(1)) * 60
     }
 
-    /// When the live run was first seen, `now` for the first call of a run; the record carries it
-    /// as `created`, so it does not change from one write to the next.
-    pub fn stamp(&mut self, now: u64) -> u64 {
-        *self.first_seen.get_or_insert(now)
+    /// When run `run` was first seen, `now` for the first call of that run; the record carries it
+    /// as `created`, so it does not change from one write to the next. A different run id starts
+    /// over at `now`, even with no no-run tick between two runs.
+    pub fn stamp(&mut self, run: &str, now: u64) -> u64 {
+        match &self.first_seen {
+            Some((seen_run, at)) if seen_run == run => *at,
+            _ => {
+                self.first_seen = Some((run.to_string(), now));
+                now
+            }
+        }
     }
 
     /// The interval follows the settings.

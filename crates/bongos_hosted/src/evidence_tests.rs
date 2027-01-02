@@ -762,6 +762,41 @@ fn no_run_resets_the_writer() {
 }
 
 #[test]
+fn stamp_stays_the_same_across_ticks_of_one_run() {
+    let mut writer = EvidenceWriter::new(EVERY_MINUTES);
+    assert_eq!(writer.stamp("run-a", 100), 100);
+    assert_eq!(writer.stamp("run-a", 700), 100);
+    assert_eq!(writer.stamp("run-a", 5000), 100);
+}
+
+#[test]
+fn stamp_restarts_when_the_run_id_changes_without_a_no_run_tick() {
+    let mut writer = EvidenceWriter::new(EVERY_MINUTES);
+    assert_eq!(writer.stamp("run-a", 100), 100);
+    assert_eq!(writer.stamp("run-b", 900), 900);
+    assert_eq!(writer.stamp("run-b", 1500), 900);
+}
+
+#[test]
+fn stamp_resets_on_a_no_run_tick() {
+    let mut writer = EvidenceWriter::new(EVERY_MINUTES);
+    assert_eq!(writer.stamp("run-a", 100), 100);
+    assert_eq!(writer.begin(200, None, false), Begin::Skip(Outcome::NoRun));
+    assert_eq!(writer.stamp("run-a", 300), 300);
+}
+
+#[test]
+fn record_writes_created_when_known_and_omits_it_when_not() {
+    let mut known = input();
+    known.created = 1234;
+    let table = parse(&build(&known, &none(), 256));
+    assert_eq!(table["created"].as_integer(), Some(1234));
+
+    let record = build(&input(), &none(), 256);
+    assert!(!record.contains("created"), "{record}");
+}
+
+#[test]
 fn interval_follows_the_settings() {
     let mut writer = EvidenceWriter::new(0);
     let mut sink = Sink::default();

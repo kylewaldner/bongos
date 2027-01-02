@@ -757,7 +757,7 @@ fn release_settled(
 }
 
 /// The seconds since the Unix epoch an evidence record's body says it was made (`created`);
-/// `None` for a record without one, which counts as the oldest.
+/// `None` for a record without one, which ranks as the oldest but is never age-expired.
 fn evidence_created(body: &str) -> Option<u64> {
     let table: toml::Table = body.parse().ok()?;
     u64::try_from(table.get("created")?.as_integer()?).ok()
@@ -768,8 +768,9 @@ fn evidence_created(body: &str) -> Option<u64> {
 /// or exhausted) names is deleted at the version read when it is older than
 /// [`EVIDENCE_MAX_AGE_SECS`](crate::evidence::EVIDENCE_MAX_AGE_SECS), or when it is not among the
 /// newest [`EVIDENCE_KEPT`](crate::evidence::EVIDENCE_KEPT) evidence records (live ones count in
-/// that ranking but are never deleted). A record without a `created` time is the oldest. The
-/// records of ended items are left to [`release_settled`]. With no queue record, or one that
+/// that ranking but are never deleted). A record without a `created` time (written by an older
+/// binary) is ranked the oldest, so the count cap removes it first, but it is never deleted for
+/// its age. The records of ended items are left to [`release_settled`]. With no queue record, or one that
 /// cannot be read, nothing is deleted, as what is live is not known. Without `acting`, it only
 /// says what it would do.
 fn sweep_evidence(
@@ -798,7 +799,7 @@ fn sweep_evidence(
         .iter()
         .flat_map(|item| item.evidence.iter().map(String::as_str))
         .collect();
-    // Newest first; a record with no time is the oldest.
+    // Newest first; a record with no time is ranked the oldest, so the cap removes it first.
     let mut all: Vec<(Option<u64>, String, &RecordKey, &str)> = input
         .records
         .iter()
@@ -822,8 +823,9 @@ fn sweep_evidence(
         if live.contains(path) || settled.contains(path.as_str()) {
             continue;
         }
-        let old =
-            created.is_none_or(|created| input.now.saturating_sub(created) > EVIDENCE_MAX_AGE_SECS);
+        // A record with no time (written by an older binary) is never age-expired.
+        let old = created
+            .is_some_and(|created| input.now.saturating_sub(created) > EVIDENCE_MAX_AGE_SECS);
         let why = if old {
             "older than the limit".to_string()
         } else if rank >= EVIDENCE_KEPT {
