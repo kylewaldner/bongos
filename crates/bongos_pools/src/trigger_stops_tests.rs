@@ -319,6 +319,23 @@ async fn two_triggers_failing_the_same_way_stay_two_items(_cx: &mut TestAppConte
     assert_eq!(items(&bench.writer).len(), 2);
 }
 
+// The failing test names are part of a trigger item's signature: a different red test set is a
+// different item, the same set (in any order) is the same item, and no test names keeps the
+// signature of a stop without tests.
+#[test]
+fn the_failing_tests_are_part_of_a_trigger_signature() {
+    let with = |tests: &[&str]| {
+        let mut one = failed("run-1", "step failed: exit 1");
+        one.tests = tests.iter().map(|test| test.to_string()).collect();
+        stop_facts(&one).unwrap().signature()
+    };
+    assert_ne!(with(&["a::one"]), with(&["b::two"]));
+    assert_ne!(with(&["a::one"]), with(&[]));
+    assert_eq!(with(&["a::one", "b::two"]), with(&["b::two", "a::one"]));
+    assert_eq!(with(&["a::one"]), with(&["a::one"]));
+    assert_eq!(with(&[]), with(&[]));
+}
+
 // Two failures of one cause filed through two sinks over one local store land as one item. The
 // local push is sequential, so this does not race; the remote race, where the loser of the swap
 // re-reads and folds, is `two_filers_of_one_signature_fold_into_one_item` in `self_healing_tests`.
