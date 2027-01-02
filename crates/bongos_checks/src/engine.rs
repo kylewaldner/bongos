@@ -61,7 +61,7 @@ use gpui::{
 use settings::Settings as _;
 
 use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, sweep_scratch};
-use crate::changed_files::merge_base;
+use crate::changed_files::{ChangedFiles, changed_files, merge_base};
 use crate::command_logic::dump_text;
 use crate::evidence_store::{scan_records, scan_task_records, task_prefix};
 use crate::flaky_history::{Included, PassedRow, included_of, record_passed};
@@ -1685,6 +1685,16 @@ async fn classify_failed_row(
     if !flaky_applies(plan) {
         return Classified::NotApplicable;
     }
+    let changed = match changed_files(
+        &TaskGit::of_task(&plan.task),
+        &plan.tree.path,
+        plan.task.base_branch.as_deref(),
+    )
+    .await
+    {
+        Ok(ChangedFiles::Changed(set)) => Some(set.paths),
+        _ => None,
+    };
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
         parameterized: plan.settings.flaky_parameterized,
@@ -1698,6 +1708,7 @@ async fn classify_failed_row(
         hosted: cx.update(|cx| HostedRunner::get(cx)),
         included,
         rerun_by: plan.rerun_by,
+        changed: changed.as_deref(),
     };
     let project = plan.task.project.location().id.clone();
     let rerun_cx = cx.clone();
