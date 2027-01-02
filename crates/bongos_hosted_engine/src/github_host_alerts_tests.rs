@@ -645,6 +645,7 @@ mod alerts_after_pass {
         }
         #[derive(serde::Serialize)]
         struct Body {
+            sequence: u64,
             items: Vec<Entry>,
         }
         let stamp = Stamp {
@@ -692,6 +693,7 @@ mod alerts_after_pass {
             }),
         };
         toml::to_string(&Body {
+            sequence: 1,
             items: vec![Entry { item }],
         })
         .expect("a body")

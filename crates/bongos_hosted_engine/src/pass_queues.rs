@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use bongos_hosted::dispatch::{Records, Stored};
 use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
+use bongos_pools::{QueueRecord, RemoteItem};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_work_engine::pr_watch;
 
@@ -74,20 +75,6 @@ impl HostedQueues {
             fix_scope: false,
         }
     }
-}
-
-/// A queue's record as the pass reads it: its items, each with the engine that took it.
-#[derive(serde::Deserialize)]
-pub struct QueueView {
-    #[serde(default)]
-    pub items: Vec<QueueViewItem>,
-}
-
-#[derive(serde::Deserialize)]
-pub struct QueueViewItem {
-    #[serde(default)]
-    pub holder: Option<String>,
-    pub item: bongos_pools_model::Item,
 }
 
 /// A fix item that is free for a kind.
@@ -236,13 +223,13 @@ pub fn queue_fixes(
     if queues.names.is_empty() {
         return fixes;
     }
-    let mut read: Vec<(String, QueueViewItem)> = Vec::new();
+    let mut read: Vec<(String, RemoteItem)> = Vec::new();
     for name in &queues.names {
         let Some(stored) = records.get(&RecordKey::Queue(name.clone())) else {
             continue;
         };
-        match toml::from_str::<QueueView>(&stored.body) {
-            Ok(view) => read.extend(view.items.into_iter().map(|item| (name.clone(), item))),
+        match toml::from_str::<QueueRecord>(&stored.body) {
+            Ok(record) => read.extend(record.items.into_iter().map(|item| (name.clone(), item))),
             Err(error) => fixes.lines.push(format!(
                 "queue {name}: its record could not be read and is skipped: {}",
                 error.message()
