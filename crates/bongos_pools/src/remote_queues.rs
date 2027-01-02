@@ -1132,9 +1132,7 @@ impl RemoteQueueStore {
             .into_iter()
             .map(|remote| remote.item)
             .collect();
-        for item in &items {
-            self.release_held_tasks(item).await;
-        }
+        self.release_held_of(&items).await;
         let mut healed: Vec<&str> = items
             .iter()
             .filter(|item| {
@@ -1271,15 +1269,48 @@ impl RemoteQueueStore {
     /// stopped task it comes before ([`release_held`]). Nothing for any other item. A release that
     /// fails is logged and the item stays settled; the task stays held for a later pass.
     pub async fn release_held_tasks(&self, item: &Item) {
-        if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed) {
-            return;
-        }
-        let name = bongos_pools_model::links::item_name(item);
-        for link in &item.before {
-            if link.kind != LinkKind::Task || !link.stopped {
+        self.release_held_of(std::slice::from_ref(item)).await;
+    }
+
+    /// [`RemoteQueueStore::release_held_tasks`] for many items: the task records of every stopped
+    /// link of the settled self-healing items are read in one batch, and only a task still kept
+    /// halted and held by its item is released, so tasks freed long ago cost no more reads.
+    async fn release_held_of(&self, items: &[Item]) {
+        let mut wanted: Vec<(RecordKey, String, String)> = Vec::new();
+        for item in items {
+            if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed)
+            {
                 continue;
             }
-            let task = TaskId::new(&link.id);
+            let name = bongos_pools_model::links::item_name(item);
+            for link in &item.before {
+                if link.kind != LinkKind::Task || !link.stopped {
+                    continue;
+                }
+                if let Ok(key) = bongos_lanes::remote_claims::task_key(&TaskId::new(&link.id)) {
+                    wanted.push((key, link.id.clone(), name.clone()));
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        let keys: Vec<RecordKey> = wanted.iter().map(|(key, ..)| key.clone()).collect();
+        let found = match self.state.read_fresh(&keys).await {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("queues: reading the tasks held by settled fixes: {error:#}");
+                return;
+            }
+        };
+        for (key, id, name) in wanted {
+            let held = found.get(&key).is_some_and(|record| {
+                bongos_lanes::remote_claims::halted_held_by(&record.body, &name)
+            });
+            if !held {
+                continue;
+            }
+            let task = TaskId::new(&id);
             let released = release_held(
                 self.state.as_ref(),
                 &task,
@@ -1290,8 +1321,7 @@ impl RemoteQueueStore {
             .await;
             if let Err(error) = released {
                 log::warn!(
-                    "queues: releasing task {} held by fix {name}: {error:#}",
-                    link.id
+                    "queues: releasing task {id} held by fix {name}: {error:#}"
                 );
             }
         }
