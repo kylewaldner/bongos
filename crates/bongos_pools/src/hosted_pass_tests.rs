@@ -1514,3 +1514,60 @@ pub(crate) mod fix_queue_pass {
         assert_eq!(filed[0].extra.subject.as_deref(), Some("hosted-run:44"));
     }
 }
+
+// A consumer does not choose a root whose round must run on a newer release than this engine's,
+// and the look writes nothing.
+#[test]
+fn a_consumer_does_not_choose_a_root_guarded_by_a_newer_release() {
+    use crate::remote_queues::{QueueRecord, queue_key};
+    use bongos_pools_model::{Healing, Retry};
+
+    let mut bench = Bench::new();
+    bench.push_item("guarded");
+    let key = queue_key("fixes").unwrap();
+    let mut record: QueueRecord = toml::from_str(&bench.remote.body(&key).unwrap()).unwrap();
+    record.items[0].item.healing = Some(Healing {
+        retry: Some(Retry {
+            round_release: Some("0.44.0".to_string()),
+            ..Retry::default()
+        }),
+        ..Healing::default()
+    });
+    bench
+        .remote
+        .put(key.clone(), &toml::to_string(&record).unwrap());
+    let written = bench.remote.body(&key).unwrap();
+    let triggers = file(&[entry(
+        "consume",
+        "{ queue = \"fixes\", consume = true }",
+        "{ workflow = \"fix\", inputs = { failing = \"item.test\" } }",
+        "",
+    )]);
+    let now = seconds(base() + hours(1));
+    let store_at = |release: Option<&str>| {
+        Arc::new(
+            RemoteQueueStore::new(
+                engine("hosted-build-1"),
+                bench.remote.clone(),
+                Arc::new(|| 0),
+                RetryPolicy::default(),
+                Arc::new(InstantWaiter),
+                600,
+            )
+            .with_release(release.map(str::to_string)),
+        )
+    };
+
+    for release in [None, Some("0.43.0"), Some("not a release")] {
+        bench.effects.queues = store_at(release);
+        let mut sweep = bench.sweep(&triggers, Vec::new());
+        assert!(sweep.due(now).unwrap().is_empty(), "{release:?}");
+    }
+    assert_eq!(bench.remote.body(&key).unwrap(), written, "nothing written");
+
+    for release in ["0.44.0", "0.45.1"] {
+        bench.effects.queues = store_at(Some(release));
+        let mut sweep = bench.sweep(&triggers, Vec::new());
+        assert_eq!(sweep.due(now).unwrap().len(), 1, "{release}");
+    }
+}
