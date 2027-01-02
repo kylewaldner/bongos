@@ -782,13 +782,19 @@ fn hosted_self_healing_retries_default_on_under_enabled() {
     let parsed = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"")).unwrap();
     assert!(parsed.self_healing.retries);
     assert!(parsed.self_healing.retries_on());
-    let explicit = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"\nretries = true")).unwrap();
+    let explicit = HostedSettings::parse(&healing_text(
+        "enabled = true\nqueue = \"heals\"\nretries = true",
+    ))
+    .unwrap();
     assert!(explicit.self_healing.retries_on());
 }
 
 #[test]
 fn hosted_self_healing_retries_false_is_honored() {
-    let parsed = HostedSettings::parse(&healing_text("enabled = true\nqueue = \"heals\"\nretries = false")).unwrap();
+    let parsed = HostedSettings::parse(&healing_text(
+        "enabled = true\nqueue = \"heals\"\nretries = false",
+    ))
+    .unwrap();
     assert!(!parsed.self_healing.retries);
     assert!(!parsed.self_healing.retries_on());
 }
@@ -798,7 +804,12 @@ fn hosted_self_healing_retries_are_off_while_self_healing_is_off() {
     let parsed = HostedSettings::parse(&healing_text("retries = true")).unwrap();
     assert!(!parsed.self_healing.enabled);
     assert!(!parsed.self_healing.retries_on());
-    assert!(!HostedSettings::parse(EXAMPLE).unwrap().self_healing.retries_on());
+    assert!(
+        !HostedSettings::parse(EXAMPLE)
+            .unwrap()
+            .self_healing
+            .retries_on()
+    );
 }
 
 #[test]

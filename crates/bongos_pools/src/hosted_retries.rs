@@ -645,7 +645,9 @@ pub async fn sweep(
         return Ok(Vec::new());
     };
     if let Err(error) = store.settle_healed(queue).await {
-        log::warn!("queues: settling the healed fixes of {queue} failed ({error:#}); the next pass tries again");
+        log::warn!(
+            "queues: settling the healed fixes of {queue} failed ({error:#}); the next pass tries again"
+        );
     }
     let mut seen: Vec<Seen> = Vec::new();
     let mut unfiled: Vec<Unfiled> = Vec::new();
