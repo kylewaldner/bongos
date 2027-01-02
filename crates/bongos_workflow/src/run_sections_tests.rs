@@ -9,8 +9,8 @@ use gpui::{App, TestAppContext};
 use serde_json::json;
 
 use crate::lifecycle::RunId;
+use crate::present::run_view::{Mode, RunData, Snapshot};
 use crate::run_sections::{RunSection, RunSectionSource, RunSections};
-use crate::run_view::{Mode, RunData, Snapshot};
 
 struct Fixed(Option<RunSection>);
 

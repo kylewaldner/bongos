@@ -2,7 +2,7 @@
 
 use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey};
 
-use crate::runs_panel::{BranchStage, branch_jobs};
+use crate::present::runs_panel::{BranchStage, branch_jobs};
 
 fn each(index: u32) -> NodeKey {
     NodeKey::new("each", 1).in_branch("split", index)
@@ -117,8 +117,10 @@ fn a_given_back_branch_reads_its_reason() {
     );
 }
 
-fn row_with(branches: Vec<crate::runs_panel::BranchJob>) -> crate::runs_panel::RunRow {
-    crate::runs_panel::RunRow {
+fn row_with(
+    branches: Vec<crate::present::runs_panel::BranchJob>,
+) -> crate::present::runs_panel::RunRow {
+    crate::present::runs_panel::RunRow {
         run: "r1".to_string(),
         task_id: "t1".to_string(),
         task: "task".to_string(),
@@ -156,7 +158,7 @@ fn a_row_draws_its_branch_lines_with_the_links_the_lanes_published() {
             "branch  each  1  running in a hosted job",
         ]
     );
-    let links = crate::runs_panel::HostedBranchLinks(
+    let links = crate::present::runs_panel::HostedBranchLinks(
         [(
             ("f1".to_string(), 1),
             "https://example.test/jobs/1".to_string(),
@@ -182,7 +184,7 @@ fn a_lost_hosted_job_and_its_second_round_show_in_the_branch_lines() {
         keys: vec![each(0), each(1), each(2)],
     }];
     let row = row_with(branch_jobs(&events, &|_, _| None));
-    let retries = crate::runs_panel::HostedBranchRetries(
+    let retries = crate::present::runs_panel::HostedBranchRetries(
         [
             (("f1".to_string(), 0), None),
             (("f1".to_string(), 1), Some(2)),

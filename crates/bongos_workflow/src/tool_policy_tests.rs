@@ -128,7 +128,7 @@ impl World {
     }
 
     fn try_dir(&self) -> PathBuf {
-        crate::run_view::try_dir(&self.binding.attempt_dir, &key(), 1)
+        crate::present::run_view::try_dir(&self.binding.attempt_dir, &key(), 1)
     }
 }
 
@@ -601,7 +601,7 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
     );
     let mut state = RunState::default();
     for (try_number, lines) in &lines_of {
-        let dir = crate::run_view::try_dir(&world.binding.attempt_dir, &key, *try_number);
+        let dir = crate::present::run_view::try_dir(&world.binding.attempt_dir, &key, *try_number);
         bongos_unattended_model::enforcement::write_try_files(
             &dir,
             &policy.file,
@@ -618,7 +618,7 @@ fn the_tool_policy_buffer_lists_rules_refusals_counts_and_the_compliance_line() 
     }
     // A step that is no agent step is left out, whatever its try directory holds.
     let other = NodeKey::new("merge", 1);
-    let other_dir = crate::run_view::try_dir(&world.binding.attempt_dir, &other, 1);
+    let other_dir = crate::present::run_view::try_dir(&world.binding.attempt_dir, &other, 1);
     fs::create_dir_all(&other_dir).unwrap();
     fs::write(PolicyFiles::location(&other_dir), "{\"sandbox\": true}").unwrap();
     state.finished.push(finished(&other, 1));
@@ -677,7 +677,7 @@ fn the_tool_policy_buffer_reads_finished_refusals_from_the_ledger_and_live_ones_
         .unwrap()
         .unwrap();
     let write_try = |try_number: u32, lines: &[hook::LogLine]| {
-        let dir = crate::run_view::try_dir(&world.binding.attempt_dir, &key, try_number);
+        let dir = crate::present::run_view::try_dir(&world.binding.attempt_dir, &key, try_number);
         bongos_unattended_model::enforcement::write_try_files(
             &dir,
             &policy.file,

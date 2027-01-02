@@ -4,7 +4,7 @@
 use bongos_workflow_model::Layer;
 use serde_json::json;
 
-use crate::summary::Summary;
+use crate::present::summary::Summary;
 
 fn summary() -> Summary {
     Summary {
@@ -140,13 +140,13 @@ kind = "success"
     };
 
     assert_eq!(
-        crate::run_view::cleared_flakes(&definition, &state).as_deref(),
+        crate::present::run_view::cleared_flakes(&definition, &state).as_deref(),
         Some(
             "flaky tests cleared: 2 (suite: billing::retry (shard-1); suite: ledger::sum (shard-2))"
         )
     );
     assert_eq!(
-        crate::run_view::cleared_flakes(&definition, &RunState::default()),
+        crate::present::run_view::cleared_flakes(&definition, &RunState::default()),
         None
     );
 }
