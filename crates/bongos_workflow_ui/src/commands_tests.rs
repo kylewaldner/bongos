@@ -797,7 +797,7 @@ async fn focus_run_by_an_unknown_id_says_so_and_shows_no_run_view(cx: &mut TestA
     cx.update(|_, cx| {
         assert_eq!(
             cx.global::<LastToast>().0,
-            bongos_workflow::run_view::no_such_run("no-such-run")
+            bongos_workflow::present::run_view::no_such_run("no-such-run")
         )
     });
     let shown = env.workspace.read_with(cx, |workspace, cx| {

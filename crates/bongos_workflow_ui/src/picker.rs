@@ -26,9 +26,11 @@ use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::definitions::{Report, check_parsed_in, definition_hash};
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::lifecycle::{StartRequest, open_todo};
+use bongos_workflow::present::summary::{
+    SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines,
+};
 use bongos_workflow::runner_claude::AgentDefaults;
 use bongos_workflow::runner_program::ProgramSettings;
-use bongos_workflow::summary::{SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines};
 
 /// One definition the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]

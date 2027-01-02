@@ -232,7 +232,10 @@ async fn a_proposal_with_a_pin_waits_for_a_person_and_holds_no_run_slot(cx: &mut
     let state = world.state(&run);
     assert_eq!(state.ending, Some(Some(change.clone())));
     assert_eq!(RunStatus::of(&state), RunStatus::WaitingOnYou);
-    assert_eq!(bongos_workflow::gates::reasons(&state), [RUN_END_LANDING]);
+    assert_eq!(
+        bongos_workflow::present::gates::reasons(&state),
+        [RUN_END_LANDING]
+    );
     assert!(!world.runtime.is_queued(&run));
     assert_eq!(world.runtime.sessions_in_flight(), 0);
     assert_eq!(ended(&world, &run), None);

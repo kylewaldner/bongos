@@ -7,7 +7,7 @@ use bongos_workflow_model::RunState;
 
 use super::*;
 use crate::gates::{Announced, Delivered, run_notices};
-use bongos_workflow::gates;
+use bongos_workflow::present::gates;
 
 #[test]
 fn one_toast_per_gate_or_failure_not_per_update() {
@@ -66,7 +66,7 @@ fn the_engine_tells_the_sources_and_toasts_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::install_hooks(cx);
         bongos_workflow::sources::register(&engine, cx);
-        bongos_workflow::gates::register(&engine, cx);
+        bongos_workflow::present::gates::register(&engine, cx);
     });
     let run = cx
         .update(|cx| engine.start_in(with_workflow("gatedone"), &world.tree, cx))

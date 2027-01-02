@@ -136,6 +136,6 @@ pub fn register(engine: &WorkflowEngine, cx: &mut App) {
     let engine = engine.clone();
     WorkflowEngine::observe(cx, move |event, cx| {
         crate::view_hooks::ViewHooks::call_on_event(&engine, event, cx);
-        crate::status_item::changed(cx);
+        crate::present::status_item::changed(cx);
     });
 }

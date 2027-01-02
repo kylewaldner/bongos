@@ -2,7 +2,7 @@
 //! run order comes first; `g` switches to the graph, drawn with boxes and edges painted on a
 //! canvas. Above them the header (workflow, layer, todo, state, time, cost, caps used); below, the
 //! gate cards, the outcomes and a detail pane for the selected node. What it shows is a
-//! [`Snapshot`] of [`bongos_workflow::run_view`], which needs no window; the engine reaches the
+//! [`Snapshot`] of [`bongos_workflow::present::run_view`], which needs no window; the engine reaches the
 //! view only through [`bongos_workflow::ViewHooks`].
 
 use bongos_work::Focus;
@@ -30,12 +30,12 @@ use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::actions::OFF_MESSAGE;
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::lifecycle::{RunId, RunStatus};
-use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
-use bongos_workflow::run_view::{
+use bongos_workflow::present::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, NO_LOG, RunData, STOP_LABEL, Selection, Snapshot,
     TOOL_POLICY_OFF, dump, format_cost, format_ms, log_target, no_such_run, refresh_views,
     run_to_show, unattended_text,
 };
+use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
 use bongos_workflow::wait_arrival;
 use bongos_workflow::worktrees::Git;
 
@@ -1057,7 +1057,7 @@ fn open_for_focus(engine: &WorkflowEngine, task: &str, cx: &mut App) {
     });
 }
 
-/// The view half of [`bongos_workflow::run_view::observe_focus`]: opens the run view of the task that gets
+/// The view half of [`bongos_workflow::present::run_view::observe_focus`]: opens the run view of the task that gets
 /// the focus.
 pub(crate) fn watch_focus(engine: &WorkflowEngine, cx: &mut App) {
     let Some(focus) = Focus::global(cx) else {

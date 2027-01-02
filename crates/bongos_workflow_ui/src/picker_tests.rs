@@ -7,9 +7,9 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 
 use super::*;
 use crate::picker::{Choice, Picker, Review, Row, candidates, todo_workflow};
+use bongos_workflow::present::summary::SandboxState;
 use bongos_workflow::runner_claude::AgentDefaults;
 use bongos_workflow::runner_program::ProgramSettings;
-use bongos_workflow::summary::SandboxState;
 
 /// Needs `task.pr`; an agent with its own model and mode, and a program with permissions.
 const REVIEWED_PR: &str = r#"
@@ -59,7 +59,7 @@ fn review_summary(world: &World, review: &Review, sandbox: &SandboxState) -> Sum
         .unwrap()
 }
 
-use bongos_workflow::summary::Summary;
+use bongos_workflow::present::summary::Summary;
 
 #[test]
 fn the_todos_workflow_is_preselected() {
@@ -285,10 +285,10 @@ fn an_old_format_task_reads_its_projects_folder() {
 /// Adds one line naming the definition and its hash, and counts the confirmations it hears.
 struct NamingLine(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-impl bongos_workflow::summary::SummaryLine for NamingLine {
+impl bongos_workflow::present::summary::SummaryLine for NamingLine {
     fn lines(
         &self,
-        facts: &bongos_workflow::summary::SummaryFacts,
+        facts: &bongos_workflow::present::summary::SummaryFacts,
         _cx: &gpui::App,
     ) -> Vec<String> {
         vec![format!(
@@ -301,7 +301,7 @@ impl bongos_workflow::summary::SummaryLine for NamingLine {
 
     fn confirm(
         &self,
-        _facts: &bongos_workflow::summary::SummaryFacts,
+        _facts: &bongos_workflow::present::summary::SummaryFacts,
         ctx: &bongos_work_model::commands::Context,
         _cx: &mut gpui::App,
     ) {
@@ -317,7 +317,7 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
     let world = World::new();
     let confirmed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     cx.update(|cx| {
-        bongos_workflow::summary::SummaryLines::register(
+        bongos_workflow::present::summary::SummaryLines::register(
             std::sync::Arc::new(NamingLine(confirmed.clone())),
             cx,
         )
@@ -332,7 +332,8 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
         bongos_workflow::definitions::definition_hash(&world.profile().join("single"))
     );
     let mut summary = review_summary(&world, &review, &SandboxState::Sandboxed);
-    summary.notes = cx.update(|cx| bongos_workflow::summary::SummaryLines::lines(&facts, cx));
+    summary.notes =
+        cx.update(|cx| bongos_workflow::present::summary::SummaryLines::lines(&facts, cx));
     let text = summary.text();
     let note = text
         .find("single of profile in project-1")
@@ -343,7 +344,7 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
         bongos_work_model::PersonAtKeyboard::for_test(),
     );
     cx.update(|cx| {
-        for line in bongos_workflow::summary::SummaryLines::all(cx) {
+        for line in bongos_workflow::present::summary::SummaryLines::all(cx) {
             line.confirm(&facts, &ctx, cx);
         }
     });

@@ -1474,7 +1474,7 @@ struct GiveBack {
 /// documents view and the documents it wrote. Empty for a run the engine knows no directory of.
 pub(crate) fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_sync::SnapshotGuard {
     run_dir
-        .map(bongos_workflow::documents_view::snapshot_guard)
+        .map(bongos_workflow::present::documents_view::snapshot_guard)
         .unwrap_or_default()
 }
 

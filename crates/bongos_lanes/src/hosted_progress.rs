@@ -85,7 +85,7 @@ fn nodes_of(state: &RunState, attempt: Option<&Path>, bounds: WaitBounds) -> Vec
         .iter()
         .map(|(key, running)| {
             let dir = attempt.map(|attempt| {
-                bongos_workflow::run_view::try_dir(attempt, key, running.try_number)
+                bongos_workflow::present::run_view::try_dir(attempt, key, running.try_number)
             });
             let last_output_at = dir.as_ref().and_then(|dir| {
                 OUTPUT_FILES
@@ -138,7 +138,7 @@ fn progress_at(state: &RunState, attempt: &Path) -> Option<i64> {
         .iter()
         .filter(|finished| finished.succeeded())
         .filter_map(|finished| {
-            modified_ms(&bongos_workflow::run_view::try_dir(
+            modified_ms(&bongos_workflow::present::run_view::try_dir(
                 attempt,
                 &finished.key,
                 finished.try_number,

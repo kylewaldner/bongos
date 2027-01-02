@@ -13,10 +13,10 @@ use crate::commands::{APPROVE_NEEDS_A_PERSON, GATE_NEEDS_A_PERSON};
 use crate::run_view::RunView;
 use bongos_work_model::{AgentInput, PersonAtKeyboard};
 use bongos_workflow::lifecycle::NOTHING_TO_ANSWER;
-use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
-use bongos_workflow::run_view::{
+use bongos_workflow::present::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
 };
+use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
 pub(super) use bongos_workflow::test_world::run_view::{engine_of, start, world};
 use gpui::VisualTestContext;
 
@@ -166,9 +166,12 @@ fn the_dump_writes_the_text_of_the_view(cx: &mut TestAppContext) {
     let world = world();
     let engine = engine_of(&world, cx);
     let run = start(&engine, &world, "two", cx);
-    let data =
-        bongos_workflow::run_view::RunData::of(&engine, &run, Limits::default().session_limit())
-            .unwrap();
+    let data = bongos_workflow::present::run_view::RunData::of(
+        &engine,
+        &run,
+        Limits::default().session_limit(),
+    )
+    .unwrap();
     let text = Snapshot::build(&data, None).text(Mode::List);
     let path = dump(&world.root.join("logs"), &text).unwrap();
     assert!(path.ends_with("workflow-run-view.txt"));
@@ -180,17 +183,20 @@ fn focusing_a_task_shows_its_active_run_only(cx: &mut TestAppContext) {
     let world = world();
     let engine = engine_of(&world, cx);
     assert_eq!(
-        bongos_workflow::run_view::run_to_show(&engine, Some(LEAF)),
+        bongos_workflow::present::run_view::run_to_show(&engine, Some(LEAF)),
         None
     );
-    assert_eq!(bongos_workflow::run_view::run_to_show(&engine, None), None);
+    assert_eq!(
+        bongos_workflow::present::run_view::run_to_show(&engine, None),
+        None
+    );
     let run = start(&engine, &world, "gated", cx);
     assert_eq!(
-        bongos_workflow::run_view::run_to_show(&engine, Some(LEAF)),
+        bongos_workflow::present::run_view::run_to_show(&engine, Some(LEAF)),
         Some(run)
     );
     assert_eq!(
-        bongos_workflow::run_view::run_to_show(&engine, Some("other")),
+        bongos_workflow::present::run_view::run_to_show(&engine, Some("other")),
         None
     );
 }
@@ -307,7 +313,7 @@ kind = "success"
         },
         Event::Halted,
     ]);
-    let data = bongos_workflow::run_view::RunData {
+    let data = bongos_workflow::present::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -988,7 +994,7 @@ kind = "success"
         .map(|event| serde_json::to_string(event).unwrap())
         .map(|line| serde_json::from_str::<Event>(&line).unwrap())
         .collect::<Vec<_>>();
-    let data = bongos_workflow::run_view::RunData {
+    let data = bongos_workflow::present::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -1053,7 +1059,7 @@ kind = "success"
         .map(|event| serde_json::to_string(event).unwrap())
         .map(|line| serde_json::from_str::<Event>(&line).unwrap())
         .collect::<Vec<_>>();
-    let data = bongos_workflow::run_view::RunData {
+    let data = bongos_workflow::present::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -1078,7 +1084,7 @@ kind = "success"
             .contains("unattended: on (project setting)")
     );
     let old = Snapshot::build(
-        &bongos_workflow::run_view::RunData {
+        &bongos_workflow::present::run_view::RunData {
             unattended: None,
             ..data.clone()
         },
@@ -1086,7 +1092,7 @@ kind = "success"
     );
     assert!(old.text(Mode::List).contains("unattended: not recorded"));
     let started = Snapshot::build(
-        &bongos_workflow::run_view::RunData {
+        &bongos_workflow::present::run_view::RunData {
             unattended: Some(UnattendedChoice {
                 value: false,
                 source: UnattendedSource::Start,

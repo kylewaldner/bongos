@@ -297,7 +297,7 @@ pub fn cleared_flakes(definition: &Definition, state: &RunState) -> Option<Strin
             keys.push(&finished.key);
         }
     }
-    crate::summary::cleared_flakes_line(
+    crate::present::summary::cleared_flakes_line(
         keys.into_iter()
             .filter_map(|key| state.last_finish(key))
             .filter(|finished| finished.succeeded())
@@ -389,7 +389,7 @@ impl Snapshot {
             failure,
             failure_class,
             refusal,
-            env_wait: with_arrival(crate::runs_panel::env_wait_text(state), arrival),
+            env_wait: with_arrival(crate::present::runs_panel::env_wait_text(state), arrival),
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
             selected,

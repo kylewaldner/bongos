@@ -36,7 +36,7 @@ pub fn run_lifecycle_line(
     state: Option<&bongos_workflow_model::RunState>,
 ) -> String {
     let status = format!("{status:?}").to_lowercase();
-    match state.and_then(bongos_workflow::runs_panel::env_wait_text) {
+    match state.and_then(bongos_workflow::present::runs_panel::env_wait_text) {
         Some(wait) => format!("{status}: {wait}"),
         None => status,
     }
@@ -429,7 +429,7 @@ impl BranchRow {
 
 /// The link of the branch `key` placed under `request`, from the fans a lane's progress lists:
 /// its job's log link, or its round's run link until the job is listed. For the Runs view's
-/// branch jobs ([`bongos_workflow::runs_panel::branch_jobs`]).
+/// branch jobs ([`bongos_workflow::present::runs_panel::branch_jobs`]).
 pub fn branch_link(
     fans: &[bongos_lanes_model::FanProgress],
     request: &str,
