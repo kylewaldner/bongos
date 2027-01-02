@@ -1,8 +1,7 @@
 use bongos_hosted::alert_needs::{HeldRead, HeldTask};
-use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::acted::{ActedBy, Actor};
 use bongos_lanes_model::{LaneId, LaneState, TaskId};
-use bongos_project_repo_model::authority::{Provenance, RecordKey};
+use bongos_project_repo_model::authority::Provenance;
 use chrono::{TimeZone as _, Utc};
 
 use super::{halted_rows, hosted_rows_of_status};
@@ -74,29 +73,6 @@ fn lane_rows(held: &[(String, TaskClaim)]) -> Vec<super::HostedRow> {
         now,
         0,
     )
-}
-
-#[test]
-fn a_halted_task_gets_a_halted_row_and_no_lane_row() {
-    let key = RecordKey::Task("task-3".to_string());
-    let body = "state = \"halted\"\n".to_string();
-    let records = [(&key, body.as_str())];
-    let view = crate::github_host::hosted_view_of(records, &[], &HostedSettings::default(), &[]);
-    let rows = halted_rows(&view.halted);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].task, "task-3");
-    assert!(rows[0].may_release);
-    assert_eq!(rows[0].text(), "task-3  may be released");
-    let now = Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap();
-    let lanes = hosted_rows_of_status(
-        &status_of(Vec::new()),
-        &view.held,
-        &[],
-        &Provenance::Live,
-        now,
-        0,
-    );
-    assert!(lanes.is_empty());
 }
 
 #[test]

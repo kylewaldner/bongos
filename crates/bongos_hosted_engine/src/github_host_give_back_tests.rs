@@ -6,7 +6,7 @@ mod stop_facts {
     use bongos_workflow_model::failure::{Failure, FailureReason};
     use bongos_workflow_model::record::{EndState, NodeKey, RunState, StopItem};
 
-    use crate::github_host::{LastRunRead, stop_facts_of};
+    use bongos_lanes::github_host::{LastRunRead, stop_facts_of};
 
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0123456789ab";
 
@@ -139,16 +139,16 @@ mod held_by_fix {
     use bongos_hosted::evidence::Scrub;
     use bongos_workflow_model::record::FinishedNode;
 
-    use crate::github_host::{
+    use bongos_lanes::github_host::{
         EvidenceSource, LastRunRead, evidence_input, give_back_over, kept_halted, scrub_of,
         tests_scrub_of,
     };
-    use crate::remote_claims::{
+    use bongos_lanes::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
     };
-    use crate::test_support::FakeRemote;
-    use crate::test_support::fake_remote::task_claim;
+    use bongos_lanes::test_support::FakeRemote;
+    use bongos_lanes::test_support::fake_remote::task_claim;
 
     const TASK: &str = "heal-t1";
 
@@ -626,13 +626,13 @@ mod changed_records {
     use gpui::TestAppContext;
     use tempfile::TempDir;
 
-    use crate::github_host::{
+    use bongos_lanes::github_host::{
         changed_records_on, record_changed_over, set_changed_records, write_changed_record,
     };
-    use crate::remote_claims::{ExecutorWaiter, RemoteAuthority};
-    use crate::test_support::FakeRemote;
-    use crate::test_support::InstantWaiter;
-    use crate::test_support::git;
+    use bongos_lanes::remote_claims::{ExecutorWaiter, RemoteAuthority};
+    use bongos_lanes::test_support::FakeRemote;
+    use bongos_lanes::test_support::InstantWaiter;
+    use bongos_lanes::test_support::git;
 
     const TASK: &str = "t1";
     const BRANCH: &str = "work/t1";

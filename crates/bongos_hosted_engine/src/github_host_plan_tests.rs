@@ -16,11 +16,11 @@ use futures::executor::block_on;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::github_host::{
+use crate::test_support::hosted::{GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project};
+use bongos_lanes::github_host::{
     PlanSettings, RunnerPreflight, hosted_view, load_at, pick_under_budget, plan_from_files,
     preflight, prepare, publish_hosted_view, set_runner_preflight,
 };
-use crate::test_support::hosted::{GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project};
 
 #[gpui::test]
 async fn preflight_and_prepare_refuse_under_local_authority(cx: &mut TestAppContext) {
@@ -123,8 +123,8 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     });
 
     cx.update(|cx| {
-        use crate::dry_run::{HostedWait, HostedWaits};
-        use crate::lanes_rows::{CapUsage, HostedCapUsage};
+        use bongos_lanes::{CapUsage, HostedCapUsage};
+        use bongos_lanes::{HostedWait, HostedWaits};
         let usage = |name: &str, live, cap| CapUsage {
             name: name.into(),
             live,
@@ -142,7 +142,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         assert!(waits.contains(&HostedWait::RemoteClaim {
             engine: "hosted-build-1".into()
         }));
-        let held = crate::remote_claims::HeldTasks::get("p", cx);
+        let held = bongos_lanes::remote_claims::HeldTasks::get("p", cx);
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, "t1");
         let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
@@ -259,7 +259,7 @@ fn an_unreadable_pass_record_leaves_the_job_no_planned_pick() {
 #[derive(Default)]
 struct KeepsPick(std::sync::Mutex<Option<String>>);
 
-impl crate::PickExtension for KeepsPick {
+impl bongos_lanes::PickExtension for KeepsPick {
     fn set_planned_pick(&self, pick: Option<&str>) {
         *self.0.lock().unwrap() = pick.map(str::to_string);
     }
@@ -269,13 +269,16 @@ impl crate::PickExtension for KeepsPick {
 fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestAppContext) {
     let extension = Arc::new(KeepsPick::default());
     cx.update(|cx| {
-        crate::PickExtensions::register(extension.clone(), cx);
-        assert_eq!(crate::PlannedPick::current(cx), None);
-        crate::PlannedPick::set(Some("fixes-12".into()), cx);
-        assert_eq!(crate::PlannedPick::current(cx).as_deref(), Some("fixes-12"));
+        bongos_lanes::PickExtensions::register(extension.clone(), cx);
+        assert_eq!(bongos_lanes::PlannedPick::current(cx), None);
+        bongos_lanes::PlannedPick::set(Some("fixes-12".into()), cx);
+        assert_eq!(
+            bongos_lanes::PlannedPick::current(cx).as_deref(),
+            Some("fixes-12")
+        );
     });
     assert_eq!(extension.0.lock().unwrap().as_deref(), Some("fixes-12"));
-    cx.update(|cx| crate::PlannedPick::set(None, cx));
+    cx.update(|cx| bongos_lanes::PlannedPick::set(None, cx));
     assert_eq!(*extension.0.lock().unwrap(), None);
 }
 
@@ -321,8 +324,8 @@ required = true
 fn the_plan_from_the_files_is_the_plan_load_at_reads() {
     let lanes = format!(
         "{}/{}",
-        crate::definitions::LANES_FOLDER,
-        crate::definitions::LANES_FILE
+        bongos_lanes::LANES_FOLDER,
+        bongos_lanes::LANES_FILE
     );
     let texts = [
         ("project.toml", SOLO_PROJECT),
@@ -381,7 +384,7 @@ mod warm_setup_reaches_the_plan {
     use tempfile::TempDir;
 
     use super::project;
-    use crate::github_host::{PlanSettings, load, plan_settings};
+    use bongos_lanes::github_host::{PlanSettings, load, plan_settings};
 
     const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\nrepositories = [\"app\"]\n[authority]\nsystem = \"github\"\nhandoff = 1\n[release]\nversion = \"0.4.7\"\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n";
     const HOSTED: &str = "schema = 1\nrelease_source = \"https://example.com/owner/repo/releases\"\ntrigger_kind = \"implement\"\n[switches]\ndispatch = true\n[caps]\nkind = { implement = 4 }\n[tokens]\nproject = \"PROJECT_TOKEN\"\nproject_repository = \"PROJECT_REPOSITORY\"\nactions = \"job\"\nagent = \"AGENT_TOKEN\"\n[cache]\nkeyed = true\n";

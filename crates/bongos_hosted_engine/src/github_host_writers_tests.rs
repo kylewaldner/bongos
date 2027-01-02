@@ -20,18 +20,18 @@ mod evidence_writes {
     use gpui::{Task, TestAppContext};
     use tempfile::TempDir;
 
-    use crate::github_host::{
+    use bongos_lanes::github_host::{
         EVIDENCE_OFF, EVIDENCE_UNSCRUBBED, EvidenceFlight, EvidenceScrubSource, EvidenceSource,
         FORCED_EVIDENCE_WAITS, GiveBackEvidence, LastRunRead, SharedEvidence, begin_evidence,
         evidence_now, give_back_over, scrub_of,
     };
-    use crate::remote_claims::{
+    use bongos_lanes::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
     };
-    use crate::test_support::FakeRemote;
-    use crate::test_support::InstantWaiter;
-    use crate::test_support::fake_remote::task_claim;
+    use bongos_lanes::test_support::FakeRemote;
+    use bongos_lanes::test_support::InstantWaiter;
+    use bongos_lanes::test_support::fake_remote::task_claim;
 
     const TASK: &str = "evidence-t1";
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e1";
@@ -805,8 +805,8 @@ mod evidence_reads {
     use bongos_hosted::evidence::evidence_name;
     use bongos_project_repo_model::authority::RecordKey;
 
-    use crate::github_host::read_evidence;
-    use crate::test_support::FakeRemote;
+    use bongos_lanes::github_host::read_evidence;
+    use bongos_lanes::test_support::FakeRemote;
 
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";
 

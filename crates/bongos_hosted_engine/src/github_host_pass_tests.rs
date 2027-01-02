@@ -20,15 +20,15 @@ use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint
 use futures::executor::block_on;
 use tempfile::TempDir;
 
-use crate::github_host::{
+use crate::test_support::hosted::{
+    GITHUB_AUTHORITY, NoStore, RecordingTriggers, main_commit, project, silent_lane,
+};
+use bongos_lanes::github_host::{
     HostWatch, HostedQueues, PassHolds, PassWatchRules, graph_with_verdicts, health_step,
     hosted_explain, profiles_at, project_workflow_hashes, task_facts, watcher_files_at,
     watchers_step, with_record_results,
 };
-use crate::test_support::FakeRemote;
-use crate::test_support::hosted::{
-    GITHUB_AUTHORITY, NoStore, RecordingTriggers, main_commit, project, silent_lane,
-};
+use bongos_lanes::test_support::FakeRemote;
 
 #[test]
 fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
@@ -419,7 +419,7 @@ const PR_A: &str = "https://github.com/acme/widgets/pull/1";
 /// A project whose task `a` is implemented and reviewed with its pull request open (its ship
 /// todo has no workflow, so no lane takes it), and whose task `b` waits for that pull request to
 /// merge; with its graph and lane table loaded as the pass loads them.
-fn merge_waiting_project() -> (crate::read_modes::Loaded, WorkTree) {
+fn merge_waiting_project() -> (bongos_lanes::read_modes::Loaded, WorkTree) {
     let mut a = done(pr_ship("a"), &[0, 1]);
     file_mut(&mut a).result = Some(TaskResult {
         kind: ResultKind::Pr,
@@ -431,11 +431,11 @@ fn merge_waiting_project() -> (crate::read_modes::Loaded, WorkTree) {
     let mut b = after(pr_ship("b"), "a", UnblockPoint::Merged);
     file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
     let tree = tree(vec![a, b]);
-    let live = crate::host::live_facts_on_disk(&tree);
+    let live = bongos_lanes::live_facts_on_disk(&tree);
     let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
     let table =
         bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
-    let loaded = crate::read_modes::Loaded {
+    let loaded = bongos_lanes::read_modes::Loaded {
         graph,
         table,
         options: Default::default(),
@@ -515,14 +515,14 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
                 }
             });
     }
-    let live = crate::host::live_facts_on_disk(&tree);
+    let live = bongos_lanes::live_facts_on_disk(&tree);
     loaded.graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
     assert!(bongos_work_engine::pr_watch::watched(&tree).is_empty());
     let a = id_of(&tree, "a");
     let b = TaskId::new(id_of(&tree, "b"));
 
-    let record = crate::remote_claims::TaskClaim {
-        result: Some(crate::remote_claims::ClaimResult {
+    let record = bongos_lanes::remote_claims::TaskClaim {
+        result: Some(bongos_lanes::remote_claims::ClaimResult {
             kind: ResultKind::Pr,
             url: Some(PR_A.to_string()),
             state: Some(ResultState::Open),
@@ -532,7 +532,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
     };
     let body = toml::to_string(&record).unwrap();
     let key = RecordKey::Task(a.clone());
-    let results = crate::remote_claims::record_results([(&key, body.as_str())]);
+    let results = bongos_lanes::remote_claims::record_results([(&key, body.as_str())]);
     assert_eq!(
         with_record_results(&mut loaded, &mut tree, &results),
         1,
@@ -595,7 +595,7 @@ fn the_task_facts_carry_each_tasks_ancestors_and_doneness() {
         vec![done(pr_ship("x"), &[0, 1, 2]), pr_ship("y")],
     );
     let tree = tree(vec![feature, pr_ship("z")]);
-    let live = crate::host::live_facts_on_disk(&tree);
+    let live = bongos_lanes::live_facts_on_disk(&tree);
     let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
 
     let facts = task_facts(&graph);
