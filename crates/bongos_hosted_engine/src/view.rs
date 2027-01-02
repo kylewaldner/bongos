@@ -1,9 +1,10 @@
+use crate::PlanSettings;
 use crate::pass_seams::{ambient_actions_options, workflow_repository};
 use crate::plan::{fan_cap, fix_items_in, load, planned_kinds, read_records_with_status};
 use anyhow::{Context as _, Result};
 use bongos_forge::{CallOptions, GhForge, RepoRef};
 use bongos_hosted_model::HostedSettings;
-use bongos_lanes::github_host::{HostedView, PlanSettings};
+use bongos_lanes::github_host::HostedView;
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::{Provenance, RecordKey};
 

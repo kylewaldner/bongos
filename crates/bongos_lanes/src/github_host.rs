@@ -46,7 +46,6 @@ use gpui::App;
 use crate::hosted_support::file_at;
 
 mod hosted_hooks;
-mod settings;
 
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
@@ -60,12 +59,6 @@ pub use hosted_hooks::{
     set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
     set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
 };
-pub use settings::{
-    PlanSettings, fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,
-    job_budget, job_budget_async, plan_settings, plan_settings_async, watch_hosted_settings,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
 
 /// The namespace of the host command and the name of the read mode.
 pub const GITHUB_NAMESPACE: &str = "github";

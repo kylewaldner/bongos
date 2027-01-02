@@ -16,14 +16,13 @@ use futures::executor::block_on;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
+use crate::PlanSettings;
 use crate::job_setup::{preflight, prepare};
 use crate::job_verbs::pick_under_budget;
 use crate::plan::{load_at, plan_from_files};
 use crate::test_support::hosted::{GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, main_commit, project};
 use crate::view::hosted_view;
-use bongos_lanes::github_host::{
-    PlanSettings, RunnerPreflight, publish_hosted_view, set_runner_preflight,
-};
+use bongos_lanes::github_host::{RunnerPreflight, publish_hosted_view, set_runner_preflight};
 
 #[gpui::test]
 async fn preflight_and_prepare_refuse_under_local_authority(cx: &mut TestAppContext) {
@@ -388,7 +387,7 @@ mod warm_setup_reaches_the_plan {
 
     use super::project;
     use crate::plan::load;
-    use bongos_lanes::github_host::{PlanSettings, plan_settings};
+    use crate::{PlanSettings, plan_settings};
 
     const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\nrepositories = [\"app\"]\n[authority]\nsystem = \"github\"\nhandoff = 1\n[release]\nversion = \"0.4.7\"\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n";
     const HOSTED: &str = "schema = 1\nrelease_source = \"https://example.com/owner/repo/releases\"\ntrigger_kind = \"implement\"\n[switches]\ndispatch = true\n[caps]\nkind = { implement = 4 }\n[tokens]\nproject = \"PROJECT_TOKEN\"\nproject_repository = \"PROJECT_REPOSITORY\"\nactions = \"job\"\nagent = \"AGENT_TOKEN\"\n[cache]\nkeyed = true\n";

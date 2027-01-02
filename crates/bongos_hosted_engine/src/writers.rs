@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::{hosted_read_async, hosted_settings_shown};
 use anyhow::{Context as _, Result, bail};
 use bongos_hosted::evidence::{
     Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
@@ -10,10 +11,7 @@ use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::progress::{
     Begin, Outcome, ProgressWriter, WriteResult, build as build_progress,
 };
-use bongos_lanes::github_host::{
-    LastRunRead, hosted_read_async, hosted_settings_shown, in_transaction, process_scrub,
-    run_reporting,
-};
+use bongos_lanes::github_host::{LastRunRead, in_transaction, process_scrub, run_reporting};
 use bongos_lanes_model::Progress;
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};

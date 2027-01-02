@@ -4,8 +4,8 @@ use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use gpui::App;
 
-use super::{HOSTED_FILE, hosted_settings_read_kept, watch_once};
-use crate::hosted_support::file_at;
+use bongos_lanes::github_host::{HOSTED_FILE, hosted_settings_read_kept, watch_once};
+use bongos_lanes::hosted_support::file_at;
 
 /// Re-reads the hosted settings of `repo` at the commit it shows on every event of the
 /// repository, from now on, so a change of them reaches the observers before the next job.

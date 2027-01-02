@@ -318,7 +318,7 @@ fn run_for(
     cx: &mut Context<Workspace>,
 ) {
     let project_id = repo.location().id.clone();
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
@@ -391,7 +391,7 @@ pub fn set_up_for(
     use bongos_hosted_setup::session::{SetUpEnding, SetUpSession, propose};
     use bongos_hosted_setup::set_up::SetUpVerify;
 
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     let seam = Seam::current(cx);
     let times = crate::set_up::verify_times(cx);
     let limits = bongos_hosted_engine::api_limits(cx);
@@ -542,7 +542,7 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         return;
     };
     let repo = project.repo().clone();
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_plan = repo.clone();
@@ -637,7 +637,7 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         return;
     };
     let repo = project.repo().clone();
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
@@ -759,7 +759,7 @@ pub fn cancel_run_for(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let settings = bongos_hosted_engine::plan_settings(cx);
     let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {

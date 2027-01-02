@@ -11,7 +11,7 @@ use crate::test_support::hosted::{GITHUB_AUTHORITY, project};
 
 #[test]
 fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
-    use bongos_lanes::github_host::settings_of_file;
+    use crate::settings_of_file;
     assert_eq!(settings_of_file(None), Some(None));
     assert_eq!(settings_of_file(Some("schema = [[[")), None);
     assert_eq!(settings_of_file(Some("schema = 99\n")), None);
@@ -23,7 +23,7 @@ fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
 
 #[test]
 fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
-    use bongos_lanes::github_host::settings_of_file_placed;
+    use crate::settings_of_file_placed;
     let wiring = bongos_workflow::extensions::EngineWiring::new();
     let parsed = HostedSettings::parse("schema = 1\n").unwrap();
     let (max_branches, setting) = parsed.spread_limit();
@@ -44,7 +44,7 @@ fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
 
 #[test]
 fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
-    use bongos_lanes::github_host::settings_of_file_placed;
+    use crate::settings_of_file_placed;
     use bongos_workflow::WorkflowsSettings;
     use bongos_workflow_model::definition::AgentKind;
     use bongos_workflow_model::definition::parse;
@@ -139,7 +139,7 @@ fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContex
 // are the settings' own.
 #[test]
 fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
-    use bongos_lanes::github_host::{fan_out_of, settings_of_file_placed, spread_limit_of};
+    use crate::{fan_out_of, settings_of_file_placed, spread_limit_of};
     let wiring = bongos_workflow::extensions::EngineWiring::new();
     let text = "schema = 1\n[caps]\nhosted_jobs = 40\n";
     let settings = HostedSettings::parse(text).unwrap();
@@ -171,8 +171,8 @@ mod gate_flag_tests {
     use tempfile::TempDir;
 
     use super::{GITHUB_AUTHORITY, project};
+    use crate::PlanSettings;
     use crate::plan::load_at;
-    use bongos_lanes::github_host::PlanSettings;
 
     fn settings_with_cache_limits(cache_limits: bool) -> PlanSettings {
         PlanSettings {
