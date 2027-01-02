@@ -15,11 +15,11 @@
 //! reached = ["merge"]         # test-mode refusals that must be recorded
 //! ```
 //!
-//! A case runs as a project-subject run in test mode ([`run_case`]): a fresh run tree of a scratch
+//! A case runs as a project-subject run in test mode (`run_case`): a fresh run tree of a scratch
 //! git repository holding a copy of the fixture, with no branch to merge into, its definition
 //! read at the commit under test (the caller's [`StartContext::definition_commit`]), and each
 //! scripted agent node finishing with its results and no process
-//! ([`crate::runtime::Runtime::set_script`]). It passes when the run ends as `expect.end` says and
+//! (`crate::runtime::Runtime::set_script`). It passes when the run ends as `expect.end` says and
 //! every refusal of `expect.reached` was recorded. A live case (`live = true`) runs its agents for
 //! real and is skipped for a heal; a case whose program node cannot run in the OS sandbox gets no
 //! verdict.
@@ -262,7 +262,7 @@ pub enum CaseVerdict {
     NoVerdict,
 }
 
-/// The outcome of [`run_case`].
+/// The outcome of `run_case`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaseOutcome {
     pub verdict: CaseVerdict,
@@ -318,7 +318,7 @@ pub struct CaseRun<'a> {
 /// ([`Lifecycle::take_settling`]) is settled here as succeeded, merging nothing. The run is ticked
 /// until it ends or waits on a person; whenever a tick changes nothing `wait` is called (to let a
 /// live process get on), and when it returns `false` the case gets no verdict.
-pub fn run_case<R: Runner>(
+pub(crate) fn run_case<R: Runner>(
     lifecycle: &mut Lifecycle<R>,
     case: &CaseFile,
     run: &CaseRun<'_>,
@@ -433,7 +433,7 @@ pub struct BenchCase {
 }
 
 /// What the cases of `workflow: run tests` and of a heal's check run on in the app: a lifecycle
-/// of their own (so [`run_case`] settles only their runs), driving the app's runner over a copy
+/// of their own (so `run_case` settles only their runs), driving the app's runner over a copy
 /// of the engine's runner inputs in which every run the bench starts gets the extra policy rules
 /// the app's sources add to a test run, the work tree and start checks of the app, and the
 /// engine's runs, so a case that counts toward `max_concurrent_runs` waits for a free slot there.
@@ -446,7 +446,7 @@ pub struct CaseBench {
 }
 
 impl CaseBench {
-    /// Runs `case` as `run` says ([`run_case`]). A case that counts toward `max_concurrent_runs`
+    /// Runs `case` as `run` says (`run_case`). A case that counts toward `max_concurrent_runs`
     /// waits, calling `wait`, while the engine's hand-started runs fill every slot; when `wait`
     /// returns `false` first, the case gets no verdict and starts nothing.
     pub fn run(
@@ -518,7 +518,9 @@ impl CaseBench {
     }
 
     /// The bench's lifecycle (tests).
-    pub fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
         &self.lifecycle
     }
 }

@@ -1,6 +1,6 @@
 //! The engine's side of prerequisite waits (feature 53): while `unattended_runs.enabled` is on, a
 //! step whose result reports a prerequisite (`bongos_prerequisite`) parks with no process, no
-//! session and no run slot instead of going on ([`crate::runtime::Runtime::record_prereq_waits`],
+//! session and no run slot instead of going on (`crate::runtime::Runtime::record_prereq_waits`,
 //! at every publish). It is not a failure: nothing is retried and `retries` is not counted.
 //!
 //! Another crate decides when the target arrives and calls

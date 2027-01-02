@@ -129,7 +129,7 @@ impl WorkflowEngine {
 
     /// Reads again, from their records, the runs of the projects another process writes (a
     /// window that is a client of an engine host), so the Runs panel, the status item, the
-    /// needs-you list and the run view show them ([`Lifecycle::observe_runs`]). Only the runs whose
+    /// needs-you list and the run view show them (`Lifecycle::observe_runs`). Only the runs whose
     /// files changed are read again; nothing is written, no lock is taken and nothing drives them
     /// here. A change tells the views, never the engine's observers: those act on runs this
     /// process drives.

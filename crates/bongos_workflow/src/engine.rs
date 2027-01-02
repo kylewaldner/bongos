@@ -5,12 +5,12 @@
 //!
 //! The run commands are methods here that features 27, 19 and 31 can call too. Each reads
 //! what the app knows first (the work tree, the live-modes registry, the agent health), then locks
-//! the [`Lifecycle`], then hands the status changes on: the live-modes registry is told and every
+//! the `Lifecycle`, then hands the status changes on: the live-modes registry is told and every
 //! observer gets a [`WorkflowEvent::Changed`].
 //!
 //! Once [`WorkflowEngine::ensure`] made it, one loop per engine ticks the runs every
 //! [`TICK_INTERVAL`]: it loads the runs on disk at the first work tree it sees, refreshes what the
-//! runner reads from the app, ticks the [`Lifecycle`] and hands the changes on. Every command
+//! runner reads from the app, ticks the `Lifecycle` and hands the changes on. Every command
 //! ticks once too, so a start's first nodes begin at once. The lifecycle lock is never held
 //! across [`WorkflowEngine::publish`] or an await. A quit stops every run's processes before the
 //! app goes; turning `workflows.enabled` off interrupts the live runs and ends the loop.
@@ -90,6 +90,10 @@ pub(crate) use landing::{LandingRequest, LandingTarget};
 pub type EngineRunner = Box<dyn Runner + Send>;
 
 /// The lifecycle the engine shares with its live-modes source.
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) type SharedLifecycle = Arc<Mutex<Lifecycle<EngineRunner>>>;
+/// The lifecycle the engine shares with its live-modes source.
+#[cfg(any(test, feature = "test-support"))]
 pub type SharedLifecycle = Arc<Mutex<Lifecycle<EngineRunner>>>;
 
 /// Merges a run branch into its task branch (the final merge of a definition with no merge
@@ -579,15 +583,21 @@ impl WorkflowEngine {
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
-        let mut engine = Self::with_lifecycle(dirs, lifecycle);
+        let mut engine = Self::over_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
         engine
     }
 
     /// An engine over `dirs` driving `lifecycle` (tests give it a scripted runner).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_lifecycle(dirs: LayerDirs, lifecycle: Lifecycle<EngineRunner>) -> Self {
+        Self::over_lifecycle(dirs, lifecycle)
+    }
+
+    /// An engine over `dirs` driving `lifecycle`.
     /// The engine holds a succeeded end for its task work (outcomes, the final merge, the todo:
     /// [`crate::task_link`]), so the lifecycle's runtime is set to hold it.
-    pub fn with_lifecycle(dirs: LayerDirs, mut lifecycle: Lifecycle<EngineRunner>) -> Self {
+    pub(crate) fn over_lifecycle(dirs: LayerDirs, mut lifecycle: Lifecycle<EngineRunner>) -> Self {
         lifecycle.runtime_mut().hold_success(true);
         let projects = RunProjects::default();
         let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
@@ -1331,7 +1341,7 @@ impl WorkflowEngine {
 
     /// The live runs. Never held across a call into the live-modes registry, whose `workflows`
     /// source locks it too.
-    pub fn lifecycle(&self) -> MutexGuard<'_, Lifecycle<EngineRunner>> {
+    pub(crate) fn lifecycle(&self) -> MutexGuard<'_, Lifecycle<EngineRunner>> {
         self.lock_runs()
     }
 
@@ -1553,7 +1563,7 @@ pub struct LiveRun {
     /// The definition the attempt runs: its copy in the attempt, at its current revision.
     pub definition: Definition,
     /// The keys whose graph edits are landing now
-    /// ([`crate::runtime::Runtime::landing_graph_edits`]): each is
+    /// (`crate::runtime::Runtime::landing_graph_edits`): each is
     /// still in `state.running` until its landing ends.
     pub landing: Vec<NodeKey>,
 }

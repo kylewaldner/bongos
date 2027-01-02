@@ -75,7 +75,8 @@ pub fn pending_node(pending: &ConsentPending) -> &str {
 
 /// The tasks of the active runs that need Kyle, with why: the runs this process drives and those
 /// it shows for another process.
-pub fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
+#[cfg(test)]
+pub(crate) fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
     needs_you_with(lifecycle, |_, reason| reason)
 }
 

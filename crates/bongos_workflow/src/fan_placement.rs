@@ -190,7 +190,7 @@ pub enum FanNews {
     /// The request `request` of `run` is gone, and none of its branches ran there: the run
     /// gives its task back with `class` (the word of the hosted end class, such as `fan-waited`
     /// for a wait that does not count, or the class of a loss past its retries, which counts)
-    /// for `reason`. The runtime holds the give-back ([`crate::runtime::Runtime::given_back`])
+    /// for `reason`. The runtime holds the give-back (`crate::runtime::Runtime::given_back`)
     /// until the run is cancelled by the job that gives it back, whose cancel ends the run as
     /// given back.
     GiveBack {
@@ -201,7 +201,7 @@ pub enum FanNews {
     },
 }
 
-/// Where the runtime places a spreading fan-out ([`crate::runtime::Runtime::set_fan_placement`]).
+/// Where the runtime places a spreading fan-out (`crate::runtime::Runtime::set_fan_placement`).
 /// Every call comes on the runtime's thread.
 pub trait FanPlacement: Send {
     /// Places the branches of `spec`; a placement that cannot is [`Placed::Kept`].

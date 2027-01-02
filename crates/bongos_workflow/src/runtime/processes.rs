@@ -218,6 +218,7 @@ impl<R: Runner> Runtime<R> {
 
 impl<R: Runner> Runtime<R> {
     /// Loads a run after a relaunch; [`Runtime::load_all`] with one run.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load(&mut self, spec: RunSpec) -> Result<Vec<(NodeKey, OrphanOutcome)>, RuntimeError> {
         self.load_all(vec![spec])?
             .pop()

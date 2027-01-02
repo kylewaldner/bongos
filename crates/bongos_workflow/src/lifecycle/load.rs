@@ -48,6 +48,7 @@ impl<R: Runner> Lifecycle<R> {
     /// `runs/` directory this loads nothing and writes nothing. Takes no lock. A run already
     /// loaded is [`RuntimeError::Duplicate`] and none of these load; a log that cannot be opened
     /// skips only its run.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_runs(&mut self, tree: &WorkTree) -> Result<LoadReport, RuntimeError> {
         self.load_runs_where(tree, None, &[])
     }
