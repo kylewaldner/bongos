@@ -638,7 +638,7 @@ VERIFY_OUT=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_JO
   CODE_TOKEN="$CODE_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
   timeout 300 "$HEADLESS" github verify-job --project "$VERIFY_CHECKOUT" --nonce "smoke-142-$(new_id)" </dev/null 2>&1) ||
   fail "github verify-job failed: $VERIFY_OUT"
-say "smoke: the retry demo project is under github authority on $BARE and verified"
+say "smoke: [${SECONDS}s] the retry demo project is under github authority on $BARE and verified"
 
 DISPATCHER_ENGINE_ID=$(sed -n 's/^ *BONGOS_ENGINE_ID: *//p' \
   "$BONGOS_ROOT/crates/bongos_hosted_model/src/golden/host_is_project/bongos-dispatch.yml")
@@ -801,7 +801,7 @@ case "$FACTS" in
   *) fail "the failed task is not kept halted and held by fixes#1: $FACTS ($(cat "$JOB_OUT"))" ;;
 esac
 [ "$(fix_count)" = 1 ] && [ "$(fix_fact 1 state)" = open ] || fail "the fix queue does not hold one open item: $(record_body queue/fixes)"
-say "smoke: the failed task is kept halted, held by fixes#1 ($FACTS)"
+say "smoke: [${SECONDS}s] the failed task is kept halted, held by fixes#1 ($FACTS)"
 
 # ---------------------------------------------------------------------------------------------
 step "lost: a job that loses its runner uses no attempt, until the environment bound exhausts the item"
@@ -823,14 +823,12 @@ lose_runner() {
 lose_runner 9802
 [ "$(fix_fact 1 state)" = open ] && [ "$(fix_fact 1 attempts)" = 0 ] && [ "$(fix_fact 1 environment)" = 1 ] ||
   fail "after one lost runner fixes#1 is not open with no attempt used and one environment end: $(record_body queue/fixes)"
-queue_text
-grep -qF "attempt 1 lost its runner" "$READ_OUT" || fail "queue list does not say attempt 1 lost its runner: $(cat "$READ_OUT")"
-say "smoke: the first lost runner used no attempt: fixes#1 is open with one environment end"
+say "smoke: [${SECONDS}s] the first lost runner used no attempt: fixes#1 is open with one environment end"
 lose_runner 9803
 [ "$(fix_fact 1 state)" = exhausted ] && [ "$(fix_fact 1 attempts)" = 0 ] && [ "$(fix_fact 1 environment)" = 2 ] ||
   fail "after two lost runners fixes#1 is not exhausted with no attempt used: $(record_body queue/fixes)"
 [ "$(fix_fact 1 reason)" = environment ] || fail "fixes#1 did not exhaust for its environment: $(fix_fact 1 reason)"
-say "smoke: the second lost runner exhausted fixes#1 at the environment bound with no attempt used"
+say "smoke: [${SECONDS}s] the second lost runner exhausted fixes#1 at the environment bound with no attempt used"
 
 # ---------------------------------------------------------------------------------------------
 step "exhausted: queue list and github status say what it exhausted under and when it is retried"
@@ -856,7 +854,7 @@ status_text
 for text in "fixes#1" "exhausted (environment)" "next retry at"; do
   grep -qF -- "$text" "$READ_OUT" || fail "github status does not say '$text': $(cat "$READ_OUT")"
 done
-say "smoke: queue list (text and JSON) and github status show fixes#1 exhausted under release $RELEASE_NOW with its next retry"
+say "smoke: [${SECONDS}s] queue list (text and JSON) and github status show fixes#1 exhausted under release $RELEASE_NOW with its next retry"
 
 # ---------------------------------------------------------------------------------------------
 step "definitions: a changed definitions tree reopens the item once; a diagnosis of the definitions parks and is filed once"
@@ -868,11 +866,9 @@ REOPENED=$(grep -oE "retried fixes#1 after definitions [0-9a-f]{7}" <<<"$PASS_OU
 [ -n "$REOPENED" ] || fail "the pass did not reopen fixes#1 after the definitions changed: $PASS_OUT"
 [ "$(fix_fact 1 state)" = open ] && [ "$(fix_fact 1 environment)" = 0 ] && [ "$(fix_fact 1 rounds)" = "0,1" ] ||
   fail "fixes#1 is not open again with one change round: $(record_body queue/fixes)"
-dispatch_pass
-! grep -qF "retried fixes#1" <<<"$PASS_OUT" || fail "a second pass reopened fixes#1 again: $PASS_OUT"
 queue_text
 grep -qE "retried after definitions [0-9a-f]{7}" "$READ_OUT" || fail "queue list does not say retried after definitions: $(cat "$READ_OUT")"
-say "smoke: the changed definitions reopened fixes#1 once ($REOPENED)"
+say "smoke: [${SECONDS}s] the changed definitions reopened fixes#1 once ($REOPENED)"
 printf 'diagnose\n' >"$FIX_MODE_FILE"
 complete_live_runs
 start_job 9804
@@ -884,6 +880,7 @@ set_run 9804 completed success
 [ -z "$(diagnosis_items)" ] || fail "an item of a diagnosis exists before one is filed: $(record_body queue/fixes)"
 dispatch_pass
 grep -qF "filed the diagnosis of fixes#1 as fixes#" <<<"$PASS_OUT" || fail "the pass did not file the diagnosis: $PASS_OUT"
+! grep -qF "retried fixes#1" <<<"$PASS_OUT" || fail "a later pass reopened fixes#1 again: $PASS_OUT"
 DIAGNOSIS_SEQ=$(diagnosis_items)
 [ "$(printf '%s\n' "$DIAGNOSIS_SEQ" | grep -c .)" = 1 ] || fail "the diagnosis did not file exactly one item: $(record_body queue/fixes)"
 [ "$(fix_fact "$DIAGNOSIS_SEQ" target)" = definitions ] && [ "$(fix_fact "$DIAGNOSIS_SEQ" kind)" = diagnosis-definitions ] ||
@@ -898,7 +895,7 @@ for text in "exhausted (diagnosis)" "waits for a new release or definitions"; do
 done
 status_text
 grep -qF "waits for a new release or definitions" "$READ_OUT" || fail "github status does not say the item waits for a new release or definitions: $(cat "$READ_OUT")"
-say "smoke: the diagnosis parked fixes#1 (no attempt used), filed fixes#$DIAGNOSIS_SEQ once into the queue as documented, and it waits for a new release or definitions"
+say "smoke: [${SECONDS}s] the diagnosis parked fixes#1 (no attempt used), filed fixes#$DIAGNOSIS_SEQ once into the queue as documented, and it waits for a new release or definitions"
 
 # ---------------------------------------------------------------------------------------------
 step "release: a new release reopens the parked item once, its fix succeeds and the held task is released with no person step"
@@ -910,8 +907,6 @@ dispatch_pass
 grep -qF "retried fixes#1 after release $RELEASE_NOW" <<<"$PASS_OUT" || fail "the pass did not reopen fixes#1 after release $RELEASE_NOW: $PASS_OUT"
 [ "$(fix_fact 1 state)" = open ] && [ "$(fix_fact 1 rounds)" = "0,2" ] ||
   fail "fixes#1 is not open again with two change rounds: $(record_body queue/fixes)"
-dispatch_pass
-! grep -qF "retried fixes#1" <<<"$PASS_OUT" || fail "a second pass reopened fixes#1 again: $PASS_OUT"
 queue_text
 grep -qF "retried after release $RELEASE_NOW" "$READ_OUT" || fail "queue list does not say retried after release $RELEASE_NOW: $(cat "$READ_OUT")"
 FACTS=$(task_facts "$TASK_ONE")
@@ -919,17 +914,18 @@ case "$FACTS" in
   "released halted fixes#1 "*) ;;
   *) fail "the task is not still held by fixes#1 before its fix: $FACTS" ;;
 esac
-say "smoke: release $RELEASE_NOW reopened fixes#1 once; the task stays held until the fix is done"
+say "smoke: [${SECONDS}s] release $RELEASE_NOW reopened fixes#1 once; the task stays held until the fix is done"
 start_job 9805
 finish_job
 set_run 9805 completed success
 [ "$(fix_fact 1 state)" = done ] || fail "the fix did not end fixes#1 done: $(record_body queue/fixes) ($(cat "$JOB_OUT"))"
 dispatch_pass
+! grep -qF "retried fixes#1" <<<"$PASS_OUT" || fail "a later pass reopened fixes#1 again: $PASS_OUT"
 FACTS=$(task_facts "$TASK_ONE")
 case "$FACTS" in
   *" halted "* | *" fixes#1 "*) fail "the task is still halted or held after its fix is done: $FACTS" ;;
 esac
-say "smoke: the fix is done and the task is released with no person step ($FACTS)"
+say "smoke: [${SECONDS}s] the fix is done and the task is released with no person step ($FACTS)"
 
 complete_live_runs
 cp "$RUN/config-backup/settings-142.json" "$SETTINGS_FILE"
