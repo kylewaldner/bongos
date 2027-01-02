@@ -3,9 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use bongos_hosted::checkouts::Repository;
 use bongos_hosted::dispatch::{PassStore, SeamInput, SeamReport};
-use bongos_hosted::triggers::{TriggerEffects, TriggerSweep};
 use bongos_hosted_model::HostedSettings;
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
 use bongos_supervision_model::pass::Thresholds;
@@ -20,29 +18,6 @@ pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
 /// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed. It runs
 /// before the job's sandbox and agent checks, so they see what the install actions installed.
 pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
-
-/// What the trigger step of the dispatcher pass is built from: the project, its authority's
-/// shared state, the triggers file at the commit the pass reads, and the declared code
-/// repositories.
-pub struct PassTriggersRequest {
-    pub project: String,
-    pub engine: EngineId,
-    pub state: Arc<dyn bongos_project_repo::SharedState>,
-    pub retry: RetryPolicy,
-    /// The text of the triggers file ([`TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
-    /// there is none.
-    pub triggers_text: String,
-    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
-    /// is none.
-    pub queues_text: String,
-    /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
-    pub tasks: Vec<bongos_pools_model::TaskFacts>,
-    pub repositories: Vec<Repository>,
-    /// The `[self_healing]` table and `approvals.unattended`, for the sink a failed trigger run of
-    /// the pass's own is filed through.
-    pub self_healing: bongos_hosted_model::SelfHealing,
-    pub unattended_approvals: bool,
-}
 
 /// What the conditions of the triggers read of each task of `graph`: its work kind, its
 /// ancestors and whether it is Done. The remote keeps no checks rows, so none is held by owed
@@ -79,16 +54,6 @@ pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_mod
     }
     facts
 }
-
-/// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
-/// on the pass's own thread.
-pub struct PassTriggers {
-    pub sweep: Box<dyn TriggerSweep + Send>,
-    pub effects: Box<dyn TriggerEffects + Send + Sync>,
-}
-
-/// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
-pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
 
 /// What the dead-hold step of the dispatcher pass is built from: the project and the pools file
 /// at the commit the pass reads.
@@ -244,7 +209,6 @@ struct HostedHooks {
     stop_triggers: Option<StopTriggersFactory>,
     observers: Vec<HostedSettingsObserver>,
     verify: Option<RunnerVerify>,
-    pass_triggers: Option<PassTriggersFactory>,
     pass_holds: Option<PassHoldsFactory>,
     item_give_back: Option<ItemGiveBackFactory>,
     pass_queues: Option<PassQueuesFactory>,
@@ -268,7 +232,6 @@ impl Global for LastHostedSettings {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HooksSet {
     pub verify: bool,
-    pub pass_triggers: bool,
     pub pass_holds: bool,
     pub item_give_back: bool,
     pub pass_queues: bool,
@@ -288,7 +251,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
     };
     HooksSet {
         verify: hooks.verify.is_some(),
-        pass_triggers: hooks.pass_triggers.is_some(),
         pass_holds: hooks.pass_holds.is_some(),
         item_give_back: hooks.item_give_back.is_some(),
         pass_queues: hooks.pass_queues.is_some(),
@@ -312,11 +274,6 @@ pub fn hosted_settings_observers(cx: &App) -> Vec<HostedSettingsObserver> {
 /// What the profile check of `github verify-job` runs, when one is set.
 pub fn verify_hook(cx: &App) -> Option<RunnerVerify> {
     cx.try_global::<HostedHooks>()?.verify.clone()
-}
-
-/// What builds the trigger step of the dispatcher pass, when one is set.
-pub fn pass_triggers_hook(cx: &App) -> Option<PassTriggersFactory> {
-    cx.try_global::<HostedHooks>()?.pass_triggers.clone()
 }
 
 /// What builds the dead-hold step of the dispatcher pass, when one is set.
@@ -347,12 +304,6 @@ pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
 /// Sets what the profile check of `github verify-job` runs.
 pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
     cx.default_global::<HostedHooks>().verify = Some(verify);
-}
-
-/// Sets what builds the trigger step of the dispatcher pass (the pools crate, which sits above
-/// this one, sweeps the timers and the push triggers).
-pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
-    cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
 }
 
 /// Sets what builds the dead-hold step of the dispatcher pass (the pools crate, which sits above

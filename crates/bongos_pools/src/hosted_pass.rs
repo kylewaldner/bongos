@@ -70,7 +70,39 @@ use crate::remote_triggers::{MarkOutcome, RemoteTriggerMarks, TipOutcome};
 use crate::trigger_push::{LS_REMOTE_LIMIT, PushRemote, PushToken, ls_remote_tip};
 use crate::trigger_scheduler::{MAX_SLOTS, Zone, slots_between, tail_window};
 use crate::triggers::{TriggerLimits, push_fields, source_text};
-use bongos_lanes::github_host::{PassTriggers, PassTriggersRequest};
+use bongos_hosted_model::parts::{Gate, Gated};
+use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+
+/// What the trigger step of the dispatcher pass is built from: the project, its authority's
+/// shared state, the triggers file at the commit the pass reads, and the declared code
+/// repositories.
+pub struct PassTriggersRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    /// The text of the triggers file
+    /// ([`bongos_lanes::github_host::TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
+    /// there is none.
+    pub triggers_text: String,
+    /// The text of the queues file ([`bongos_lanes::github_host::QUEUES_DEFINITIONS_FILE`]) at
+    /// that commit; empty when there is none.
+    pub queues_text: String,
+    /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
+    pub tasks: Vec<TaskFacts>,
+    pub repositories: Vec<Repository>,
+    /// The `[self_healing]` table and `approvals.unattended`, for the sink a failed trigger run of
+    /// the pass's own is filed through.
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    pub unattended_approvals: bool,
+}
+
+/// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
+/// on the pass's own thread.
+pub struct PassTriggers {
+    pub sweep: Box<dyn TriggerSweep + Send>,
+    pub effects: Box<dyn TriggerEffects + Send + Sync>,
+}
 
 /// The folder of the state directory the push triggers' `git ls-remote` runs in: outside every
 /// job root, and not a repository.
@@ -797,47 +829,64 @@ pub fn pass_stop_gate(
     }
 }
 
-/// Gives the hosted dispatcher pass its trigger step. With `pools.enabled` off the pass has none.
-pub fn install(cx: &mut App) {
-    bongos_lanes::github_host::set_pass_triggers(
-        std::rc::Rc::new(|request, cx| {
-            if !crate::PoolsSettings::get_global(cx).enabled {
-                return None;
-            }
-            let limits = crate::TriggersSettings::try_get(cx)
-                .map(TriggerLimits::from_settings)
-                .unwrap_or_default();
-            let secret_patterns = ProjectRepositorySettings::try_get(cx)
-                .map(|settings| settings.secret_patterns.clone())
-                .unwrap_or_default();
-            let headless = std::env::current_exe().ok()?;
-            let git_dir = sweep_dir()?;
-            let lookup = |name: &str| std::env::var_os(name);
-            let remotes = request
-                .repositories
-                .iter()
-                .filter(|repository| !repository.url.trim().is_empty())
-                .map(|repository| {
-                    (
-                        repository.name.clone(),
-                        push_remote_for(repository, &headless, git_dir.clone(), &lookup),
-                    )
-                })
-                .collect();
-            let stops = pass_stop_gate(&request, cx);
-            let (triggers, store) = pass_triggers_with_store(
-                request,
-                limits,
-                remotes,
-                secret_patterns,
-                stops,
-                cx.background_executor(),
-            );
-            crate::remote_queues::follow_item_scrub(&store, cx);
-            Some(triggers)
-        }),
-        cx,
+/// The trigger step of the hosted dispatcher pass of `request`: off while `pools.enabled` is off
+/// (then the pass has no trigger step), or while this executable or the sweep directory is not
+/// known.
+pub fn gated_pass_triggers(request: PassTriggersRequest, cx: &mut App) -> Gated<PassTriggers> {
+    gated_pass_triggers_with(request, std::env::current_exe().ok(), sweep_dir, cx)
+}
+
+/// [`gated_pass_triggers`] with this executable `headless` and the sweep directory `sweep_dir`
+/// given; the directory is only asked for while pools are on and the executable is known.
+pub(crate) fn gated_pass_triggers_with(
+    request: PassTriggersRequest,
+    headless: Option<PathBuf>,
+    sweep_dir: impl FnOnce() -> Option<PathBuf>,
+    cx: &mut App,
+) -> Gated<PassTriggers> {
+    if !crate::PoolsSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        return Gated::Off(Gate::PoolsOff);
+    }
+    let limits = crate::TriggersSettings::try_get(cx)
+        .map(TriggerLimits::from_settings)
+        .unwrap_or_default();
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let Some(headless) = headless else {
+        return Gated::Off(Gate::NoExecutable);
+    };
+    let Some(git_dir) = sweep_dir() else {
+        return Gated::Off(Gate::NoSweepDir);
+    };
+    let lookup = |name: &str| std::env::var_os(name);
+    let remotes = request
+        .repositories
+        .iter()
+        .filter(|repository| !repository.url.trim().is_empty())
+        .map(|repository| {
+            (
+                repository.name.clone(),
+                push_remote_for(repository, &headless, git_dir.clone(), &lookup),
+            )
+        })
+        .collect();
+    let stops = pass_stop_gate(&request, cx);
+    let (triggers, store) = pass_triggers_with_store(
+        request,
+        limits,
+        remotes,
+        secret_patterns,
+        stops,
+        cx.background_executor(),
     );
+    crate::remote_queues::follow_item_scrub(&store, cx);
+    Gated::On(triggers)
+}
+
+/// Gives the hosted dispatcher pass its pools hooks (the trigger step it calls directly, through
+/// [`gated_pass_triggers`]).
+pub fn install(cx: &mut App) {
     bongos_lanes::github_host::set_stop_sink(
         std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
             crate::self_healing::stop_sink_for(settings, unattended_approvals, || {
