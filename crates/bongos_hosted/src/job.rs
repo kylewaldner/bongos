@@ -265,8 +265,13 @@ pub trait JobHost {
     fn planned_pick(&mut self, _kind: &str) -> Option<String> {
         None
     }
-    /// `lanes start --only-kind <kind>`.
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
+    /// `lanes start --only-kind <kind>`, with the job's hard cut as epoch seconds when the clock
+    /// knows the epoch: every node and check of the lane's runs gets it as `BONGOS_JOB_DEADLINE`.
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
     fn lanes_status(&mut self) -> Result<Value, String>;
     /// `lanes stop`.
@@ -294,6 +299,11 @@ pub trait JobClock {
     fn now(&self) -> Duration;
     /// Waits `duration` before the next status read.
     fn sleep(&self, duration: Duration);
+    /// The wall-clock time as seconds since the Unix epoch; `None` for a clock that has no wall
+    /// time, and then the job hands its lanes no deadline.
+    fn epoch_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The options of one job.
@@ -393,6 +403,7 @@ pub fn run_job(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let started = clock.now();
+    let started_epoch = clock.epoch_secs();
     match &options.firing {
         Some(firing) => log(&format!(
             "github job: kind {}, firing {firing}",
@@ -408,7 +419,7 @@ pub fn run_job(
         return EXIT_NOT_READY;
     }
     log("github job: the engine host serves");
-    let code = run_started(host, clock, options, started, log);
+    let code = run_started(host, clock, options, (started, started_epoch), log);
     match host.stop_host() {
         Ok(text) => {
             host.record("host stop", &text);
@@ -453,12 +464,13 @@ fn log_failure_tail(host: &dyn JobHost, step: &str, text: &str, log: &mut dyn Fn
     }
 }
 
-/// Everything between the host's start and its stop.
+/// Everything between the host's start and its stop. `started` is when the job started, on the
+/// clock and (when it has one) as epoch seconds.
 fn run_started(
     host: &mut dyn JobHost,
     clock: &dyn JobClock,
     options: &JobOptions,
-    started: Duration,
+    (started, started_epoch): (Duration, Option<u64>),
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let timing = match host.hosted_status() {
@@ -469,6 +481,8 @@ fn run_started(
             return EXIT_NOT_READY;
         }
     };
+    // The job's hard cut as wall time, which the lane's nodes and checks read.
+    let job_deadline = started_epoch.map(|epoch| epoch + timing.deadline.as_secs());
     let steps: [(
         &str,
         &str,
@@ -530,7 +544,7 @@ fn run_started(
         host.record("planned unit", &pick);
         log("github job: planned unit: set (the lane takes it first)");
     }
-    if !start_lanes(host, clock, options, log) {
+    if !start_lanes(host, clock, options, job_deadline, log) {
         return EXIT_NOT_READY;
     }
     let (code, outcome, pause_until) =
@@ -555,11 +569,12 @@ fn start_lanes(
     host: &mut dyn JobHost,
     clock: &dyn JobClock,
     options: &JobOptions,
+    job_deadline: Option<u64>,
     log: &mut dyn FnMut(&str),
 ) -> bool {
     let first = clock.now();
     loop {
-        let (text, not_yet) = match host.start_lanes(&options.kind) {
+        let (text, not_yet) = match host.start_lanes(&options.kind, job_deadline) {
             Ok(text) => {
                 host.record("lanes start", &text);
                 log("github job: lanes start: done (the lane)");

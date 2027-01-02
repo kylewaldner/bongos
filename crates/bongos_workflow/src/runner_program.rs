@@ -666,6 +666,19 @@ pub fn classify(
             Exit::Code(code) => format!("exit code {code}"),
             Exit::Abnormal | Exit::TimedOut => "killed".to_string(),
         };
+        // The project scripts leave with 75 and this marker line when the disk is below its floor:
+        // an environment wait, not a red program.
+        if exit == Exit::Code(75) {
+            if let Some(line) = stderr
+                .lines()
+                .find(|line| line.trim_start().starts_with("bongos: disk below floor:"))
+            {
+                return fail(
+                    FailureReason::DiskBelowFloor,
+                    format!("{status}: {}", line.trim()),
+                );
+            }
+        }
         let detail = match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
             Some(line) => format!("{status}: {}", line.trim()),
             None => status,

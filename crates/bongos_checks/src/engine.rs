@@ -61,7 +61,7 @@ use gpui::{
 use settings::Settings as _;
 
 use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, sweep_scratch};
-use crate::changed_files::merge_base;
+use crate::changed_files::{ChangedFiles, changed_files, merge_base};
 use crate::command_logic::dump_text;
 use crate::evidence_store::{scan_records, scan_task_records, task_prefix};
 use crate::flaky_history::{Included, PassedRow, included_of, record_passed};
@@ -297,6 +297,8 @@ struct Plan {
     env: Option<Vec<(String, String)>>,
     /// [`PreparedRun::rerun_by`].
     rerun_by: Option<Instant>,
+    /// [`crate::process::JobDeadline`] when the run was planned.
+    job_deadline: Option<u64>,
 }
 
 impl Plan {
@@ -482,6 +484,8 @@ pub struct ChecksEngine {
     pub(crate) landings: crate::landing::Landings,
     /// The flaky test filer and closer, and whether the fix queue is followed.
     pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
+    /// The hard cut of the hosted job this engine runs in ([`crate::process::JOB_DEADLINE_VAR`]).
+    pub(crate) job_deadline: Option<u64>,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -511,6 +515,7 @@ impl ChecksEngine {
             decider: crate::decider::Decider::default(),
             landings: crate::landing::Landings::default(),
             flaky: crate::flaky_registry::FlakyRegistry::default(),
+            job_deadline: None,
         }
     }
 
@@ -529,6 +534,12 @@ impl ChecksEngine {
         let entity = cx.new(|_| engine);
         cx.set_global(GlobalChecksEngine(entity.clone()));
         entity
+    }
+
+    /// Sets the hosted job's hard cut, in seconds since the Unix epoch, which every check
+    /// started from now on gets as `BONGOS_JOB_DEADLINE`; `None` clears it.
+    pub fn set_job_deadline(&mut self, deadline: Option<u64>) {
+        self.job_deadline = deadline;
     }
 
     /// The global engine, once [`crate::init`] has run.
@@ -967,6 +978,7 @@ impl ChecksEngine {
             file_flaky: true,
             env: None,
             rerun_by: None,
+            job_deadline: self.job_deadline,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1370,6 +1382,7 @@ impl ChecksEngine {
             file_flaky,
             env,
             rerun_by,
+            job_deadline: self.job_deadline,
         })
     }
 
@@ -1672,6 +1685,16 @@ async fn classify_failed_row(
     if !flaky_applies(plan) {
         return Classified::NotApplicable;
     }
+    let changed = match changed_files(
+        &TaskGit::of_task(&plan.task),
+        &plan.tree.path,
+        plan.task.base_branch.as_deref(),
+    )
+    .await
+    {
+        Ok(ChangedFiles::Changed(set)) => Some(set.paths),
+        _ => None,
+    };
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
         parameterized: plan.settings.flaky_parameterized,
@@ -1685,6 +1708,7 @@ async fn classify_failed_row(
         hosted: cx.update(|cx| HostedRunner::get(cx)),
         included,
         rerun_by: plan.rerun_by,
+        changed: changed.as_deref(),
     };
     let project = plan.task.project.location().id.clone();
     let rerun_cx = cx.clone();
@@ -2229,6 +2253,7 @@ fn check_run(
         git: TaskGit::of_task(&task),
         base_branch: task.base_branch.clone(),
         env: run_env(plan, first.env),
+        job_deadline: plan.job_deadline,
         output_dir: task.output_dir.clone(),
         evidence: leftovers.evidence.clone(),
         params: plan.request.params.clone(),
@@ -2298,6 +2323,7 @@ mod for_rerun_tests {
             env: plan.env.clone(),
             rerun_by: plan.rerun_by,
             protected: plan.protected.clone(),
+            job_deadline: plan.job_deadline,
         }
     }
 

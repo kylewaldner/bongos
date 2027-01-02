@@ -129,6 +129,8 @@ pub(crate) struct FailedRow<'a> {
     /// [`crate::engine::PreparedRun::rerun_by`]: a slice's tests not in the registry are rerun
     /// only when their reruns fit before it ([`near_limit`]). `None` sets no limit.
     pub rerun_by: Option<Instant>,
+    /// The branch's changed files, repo-relative; None when unknown.
+    pub changed: Option<&'a [String]>,
 }
 
 /// How a classification ended.
@@ -204,6 +206,7 @@ where
         history: &history,
         tip: &tips.reruns,
         base: &base,
+        changed: failed.changed,
     });
     cap_first_time(
         &mut outcome,

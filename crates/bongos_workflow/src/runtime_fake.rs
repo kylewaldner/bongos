@@ -52,6 +52,9 @@ pub struct FakeRunner {
     pub merges: Vec<(String, String, Branch)>,
     /// The `budget_left_usd` of every start, in order.
     pub budgets: Vec<Option<f64>>,
+    /// The run's edits to the environment every start was handed (`None` with no binding), in
+    /// order.
+    pub start_edits: Vec<(NodeKey, Option<Vec<bongos_workflow_model::EnvEdit>>)>,
     /// Nodes whose start finds no OS sandbox ([`NO_SANDBOX_REASON`]): each start decides as the
     /// program node kind does under `ask`, from the run's facts and the start's grant.
     pub no_sandbox: BTreeSet<String>,
@@ -293,6 +296,10 @@ impl Runner for FakeRunner {
 
     fn start_node(&mut self, node: NodeStart<'_>) -> Result<ProcessRecord, Failure> {
         self.budgets.push(node.budget_left_usd);
+        self.start_edits.push((
+            node.key.clone(),
+            node.binding.map(|binding| binding.setup.env_edits()),
+        ));
         if self.no_sandbox.contains(&node.key.node) {
             // As the program node kind decides it under `ask`, with a probe that finds no sandbox.
             let facts = node
