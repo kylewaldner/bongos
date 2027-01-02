@@ -37,6 +37,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use bongos_hosted_model::parts::{Gate, Gated};
 use bongos_lanes::{
     LANES_NAMESPACE, LaneProfileSource, LaneProfiles, Problem, WriterParticipant,
     WriterParticipants,
@@ -111,9 +112,28 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// Gives the hosted lanes' `github prepare` and `github preflight` what this crate owns: the
-/// engine-only secrets follow the hosted settings each time they change, and the runner
-/// preflight is the dispatcher's (the profile's install actions on a runner, then verify).
+/// The runner preflight of `github preflight` for `project`: the dispatcher's (the profile's
+/// install actions on a runner, then verify); [`preflight_text`] is the text of its problems.
+/// Off while [`init`] set no lane source.
+pub fn runner_preflight(project: &str, cx: &mut App) -> Gated<Task<Result<(), Vec<Problem>>>> {
+    match global_source(cx) {
+        Some(source) => Gated::On(source.preflight(project, PreflightScope::Dispatcher, cx)),
+        None => Gated::Off(Gate::NoProfiles),
+    }
+}
+
+/// The text a failed runner preflight answers: its problems' messages, joined by "; ".
+pub fn preflight_text(problems: &[Problem]) -> String {
+    problems
+        .iter()
+        .map(|problem| problem.message.clone())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Gives the hosted lanes' `github prepare` and `github verify-job` what this crate owns: the
+/// engine-only secrets follow the hosted settings each time they change, and the verify job's
+/// profile check.
 fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
     let engine_only = source.clone();
     let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
@@ -125,22 +145,6 @@ fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
             // A `wait` node's `with.env` is refused the same names.
             wiring.set_engine_only_secrets(registry.names().map(str::to_string));
             engine_only.set_engine_only(registry);
-        }),
-        cx,
-    );
-    let preflight = source.clone();
-    bongos_lanes::github_host::set_runner_preflight(
-        std::rc::Rc::new(move |project, cx| {
-            let check = preflight.preflight(project, PreflightScope::Dispatcher, cx);
-            cx.background_spawn(async move {
-                check.await.map_err(|problems| {
-                    problems
-                        .iter()
-                        .map(|problem| problem.message.clone())
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
-            })
         }),
         cx,
     );

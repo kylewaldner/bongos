@@ -54,6 +54,18 @@ pub fn project(root: &TempDir, files: &[(&str, &str)]) -> ProjectRepo {
     ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
 }
 
+/// Makes the hosted services of this app the production ones with `preflight` as the runner
+/// preflight of `github preflight`.
+pub fn set_runner_preflight(
+    preflight: impl Fn(&str, &mut gpui::App) -> gpui::Task<Result<(), String>> + 'static,
+    cx: &mut gpui::App,
+) {
+    use bongos_hosted_model::parts::Gated;
+    let mut parts = crate::parts::HostedParts::production();
+    parts.job.preflight = std::rc::Rc::new(move |project, cx| Gated::On(preflight(project, cx)));
+    cx.set_global(crate::parts::HostedServices::new(parts));
+}
+
 pub fn main_commit(repo: &ProjectRepo) -> String {
     block_on(
         repo.git()
