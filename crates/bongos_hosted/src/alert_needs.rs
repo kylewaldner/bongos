@@ -671,7 +671,8 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
                 item.name, item.depth
             )
         };
-        if let Some(retry) = &item.retry {
+        // The retry schedule is written on the root of the chain.
+        if let Some(retry) = root.retry.as_ref().or(item.retry.as_ref()) {
             reason.push_str(&format!("; {retry}"));
             evidence.push(format!("retry: {retry}"));
             if !root.before_tasks.is_empty() {

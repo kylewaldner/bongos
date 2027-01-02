@@ -1196,6 +1196,38 @@ fn alert_needs_repair_exhausted_names_the_next_retry_round_and_change() {
 }
 
 #[test]
+fn alert_needs_a_depth_two_repair_shows_the_retry_record_of_its_root() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    let root = FixItem {
+        retry: Some(RETRY.to_string()),
+        before_tasks: vec!["t1".to_string()],
+        ..item("fixes#1", ItemState::Exhausted, 0, false)
+    };
+    let repair = FixItem {
+        subject: Some("fixes#1".to_string()),
+        retry: None,
+        ..item("fixes#3", ItemState::Exhausted, depth, false)
+    };
+    input.fix_items = Some(Ok(vec![root, repair]));
+    let collected = collect(&input);
+    let need = collected
+        .needs
+        .iter()
+        .find(|need| need.subject == "fixes#3")
+        .expect("the repair's need");
+    assert!(need.reason.ends_with(&format!("; {RETRY}")), "{}", need.reason);
+    assert!(need.evidence.contains(&format!("retry: {RETRY}")));
+    assert!(
+        need.evidence
+            .iter()
+            .any(|line| line.starts_with("Free it now"))
+    );
+}
+
+#[test]
 fn alert_needs_many_held_tasks_keep_the_free_it_now_line_inside_the_bounded_evidence() {
     let records = Records::new();
     let settings = settings(true);

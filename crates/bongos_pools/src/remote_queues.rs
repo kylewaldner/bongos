@@ -90,13 +90,15 @@ const NEEDS_YOU_SOURCE: &str = "self-healing";
 /// The body of the needs-you inbox item of `item`, exhausted at the repair depth in `project`,
 /// told with `text` ([`needs_you_text`]), written at `now`.
 ///
-/// With `retry_rounds` (retries are on) and a retry record on `item`, the body also gives the
+/// With `retry_rounds` (retries are on) and a retry record on `root` (the root of the repair
+/// chain `item` is in, which holds the record), the body also gives the
 /// retry words as of `now` and the routes that free the held tasks. The record is written once, so
 /// a later next retry time is not reflected; the alert shows the current one.
 fn needs_you_body(
     project: &str,
     item: &Item,
     text: &str,
+    root: &Item,
     now: UnixSeconds,
     retry_rounds: Option<u32>,
 ) -> String {
@@ -105,7 +107,7 @@ fn needs_you_body(
         "Self-healing filed repairs of {name} as deep as it may go, and the last one also \
          exhausted its attempts. Requeue or close {name} by hand.\n"
     );
-    if let Some(retry) = retry_rounds.and_then(|rounds| item.retry_text(&Utc, rounds)) {
+    if let Some(retry) = retry_rounds.and_then(|rounds| root.retry_text(&Utc, rounds)) {
         body.push_str(&format!(
             "Retry schedule, as of when it was exhausted: {retry}.\n\
              Free its held tasks now: {} or `bongos github release <task>`.\n",
@@ -1068,6 +1070,8 @@ impl RemoteQueueStore {
                         &project,
                         item,
                         &needs_you_text(item, &items),
+                        // The retry record is written on the root of the repair chain.
+                        root_index(record, item).map_or(item, |index| &items[index]),
                         now,
                         rule.retry_rounds,
                     ),
