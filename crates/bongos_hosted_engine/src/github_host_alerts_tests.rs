@@ -20,7 +20,7 @@ mod alerts_after_pass {
     use bongos_hosted_model::{Alerts, HostedSettings};
     use bongos_project_repo_model::authority::RecordKey;
 
-    use crate::github_host::{AfterPass, alerts_after_pass, fix_items_of};
+    use bongos_lanes::github_host::{AfterPass, alerts_after_pass, fix_items_of};
 
     const NOW: u64 = 2_000_000_000;
     const ALERT_REPO: &str = "owner/alerts";
@@ -348,7 +348,7 @@ mod alerts_after_pass {
         let plan = private_with_host().build().expect("a plan");
         let origin = slug(PROJECT_REPO);
         let env = |name: &str| values.get(name).cloned();
-        crate::github_host::verify_alerts(
+        bongos_lanes::github_host::verify_alerts(
             forge,
             store,
             settings,

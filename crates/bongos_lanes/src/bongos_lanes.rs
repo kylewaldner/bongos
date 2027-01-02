@@ -289,26 +289,6 @@ mod fan_seam_tests;
 #[cfg(test)]
 mod fix_facts_tests;
 #[cfg(test)]
-mod github_host_alerts_tests;
-#[cfg(test)]
-mod github_host_give_back_tests;
-#[cfg(test)]
-mod github_host_jobs_tests;
-#[cfg(test)]
-mod github_host_pass_queues_tests;
-#[cfg(test)]
-mod github_host_pass_seams_tests;
-#[cfg(test)]
-mod github_host_pass_tests;
-#[cfg(test)]
-mod github_host_plan_tests;
-#[cfg(test)]
-mod github_host_settings_tests;
-#[cfg(test)]
-mod github_host_view_tests;
-#[cfg(test)]
-mod github_host_writers_tests;
-#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod hosted_progress_tests;
@@ -330,8 +310,6 @@ mod locations_tests;
 mod pipeline_counters_tests;
 #[cfg(test)]
 mod prepare_tests;
-#[cfg(test)]
-mod progress_write_tests;
 #[cfg(test)]
 mod remote_claims_tests;
 #[cfg(test)]

@@ -11,7 +11,7 @@ use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use bongos_work_model::fixtures::{done, file_mut, id_of, pr_ship, tree};
 use bongos_work_model::store::WorkTree;
 
-use crate::github_host::{
+use bongos_lanes::github_host::{
     HostedQueues, free_fix_item, hosted_explain, queue_fixes, with_fix_lines,
 };
 
@@ -20,7 +20,7 @@ const LINKS_TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
 
 /// A project whose task `a` no lane takes (implemented and reviewed, its pull request open) and,
 /// with `open`, a task `b` any kind would take; `build` pulls queue `fixes`, `review` pulls none.
-fn links_project(open: bool) -> (crate::read_modes::Loaded, WorkTree) {
+fn links_project(open: bool) -> (bongos_lanes::read_modes::Loaded, WorkTree) {
     let mut tasks = vec![done(pr_ship("a"), &[0, 1])];
     if open {
         let mut b = pr_ship("b");
@@ -28,10 +28,10 @@ fn links_project(open: bool) -> (crate::read_modes::Loaded, WorkTree) {
         tasks.push(b);
     }
     let tree = tree(tasks);
-    let live = crate::host::live_facts_on_disk(&tree);
+    let live = bongos_lanes::live_facts_on_disk(&tree);
     let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
     let table = bongos_lanes_model::parse(LINKS_TABLE).unwrap();
-    let loaded = crate::read_modes::Loaded {
+    let loaded = bongos_lanes::read_modes::Loaded {
         graph,
         table,
         options: Default::default(),
@@ -142,7 +142,7 @@ fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence(
     ]);
     let body = &records[&RecordKey::Queue("fixes".into())].body;
 
-    let ended = crate::github_host::ended_items_of(body).unwrap();
+    let ended = bongos_lanes::github_host::ended_items_of(body).unwrap();
 
     assert_eq!(
         ended,
@@ -157,7 +157,7 @@ fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence(
             },
         ]
     );
-    assert!(crate::github_host::ended_items_of("items = 3").is_err());
+    assert!(bongos_lanes::github_host::ended_items_of("items = 3").is_err());
 }
 
 // Evidence an ended item names is not its to delete while an item of the same queue that has
@@ -193,7 +193,7 @@ fn an_ended_items_evidence_that_an_open_item_also_names_is_kept() {
     ]);
     let body = &records[&RecordKey::Queue("fixes".into())].body;
 
-    let ended = crate::github_host::ended_items_of(body).unwrap();
+    let ended = bongos_lanes::github_host::ended_items_of(body).unwrap();
 
     assert_eq!(
         ended,
@@ -213,7 +213,7 @@ fn an_ended_items_evidence_that_an_open_item_also_names_is_kept() {
 /// The `explain` of a pass over `project` with the links of the queues `names` followed, and
 /// where it keeps its fix lines.
 fn links_explain(
-    project: (crate::read_modes::Loaded, WorkTree),
+    project: (bongos_lanes::read_modes::Loaded, WorkTree),
     names: &[&str],
 ) -> (
     impl Fn(&Records) -> BTreeMap<String, Vec<bongos_hosted_model::dispatch::WorkItem>>,
@@ -240,7 +240,7 @@ fn links_explain(
 /// The number of work items `explain` gives each kind of `project` over `records`, with the
 /// links of `names` followed, and the fix lines of that plan.
 fn explained(
-    project: (crate::read_modes::Loaded, WorkTree),
+    project: (bongos_lanes::read_modes::Loaded, WorkTree),
     names: &[&str],
     records: &Records,
 ) -> (BTreeMap<String, usize>, Vec<String>) {
@@ -483,17 +483,17 @@ fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
         "a",
         bongos_work_model::Status::Done,
     )]);
-    let live = crate::host::live_facts_on_disk(&finished_tree);
+    let live = bongos_lanes::live_facts_on_disk(&finished_tree);
     let finished = bongos_lanes_model::from_work_tree(&finished_tree, "p", &live).unwrap();
     let a = id_of(&finished_tree, "a");
     let b = id_of(&open_tree, "b");
 
-    let item = crate::github_host::assignment_item(&finished, &assignment(&a));
+    let item = bongos_lanes::github_host::assignment_item(&finished, &assignment(&a));
     assert_eq!(
         (item.id.as_str(), item.class),
         (a.as_str(), WorkClass::Finish)
     );
-    let item = crate::github_host::assignment_item(&open.graph, &assignment(&b));
+    let item = bongos_lanes::github_host::assignment_item(&open.graph, &assignment(&b));
     assert_eq!(
         (item.id.as_str(), item.class),
         (b.as_str(), WorkClass::Step)
@@ -800,7 +800,7 @@ fn with_fix_scope_off_changed_records_are_not_read() {
     );
     assert!(fixes.stale_changed.is_empty());
     let groups = bongos_pools_model::links::TaskFacts::groups_in_flight(
-        &crate::fix_facts::GraphFacts::new(&graph),
+        &bongos_lanes::GraphFacts::new(&graph),
     );
     assert_eq!(groups[0].changed, None);
     assert!(!groups[0].truncated);
@@ -808,12 +808,12 @@ fn with_fix_scope_off_changed_records_are_not_read() {
 
 /// The project of a leaf `c` that waits on its sibling `a`, which is in review with a branch, and
 /// a table that turns pipelining on; with its graph and lane table loaded as the pass loads them.
-fn work_ahead_project() -> crate::read_modes::Loaded {
+fn work_ahead_project() -> bongos_lanes::read_modes::Loaded {
     use bongos_lanes_model::{EdgeKind, PickEdge, PickGraph, PickTask};
     let mut parent = PickTask::leaf("a");
     parent.state = TaskState::Review;
     parent.branch = true;
-    let mut child = crate::test_support::leaf("c");
+    let mut child = bongos_lanes::test_support::leaf("c");
     child.edges.push(PickEdge {
         kind: EdgeKind::After,
         target: TaskId::new("a"),
@@ -829,7 +829,7 @@ fn work_ahead_project() -> crate::read_modes::Loaded {
         "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n[pipeline]\nenabled = true\n",
     )
     .unwrap();
-    crate::read_modes::Loaded {
+    bongos_lanes::read_modes::Loaded {
         graph,
         table,
         options: Default::default(),
@@ -864,7 +864,7 @@ fn the_pass_counts_a_work_ahead_child_as_ready_for_its_kind() {
     let items = work_ahead_explain(true)(&records);
     assert_eq!(items["build"].len(), 1, "the child is ready: {items:?}");
 
-    let held = crate::remote_claims::WorkAheadClaim {
+    let held = bongos_lanes::remote_claims::WorkAheadClaim {
         parent: TaskId::new("a"),
         edge: "after".to_string(),
         engine: Some(EngineId::new("hosted-build-2").unwrap()),

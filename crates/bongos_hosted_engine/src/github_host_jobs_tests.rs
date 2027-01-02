@@ -8,11 +8,11 @@ use std::sync::Arc;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::github_host::{
+use crate::test_support::hosted::{GITHUB_AUTHORITY, project};
+use bongos_lanes::github_host::{
     RunnerPreflight, RunnerVerify, VERIFY_SANDBOX_PROBE, preflight, runner_checks,
     set_runner_preflight, set_runner_verify,
 };
-use crate::test_support::hosted::{GITHUB_AUTHORITY, project};
 
 /// A fake agent CLI: a version and every flag the runner needs, as the hosted smoke's.
 const FAKE_CLAUDE: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"2.1.400 (Claude Code)\" ;;\n  --help)\n    for flag in --print --output-format --verbose --model --permission-mode --allowedTools \\\n      --max-turns --json-schema --append-system-prompt-file --session-id; do\n      echo \"  $flag <value>  a flag\"\n    done ;;\n  *) exit 1 ;;\nesac\n";
@@ -95,7 +95,8 @@ async fn the_agent_check_probes_again_when_the_first_version_probe_times_out(
         std::time::Duration::from_secs(60),
     ];
     let marker = root.path().join("first-call");
-    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    let task =
+        cx.spawn(async move |mut cx| bongos_lanes::github_host::agent_check(&tries, &mut cx).await);
     // The first `--version` call is running and hangs; the test clock moves only here.
     for _ in 0..3000 {
         if marker.exists() {
@@ -128,7 +129,8 @@ async fn the_agent_check_failure_names_the_probe_the_limit_and_the_tries(cx: &mu
         std::time::Duration::from_millis(200),
         std::time::Duration::from_millis(300),
     ];
-    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    let task =
+        cx.spawn(async move |mut cx| bongos_lanes::github_host::agent_check(&tries, &mut cx).await);
     // Each try's `--version` call hangs; move the test clock past each limit once its timer is set.
     let mut task = std::pin::pin!(task);
     let checked = loop {
@@ -254,7 +256,7 @@ mod setup_api_limits {
     use gpui::{TestAppContext, UpdateGlobal as _};
     use settings::{Settings as _, SettingsStore};
 
-    use crate::github_host::api_limits;
+    use bongos_lanes::github_host::api_limits;
 
     #[gpui::test]
     fn the_setup_api_settings_reach_the_limits(cx: &mut TestAppContext) {
@@ -294,10 +296,12 @@ mod person_writes {
     use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
     use serde_json::json;
 
-    use crate::github_host::{clear_pause_on, payload_acted, release_halted_on, write_pause_on};
-    use crate::test_support::FakeRemote;
-    use crate::test_support::InstantWaiter;
-    use crate::test_support::fake_remote::{held_halted, task_claim};
+    use bongos_lanes::github_host::{
+        clear_pause_on, payload_acted, release_halted_on, write_pause_on,
+    };
+    use bongos_lanes::test_support::FakeRemote;
+    use bongos_lanes::test_support::InstantWaiter;
+    use bongos_lanes::test_support::fake_remote::{held_halted, task_claim};
 
     /// The injected time of every clear and pause.
     const NOW: u64 = 1_800_000_000;
@@ -605,7 +609,7 @@ mod run_live {
     use bongos_workflow_model::record::{EndState, RunState};
     use gpui::TestAppContext;
 
-    use crate::github_host::{run_is_live, state_is_live};
+    use bongos_lanes::github_host::{run_is_live, state_is_live};
 
     // The answer of `github run-live` is read from the run's state: live with a state and no end,
     // not live once it ended, not live when the engine does not know the run.

@@ -1,4 +1,4 @@
-//! What the hosted code (`github_host`, `github_branch` and the hosted test support) reads of the
+//! What the hosted code (`github_host`, the hosted engine crate's `branch` and the hosted test support) reads of the
 //! rest of the lanes crate, named in one place. Every item is `pub`, so the hosted code can be
 //! built on this surface alone.
 

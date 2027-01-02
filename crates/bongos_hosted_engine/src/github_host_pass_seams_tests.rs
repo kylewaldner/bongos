@@ -10,10 +10,10 @@ mod host_release {
     use bongos_project_repo_model::authority::RetryPolicy;
     use gpui::TestAppContext;
 
-    use crate::github_host::HostHealth;
-    use crate::remote_claims::ClaimNotes;
-    use crate::test_support::FakeRemote;
-    use crate::test_support::fake_remote::{held_halted, task_claim};
+    use bongos_lanes::github_host::HostHealth;
+    use bongos_lanes::remote_claims::ClaimNotes;
+    use bongos_lanes::test_support::FakeRemote;
+    use bongos_lanes::test_support::fake_remote::{held_halted, task_claim};
 
     fn health(remote: &Arc<FakeRemote>, cx: &TestAppContext) -> HostHealth {
         HostHealth {
@@ -93,10 +93,10 @@ mod host_release {
 }
 
 mod endings_in_waits {
-    use crate::dry_run::HostedWait;
-    use crate::github_host::hosted_view_of;
     use bongos_hosted_model::HostedSettings;
     use bongos_hosted_model::healing::Ending;
+    use bongos_lanes::HostedWait;
+    use bongos_lanes::github_host::hosted_view_of;
     use bongos_project_repo_model::authority::RecordKey;
 
     fn body(state: &str, note_extra: &str) -> String {
@@ -165,8 +165,8 @@ mod endings_in_waits {
     }
 
     fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
-        use crate::github_host::{remote_records_with_status, status_task_keys};
-        use crate::test_support::FakeRemote;
+        use bongos_lanes::github_host::{remote_records_with_status, status_task_keys};
+        use bongos_lanes::test_support::FakeRemote;
         use bongos_lanes_model::TaskId;
 
         let remote = FakeRemote::default();
@@ -190,7 +190,7 @@ mod endings_in_waits {
 
     #[test]
     fn with_self_healing_off_the_status_reads_no_task_record() {
-        use crate::github_host::status_task_keys;
+        use bongos_lanes::github_host::status_task_keys;
         use bongos_lanes_model::TaskId;
 
         assert!(status_task_keys(false, [TaskId("t1".to_string())]).is_empty());
@@ -218,7 +218,7 @@ mod endings_in_waits {
     }
 }
 
-/// The warm step's view of the code repositories in a pass ([`crate::github_host::HostWarm`]):
+/// The warm step's view of the code repositories in a pass ([`bongos_lanes::github_host::HostWarm`]):
 /// the tip from a local bare remote, the key files from a fake provider.
 mod warm_seam {
     use std::collections::BTreeMap;
@@ -241,9 +241,9 @@ mod warm_seam {
     use bongos_project_repo_model::authority::RecordKey;
     use tempfile::TempDir;
 
-    use crate::github_host::{CodeRefs, HostWarm, hosted_view_of, lane_runs_listed};
-    use crate::test_support::git;
     use crate::test_support::hosted::{Held, lane_run};
+    use bongos_lanes::github_host::{CodeRefs, HostWarm, hosted_view_of, lane_runs_listed};
+    use bongos_lanes::test_support::git;
 
     const TOKEN_VARIABLE: &str = "APP_REPOSITORY_TOKEN";
     const TOKEN: &str = "app-token-value";
@@ -632,7 +632,7 @@ mod warm_seam {
         assert_eq!(warm_listings(&forge), 1);
         let view = hosted_view_of(std::iter::empty(), &runs, &settings, &kinds);
         assert_eq!(
-            crate::lanes_rows::caps_line(&view.caps).as_deref(),
+            bongos_lanes::caps_line(&view.caps).as_deref(),
             Some("hosted jobs: total 3 of 4, build 1 of 2")
         );
     }
