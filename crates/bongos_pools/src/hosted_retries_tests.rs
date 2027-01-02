@@ -394,3 +394,149 @@ async fn a_lost_swap_or_a_failed_read_reopens_the_root_exactly_once(_cx: &mut Te
     assert_eq!(retry.change_rounds, 1, "one round counted");
     assert_eq!(retry.tried, [under(NEW)]);
 }
+
+/// The pass's definitions: the same commit and the tree [`NEW_TREE`].
+const NEW_TREE: &str = "5eed5eed01234567";
+
+fn changed() -> DefinitionsAt {
+    DefinitionsAt {
+        commit: "fade0123456789ab".to_string(),
+        tree: NEW_TREE.to_string(),
+    }
+}
+
+async fn sweep_at(
+    remote: &Arc<FakeRemote>,
+    definitions: &DefinitionsAt,
+    settings: &SelfHealing,
+    own_release: Option<&str>,
+) -> Vec<String> {
+    sweep(
+        &dispatcher(remote, "dispatcher"),
+        Some(definitions),
+        settings,
+        own_release,
+        NOW,
+    )
+    .await
+    .unwrap()
+}
+
+#[gpui::test]
+async fn a_changed_tree_reopens_the_root_and_a_new_commit_with_the_same_tree_does_not(
+    _cx: &mut TestAppContext,
+) {
+    // The same tree at a new commit is no change.
+    let before = chain(exhausted_under(Some(under(OLD))));
+    let remote = remote_with(&before);
+    let same_tree = DefinitionsAt {
+        commit: "fade0123456789ab".to_string(),
+        tree: TREE.to_string(),
+    };
+    assert!(
+        sweep_at(&remote, &same_tree, &settings(), Some(OLD))
+            .await
+            .is_empty()
+    );
+    assert_eq!(record(&remote), before);
+    assert_eq!(remote.swaps(), 0, "nothing written");
+
+    // A changed tree starts one round, and a second sweep finds the pair tried.
+    let lines = sweep_at(&remote, &changed(), &settings(), Some(OLD)).await;
+    assert_eq!(lines, ["retried fixes#1 after definitions 5eed5ee"]);
+    let after = record(&remote);
+    let root = found(&after, "root");
+    assert_eq!((root.state, root.attempts), (ItemState::Open, 0));
+    let retry = retry_of(&after);
+    assert_eq!(retry.change_rounds, 1);
+    assert_eq!(retry.rounds, 1, "a definitions round is no scheduled round");
+    assert_eq!(retry.next_at, None);
+    assert!(!retry.spent);
+    assert_eq!(retry.round_release.as_deref(), Some(OLD));
+    assert_eq!(
+        retry.retried,
+        Some(Retried::Definitions {
+            tree: NEW_TREE.to_string(),
+            at: crate::triggers::stamp(
+                &chrono::DateTime::<Utc>::from_timestamp(NOW as i64, 0).unwrap()
+            ),
+        })
+    );
+    assert_eq!(
+        retry.tried,
+        [Under {
+            release: Some(OLD.to_string()),
+            commit: Some(changed().commit),
+            tree: Some(NEW_TREE.to_string()),
+        }]
+    );
+    let repair = found(&after, "repair");
+    assert_eq!(repair.state, ItemState::Closed);
+    assert_eq!(
+        repair.ended.unwrap().why,
+        "superseded by the round after definitions 5eed5ee"
+    );
+    let swaps = remote.swaps();
+    assert!(
+        sweep_at(&remote, &changed(), &settings(), Some(OLD))
+            .await
+            .is_empty()
+    );
+    assert_eq!(remote.swaps(), swaps, "nothing written");
+}
+
+#[gpui::test]
+async fn a_definitions_round_without_a_release_of_its_own_writes_no_round_release(
+    _cx: &mut TestAppContext,
+) {
+    let remote = remote_with(&chain(exhausted_under(Some(under(OLD)))));
+    let lines = sweep_at(&remote, &changed(), &settings(), None).await;
+    assert_eq!(lines.len(), 1);
+    let retry = retry_of(&record(&remote));
+    assert_eq!(retry.round_release, None);
+    assert_eq!(retry.tried.len(), 1);
+    assert_eq!(retry.tried[0].release, None);
+    assert_eq!(retry.tried[0].tree.as_deref(), Some(NEW_TREE));
+}
+
+#[gpui::test]
+async fn a_tried_tree_or_spent_change_rounds_start_no_definitions_round(_cx: &mut TestAppContext) {
+    let tried = chain(Retry {
+        tried: vec![Under {
+            release: Some(OLD.to_string()),
+            commit: None,
+            tree: Some(NEW_TREE.to_string()),
+        }],
+        ..exhausted_under(Some(under(OLD)))
+    });
+    let spent = chain(Retry {
+        change_rounds: 2,
+        ..exhausted_under(Some(under(OLD)))
+    });
+    for before in [tried, spent] {
+        let remote = remote_with(&before);
+        assert!(
+            sweep_at(&remote, &changed(), &settings(), Some(OLD))
+                .await
+                .is_empty()
+        );
+        assert_eq!(record(&remote), before);
+    }
+}
+
+#[gpui::test]
+async fn retry_on_definitions_off_starts_no_definitions_round(_cx: &mut TestAppContext) {
+    let off = SelfHealing {
+        retry_on_definitions: false,
+        ..settings()
+    };
+    let before = chain(exhausted_under(Some(under(OLD))));
+    let remote = remote_with(&before);
+    assert!(
+        sweep_at(&remote, &changed(), &off, Some(OLD))
+            .await
+            .is_empty()
+    );
+    assert_eq!(record(&remote), before);
+    assert_eq!(remote.swaps(), 0, "nothing written");
+}
