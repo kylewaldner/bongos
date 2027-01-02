@@ -190,7 +190,10 @@ pub fn lost_class(class: EndClass) -> LostClass {
         EndClass::RunnerLost => LostClass::RunnerLost,
         EndClass::Cancelled => LostClass::Cancelled,
         EndClass::JobTimeLimit => LostClass::JobTimeLimit,
-        EndClass::UsageLimit | EndClass::FanWaited | EndClass::GivenBack => LostClass::Other,
+        EndClass::UsageLimit
+        | EndClass::AgentLoggedOut
+        | EndClass::FanWaited
+        | EndClass::GivenBack => LostClass::Other,
     }
 }
 
