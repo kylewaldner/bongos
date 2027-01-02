@@ -1844,8 +1844,7 @@ impl GroupJobsHost for AppGroupHost {
         cx.try_global::<bongos_workflow::WorkflowEngine>()
             .is_some_and(|engine| {
                 engine
-                    .lifecycle()
-                    .status(run)
+                    .read(|view| view.status(run))
                     .is_some_and(bongos_workflow::RunStatus::is_active)
             })
     }

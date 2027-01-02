@@ -60,7 +60,6 @@ use bongos_hosted_model::{HostedSettings, WaitPolicy};
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, RunSubject};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed, clamp_width};
-use bongos_workflow::runtime::{Runner, Runtime};
 use bongos_workflow::worktrees::fan_out_branch_name;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use gpui::{App, Global};
@@ -153,11 +152,11 @@ impl SeamSlot {
         self.seam.as_ref()
     }
 
-    /// Installs the seam `make` builds for the runner label into `runtime`, when every one of
-    /// `conditions` holds and none is installed yet.
-    pub fn install<R: Runner>(
+    /// Installs the seam `make` builds for the runner label through `set`, when every one of
+    /// `conditions` holds and none is installed yet. `set` hands the engine the placement.
+    pub fn install(
         &mut self,
-        runtime: &mut Runtime<R>,
+        set: impl FnOnce(Box<dyn FanPlacement>),
         conditions: &Conditions,
         make: impl FnOnce(&str) -> FanSeam,
     ) -> Installed {
@@ -169,7 +168,7 @@ impl SeamSlot {
             Err(why) => return Installed::Unmet(why),
         };
         let seam = make(label);
-        runtime.set_fan_placement(Box::new(seam.clone()));
+        set(Box::new(seam.clone()));
         self.seam = Some(seam);
         Installed::New
     }

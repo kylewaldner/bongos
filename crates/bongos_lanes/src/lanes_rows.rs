@@ -20,13 +20,13 @@ use crate::lane_control::{DispatcherPhase, LanesStatus};
 use crate::wait_text::WaitTextFormatters;
 
 /// The lifecycle of run `run` as the Lanes view row and `bongos lanes status` show it
-/// ([`run_lifecycle_line`]). `None` when `lifecycle` does not have the run.
-pub fn run_lifecycle_text<R: bongos_workflow::runtime::Runner>(
-    lifecycle: &bongos_workflow::lifecycle::Lifecycle<R>,
+/// ([`run_lifecycle_line`]). `None` when `view` does not have the run.
+pub fn run_lifecycle_text(
+    view: &bongos_workflow::runs_view::RunsView<'_>,
     run: &str,
 ) -> Option<String> {
-    let status = lifecycle.status(run)?;
-    Some(run_lifecycle_line(status, lifecycle.state(run).as_ref()))
+    let status = view.status(run)?;
+    Some(run_lifecycle_line(status, view.state(run).as_ref()))
 }
 
 /// A run's status (`running`, `halted`, ...), and while it waits on the environment what it

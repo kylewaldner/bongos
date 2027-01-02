@@ -322,7 +322,7 @@ impl LanesSource for StoreLanes {
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-        bongos_lanes::run_lifecycle_text(&engine.lifecycle(), run)
+        engine.read(|view| bongos_lanes::run_lifecycle_text(view, run))
     }
 
     fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
