@@ -962,9 +962,9 @@ pub fn gated_item_give_back(
     )))
 }
 
-/// Gives the hosted dispatcher pass its pools hooks (the trigger, dead-hold and item give-back
-/// steps it calls directly, through [`gated_pass_triggers`], [`gated_pass_holds`] and
-/// [`gated_item_give_back`]).
+/// Gives the hosted dispatcher pass its pools hooks (the trigger, dead-hold, item give-back and
+/// queue-name steps it calls directly, through [`gated_pass_triggers`], [`gated_pass_holds`],
+/// [`gated_item_give_back`] and [`pass_queue_names`]).
 pub fn install(cx: &mut App) {
     bongos_lanes::github_host::set_stop_sink(
         std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
@@ -995,10 +995,6 @@ pub fn install(cx: &mut App) {
                     .with_unattended_approvals(unattended_approvals),
             ))
         }),
-        cx,
-    );
-    bongos_lanes::github_host::set_pass_queues(
-        std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
         cx,
     );
     bongos_lanes::github_host::set_changed_records(std::rc::Rc::new(changed_records), cx);
@@ -1085,17 +1081,45 @@ pub(crate) fn changed_records(cx: &gpui::App) -> bool {
     crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope)
 }
 
-/// The queues the dispatcher pass reads and the settings it follows, from the settings in `cx`.
-pub(crate) fn pass_queue_names(
+/// The queues the dispatcher pass reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassQueueNames {
+    /// The queues whose fixes' links the plan follows; empty while `queues.links` is off.
+    pub links: Vec<String>,
+    /// The fix queue, read for the health step while self-healing is on; `None` while it is off.
+    pub fix: Option<String>,
+    /// Whether `queues.fix_scope` is on.
+    pub fix_scope: bool,
+}
+
+impl PassQueueNames {
+    /// Every queue the pass reads, each once.
+    pub fn read(&self) -> Vec<String> {
+        let mut names = self.links.clone();
+        if let Some(fix) = &self.fix
+            && !names.contains(fix)
+        {
+            names.push(fix.clone());
+        }
+        names
+    }
+}
+
+/// The queues whose records the dispatcher pass reads, from the settings in `cx`: the queues the
+/// hosted kinds of `kinds` pull while `queues.links` is on, none while it is off (then the pass
+/// reads no queue record and plans as it did without links); the fix queue of `healing` while
+/// self-healing is on, for the health step to release the records its ended items hold; and
+/// whether `queues.fix_scope` is on. Unregistered queues settings read as their defaults.
+pub fn pass_queue_names(
     table: &bongos_lanes_model::LaneTable,
     kinds: &[String],
     healing: &bongos_hosted_model::SelfHealing,
     cx: &gpui::App,
-) -> bongos_lanes::github_host::PassQueueNames {
+) -> PassQueueNames {
     let settings = crate::QueuesSettings::try_get(cx);
     let links = settings.is_some_and(|settings| settings.links);
     let fix_scope = settings.is_some_and(|settings| settings.fix_scope);
-    bongos_lanes::github_host::PassQueueNames {
+    PassQueueNames {
         links: pass_queues(links, table, kinds),
         fix: fix_pass_queue(healing),
         fix_scope,

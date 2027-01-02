@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use bongos_hosted_model::SelfHealing;
 use bongos_hosted_model::parts::Gate;
-use bongos_lanes::github_host::PassQueueNames;
 use bongos_lanes::test_support::{FakeRemote, table};
-use bongos_pools::hosted_pass::{ItemGiveBackRequest, PassHoldsRequest, PassTriggersRequest};
+use bongos_pools::hosted_pass::{
+    ItemGiveBackRequest, PassHoldsRequest, PassQueueNames, PassTriggersRequest,
+};
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
 use gpui::{App, TestAppContext, UpdateGlobal as _};
 use settings::SettingsStore;
@@ -116,8 +117,9 @@ fn after_the_production_inits_every_part_finds_its_hook(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn an_app_with_no_hooks_names_every_hooked_part_as_unfound(cx: &mut TestAppContext) {
-    // The trigger, dead-hold and item give-back steps are called directly, so they need no hook.
-    cx.update(|cx| assert_eq!(HostedParts::unfound(cx), NAMES[3..]));
+    // The trigger, dead-hold, item give-back and queue-name steps are called directly, so they
+    // need no hook.
+    cx.update(|cx| assert_eq!(HostedParts::unfound(cx), NAMES[4..]));
 }
 
 #[gpui::test]

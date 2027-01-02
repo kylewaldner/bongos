@@ -5,7 +5,6 @@ crates/bongos_lanes/src/fan_seam.rs::PartsFactory	fan seam parts factory, built 
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::HostedSettingsObserver	hosted hook: settings observer
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::RunnerVerify	hosted hook: runner verification
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassWatchFactory	hosted hook: pass watch factory
-crates/bongos_lanes/src/github_host/hosted_hooks.rs::PassQueuesFactory	hosted hook: pass queues factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::StopSinkFactory	hosted hook: stop sink factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealBudgetFactory	hosted hook: heal budget factory
 crates/bongos_lanes/src/github_host/hosted_hooks.rs::HealingProbe	hosted hook: healing probe

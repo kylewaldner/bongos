@@ -65,44 +65,6 @@ pub struct PassWatchRules {
 pub type PassWatchFactory =
     Rc<dyn Fn(Result<BTreeMap<String, String>, String>, &mut App) -> Option<PassWatchRules>>;
 
-/// The queues whose records the dispatcher pass reads for the links of their fixes, given the
-/// lane table and the hosted kinds: the queues those kinds pull while `queues.links` is on, none
-/// while it is off (then the pass reads no queue record and plans as it did without links); and,
-/// given the `[self_healing]` table, the fix queue while self-healing is on, for the health step
-/// to release the records its ended items hold.
-pub type PassQueuesFactory = Rc<
-    dyn Fn(
-        &bongos_lanes_model::LaneTable,
-        &[String],
-        &bongos_hosted_model::SelfHealing,
-        &mut App,
-    ) -> PassQueueNames,
->;
-
-/// The queues the dispatcher pass reads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PassQueueNames {
-    /// The queues whose fixes' links the plan follows; empty while `queues.links` is off.
-    pub links: Vec<String>,
-    /// The fix queue, read for the health step while self-healing is on; `None` while it is off.
-    pub fix: Option<String>,
-    /// Whether `queues.fix_scope` is on.
-    pub fix_scope: bool,
-}
-
-impl PassQueueNames {
-    /// Every queue the pass reads, each once.
-    pub fn read(&self) -> Vec<String> {
-        let mut names = self.links.clone();
-        if let Some(fix) = &self.fix
-            && !names.contains(fix)
-        {
-            names.push(fix.clone());
-        }
-        names
-    }
-}
-
 /// Builds the sink a stopped hosted run is filed through, for the project with id `project`
 /// under its `[self_healing]` table (the pools crate, which sits above this one, owns the queues
 /// the stops are filed in); `None` while self-healing is off or the queue cannot be reached, and
@@ -153,7 +115,6 @@ struct HostedHooks {
     stop_triggers: Option<StopTriggersFactory>,
     observers: Vec<HostedSettingsObserver>,
     verify: Option<RunnerVerify>,
-    pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
     heal_budget: Option<HealBudgetFactory>,
@@ -174,7 +135,6 @@ impl Global for LastHostedSettings {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HooksSet {
     pub verify: bool,
-    pub pass_queues: bool,
     pub pass_watch: bool,
     pub stop_sink: bool,
     pub stop_triggers: bool,
@@ -191,7 +151,6 @@ pub fn hooks_set(cx: &App) -> HooksSet {
     };
     HooksSet {
         verify: hooks.verify.is_some(),
-        pass_queues: hooks.pass_queues.is_some(),
         pass_watch: hooks.pass_watch.is_some(),
         stop_sink: hooks.stop_sink.is_some(),
         stop_triggers: hooks.stop_triggers.is_some(),
@@ -214,11 +173,6 @@ pub fn verify_hook(cx: &App) -> Option<RunnerVerify> {
     cx.try_global::<HostedHooks>()?.verify.clone()
 }
 
-/// What names the queues the dispatcher pass reads, when one is set.
-pub fn pass_queues_hook(cx: &App) -> Option<PassQueuesFactory> {
-    cx.try_global::<HostedHooks>()?.pass_queues.clone()
-}
-
 /// What builds the watchers step of the dispatcher pass, when one is set.
 pub fn pass_watch_hook(cx: &App) -> Option<PassWatchFactory> {
     cx.try_global::<HostedHooks>()?.pass_watch.clone()
@@ -232,12 +186,6 @@ pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
 /// Sets what the profile check of `github verify-job` runs.
 pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
     cx.default_global::<HostedHooks>().verify = Some(verify);
-}
-
-/// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
-/// crate, which sits above this one, knows the `queues.links` setting).
-pub fn set_pass_queues(factory: PassQueuesFactory, cx: &mut App) {
-    cx.default_global::<HostedHooks>().pass_queues = Some(factory);
 }
 
 /// Sets what says whether a give-back writes the changed-file records (the pools crate, which
