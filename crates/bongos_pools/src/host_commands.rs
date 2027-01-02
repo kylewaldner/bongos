@@ -241,8 +241,8 @@ impl ItemReasons {
 
 /// The reasons of every item of `items` (all queues of a project) over `graph`, by item id.
 pub fn item_reasons(graph: &PickGraph, items: &[Item]) -> BTreeMap<String, ItemReasons> {
-    let facts = bongos_lanes::GraphFacts::new(graph);
-    let plan = bongos_lanes::queue_plan(graph, items);
+    let facts = crate::fix_facts::GraphFacts::new(graph);
+    let plan = crate::fix_facts::queue_plan(graph, items);
     let mut reasons: BTreeMap<String, ItemReasons> = items
         .iter()
         .map(|item| {

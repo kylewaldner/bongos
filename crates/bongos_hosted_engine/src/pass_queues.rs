@@ -127,7 +127,7 @@ enum PathsCheck<'a> {
     /// The records were read; these are the groups in flight.
     Read {
         groups: &'a [bongos_pools_model::links::GroupInFlight],
-        facts: &'a bongos_lanes::hosted_support::GraphFacts<'a>,
+        facts: &'a bongos_pools::fix_facts::GraphFacts<'a>,
     },
 }
 
@@ -159,7 +159,7 @@ fn paths_note(item: &bongos_pools_model::Item, check: &PathsCheck) -> String {
 /// read, and then no record counts.
 fn read_changed(
     records: &Records,
-) -> Result<BTreeMap<bongos_lanes_model::TaskId, bongos_lanes::hosted_support::Changed>, String> {
+) -> Result<BTreeMap<bongos_lanes_model::TaskId, bongos_pools::fix_facts::Changed>, String> {
     let mut out = BTreeMap::new();
     let mut found: Vec<(&str, &Stored)> = records
         .iter()
@@ -178,7 +178,7 @@ fn read_changed(
             })?;
         out.insert(
             bongos_lanes_model::TaskId::new(task),
-            bongos_lanes::hosted_support::Changed {
+            bongos_pools::fix_facts::Changed {
                 files: record.files,
                 truncated: record.truncated,
             },
@@ -252,7 +252,7 @@ pub fn queue_fixes(
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
     let changed = queues.fix_scope.then(|| read_changed(records));
-    let facts = bongos_lanes::hosted_support::GraphFacts::new(graph)
+    let facts = bongos_pools::fix_facts::GraphFacts::new(graph)
         .with_parked(parked)
         .with_moving(moving)
         .with_changed(changed.clone().and_then(Result::ok));
@@ -272,7 +272,7 @@ pub fn queue_fixes(
             facts: &facts,
         },
     };
-    fixes.holds = bongos_lanes::hosted_support::fix_holds(&plan);
+    fixes.holds = bongos_pools::fix_facts::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
         let item = &entry.item;
