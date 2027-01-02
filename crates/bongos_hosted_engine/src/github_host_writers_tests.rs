@@ -20,10 +20,11 @@ mod evidence_writes {
     use gpui::{Task, TestAppContext};
     use tempfile::TempDir;
 
+    use crate::give_back::give_back_over;
     use bongos_lanes::github_host::{
         EVIDENCE_OFF, EVIDENCE_UNSCRUBBED, EvidenceFlight, EvidenceScrubSource, EvidenceSource,
         FORCED_EVIDENCE_WAITS, GiveBackEvidence, LastRunRead, SharedEvidence, begin_evidence,
-        evidence_now, give_back_over, scrub_of,
+        evidence_now, scrub_of,
     };
     use bongos_lanes::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
