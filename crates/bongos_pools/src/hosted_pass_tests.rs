@@ -863,8 +863,8 @@ fn the_changed_records_hook_follows_the_fix_scope_setting(cx: &mut gpui::TestApp
 // health step's releases, links on or off; off, it reads no queue it did not read before.
 #[test]
 fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
+    use crate::hosted_pass::PassQueueNames;
     use bongos_hosted_model::SelfHealing;
-    use bongos_lanes::github_host::PassQueueNames;
     let table = bongos_lanes_model::parse(
         "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
          pulls = { queue = \"fixes\", workflow = \"fix\" }\n",
@@ -902,6 +902,111 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
     assert_eq!(fix_pass_queue(&SelfHealing::on_for_tests("bad/name")), None);
 }
 
+/// The queue names of the pass's direct call, over the registered queues settings with `links`
+/// and `fix_scope` as given.
+mod direct_queue_names {
+    use bongos_hosted_model::SelfHealing;
+    use settings::Settings as _;
+
+    use crate::hosted_pass::{PassQueueNames, pass_queue_names};
+
+    fn table() -> bongos_lanes_model::LaneTable {
+        bongos_lanes_model::parse(
+            "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+             pulls = [{ queue = \"fixes\", workflow = \"fix\" }, { queue = \"chores\", workflow = \"fix\" }]\n\
+             [[kind]]\nname = \"desk\"\ncount = 1\npulls = { queue = \"local\", workflow = \"fix\" }\n",
+        )
+        .unwrap()
+    }
+
+    fn set_queues(links: bool, fix_scope: bool, cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if !cx.has_global::<settings::SettingsStore>() {
+                let store = settings::SettingsStore::test(cx);
+                cx.set_global(store);
+                crate::QueuesSettings::register(cx);
+            }
+            crate::QueuesSettings::override_global(
+                crate::QueuesSettings {
+                    max_attempts: 3,
+                    failures_kept: 5,
+                    links,
+                    fix_scope,
+                },
+                cx,
+            );
+        });
+    }
+
+    fn names(
+        kinds: &[&str],
+        healing: &SelfHealing,
+        cx: &mut gpui::TestAppContext,
+    ) -> PassQueueNames {
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.to_string()).collect();
+        let table = table();
+        cx.update(|cx| pass_queue_names(&table, &kinds, healing, cx))
+    }
+
+    // With `queues.links` off the direct call names no links queue, so the pass reads no queue
+    // record while self-healing is off.
+    #[gpui::test]
+    fn with_links_off_the_direct_call_reads_no_queue(cx: &mut gpui::TestAppContext) {
+        set_queues(false, false, cx);
+        let names = names(&["build"], &SelfHealing::default(), cx);
+        assert!(names.links.is_empty());
+        assert_eq!(names.fix, None);
+        assert!(names.read().is_empty());
+    }
+
+    // With `queues.links` on the direct call names the queues the hosted kinds pull and the fix
+    // queue of self-healing, and its `fix_scope` follows `queues.fix_scope`.
+    #[gpui::test]
+    fn with_links_on_the_direct_call_names_the_pulled_and_fix_queues(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let healing = SelfHealing::on_for_tests("heals");
+        for fix_scope in [false, true] {
+            set_queues(true, fix_scope, cx);
+            assert_eq!(
+                names(&["build"], &healing, cx),
+                PassQueueNames {
+                    links: vec!["chores".to_string(), "fixes".to_string()],
+                    fix: Some("heals".to_string()),
+                    fix_scope,
+                }
+            );
+        }
+        assert_eq!(
+            names(&["build"], &healing, cx).read(),
+            ["chores", "fixes", "heals"]
+        );
+    }
+
+    // With no hosted kind there is no pulled queue to name, links on or off.
+    #[gpui::test]
+    fn with_no_hosted_kind_the_direct_call_names_no_queue(cx: &mut gpui::TestAppContext) {
+        for links in [false, true] {
+            set_queues(links, false, cx);
+            let names = names(&[], &SelfHealing::default(), cx);
+            assert!(names.links.is_empty(), "links {links}");
+            assert!(names.read().is_empty(), "links {links}");
+        }
+    }
+
+    // With the queues settings not registered the direct call gives the default names, with no
+    // panic.
+    #[gpui::test]
+    fn with_no_queues_settings_the_direct_call_gives_the_default_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_eq!(
+            names(&["build"], &SelfHealing::default(), cx),
+            PassQueueNames::default()
+        );
+    }
+}
+
 // The whole pass over a fix queue's record: the factory's queue names make the pass read the fix
 // queue, its health step finds the item ended, releases the halted task the item held and deletes
 // the evidence the item named. The store, the forge and the step's seams are fakes over one
@@ -909,6 +1014,7 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
 pub(crate) mod fix_queue_pass {
     use std::sync::Arc;
 
+    use crate::hosted_pass::PassQueueNames;
     use bongos_forge::{CallOptions, FakeForge, RepoRef};
     use bongos_hosted::dispatch::{
         DISPATCHER_ENGINE, PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput,
@@ -916,7 +1022,6 @@ pub(crate) mod fix_queue_pass {
     };
     use bongos_hosted::health::{self, CedeWrite, EndedItem, HealthSeams, WriteError};
     use bongos_hosted_model::{HostedSettings, SelfHealing};
-    use bongos_lanes::github_host::PassQueueNames;
     use bongos_lanes_model::TaskId;
     use bongos_pools_model::{Healing, ItemState, StopEntry};
     use bongos_project_repo::{RecordWrite, SharedState};
