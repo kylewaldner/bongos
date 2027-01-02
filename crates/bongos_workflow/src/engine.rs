@@ -185,6 +185,27 @@ impl AttemptId {
     }
 }
 
+/// Where the settlement of one attempt is ([`EngineState::settlements`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettlePhase {
+    /// Settling: verifying, merging, delivering or completing its todo.
+    Settling,
+    /// Its run-end landing (the sink's `before_end`) is in flight here. `cancel`: it was
+    /// cancelled meanwhile, and the cancel waits for the landing's end, since a change holding
+    /// the landing lock cannot be abandoned. A change that lands then ends the run Succeeded with
+    /// [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end ends it Cancelled.
+    Landing { cancel: bool },
+}
+
+/// The settlement of one attempt in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EndSettlement {
+    pub phase: SettlePhase,
+    /// The attempt was offered for settling again while this settlement ran (a verification
+    /// process stopped by an interrupt, say): settled again once this one is over.
+    pub resettle: bool,
+}
+
 /// The engine's memory-only state, behind one lock shared by its clones. Taken through
 /// [`WorkflowEngine::state`] only, and never held across a call that takes it again, across
 /// [`WorkflowEngine::lifecycle`], an await or a callback: every use is a short insert, remove or
@@ -203,20 +224,10 @@ pub(crate) struct EngineState {
     /// The snapshots the engine gave runs that named none, held until the run succeeds or is
     /// cancelled (a failed run may be retried on it).
     pub(crate) pinned: BTreeMap<RunId, PinGuard>,
-    /// The attempts of runs being settled now: an attempt is settled by one task at a time, so its
-    /// run-end graph edits are never landed by two, and a new attempt is never held up by the
-    /// settlement of an earlier one.
-    pub(crate) settling: BTreeSet<AttemptId>,
-    /// The attempts offered for settling again while a settlement of theirs ran (a verification
-    /// process stopped by an interrupt, say): settled again once that settlement is over.
-    pub(crate) resettle: BTreeSet<AttemptId>,
-    /// The attempts cancelled while their run-end graph edits land: the cancel waits for the
-    /// landing's end, since a change holding the landing lock cannot be abandoned. A change that
-    /// lands ends the run Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end
-    /// ends it Cancelled.
-    pub(crate) cancelling: BTreeSet<AttemptId>,
-    /// The attempts whose run-end landing (the sink's `before_end`) is in flight here.
-    pub(crate) landing_ends: BTreeSet<AttemptId>,
+    /// The attempts of runs being settled now, with where each settlement is: an attempt is
+    /// settled by one task at a time, so its run-end graph edits are never landed by two, and a
+    /// new attempt is never held up by the settlement of an earlier one. No entry: not settling.
+    pub(crate) settlements: BTreeMap<AttemptId, EndSettlement>,
     /// Why a run was cancelled, for the cancels that name one
     /// ([`WorkflowEngine::cancel_ending`]). Memory only: no record carries it.
     pub(crate) cancel_reasons: BTreeMap<RunId, FailureReason>,

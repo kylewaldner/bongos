@@ -602,10 +602,7 @@ fn a_new_engine_state_has_empty_maps(cx: &mut TestAppContext) {
     assert!(state.unplaced.is_empty());
     assert!(state.misread.is_empty());
     assert!(state.pinned.is_empty());
-    assert!(state.settling.is_empty());
-    assert!(state.resettle.is_empty());
-    assert!(state.cancelling.is_empty());
-    assert!(state.landing_ends.is_empty());
+    assert!(state.settlements.is_empty());
     assert!(state.cancel_reasons.is_empty());
 }
 
@@ -615,7 +612,11 @@ fn a_poisoned_engine_state_lock_still_serves_reads(cx: &mut TestAppContext) {
     let engine = crate::test_world::run_view::engine_of(&world, cx);
     engine.refuse_starts("project-a", Some("Held for a test.".to_string()));
     let attempt = crate::engine::AttemptId::new("run-a", 2);
-    engine.state().landing_ends.insert(attempt.clone());
+    let landing = crate::engine::EndSettlement {
+        phase: crate::engine::SettlePhase::Landing { cancel: false },
+        resettle: false,
+    };
+    engine.state().settlements.insert(attempt.clone(), landing);
     let clone = engine.clone();
     let poisoned = std::thread::spawn(move || {
         let _guard = clone.state();
@@ -631,7 +632,10 @@ fn a_poisoned_engine_state_lock_still_serves_reads(cx: &mut TestAppContext) {
         engine.state().start_refusals.get("project-a").cloned(),
         Some("Held for a test.".to_string())
     );
-    assert!(engine.state().landing_ends.contains(&attempt));
+    assert_eq!(
+        engine.state().settlements.get(&attempt).copied(),
+        Some(landing)
+    );
     engine.refuse_starts("project-a", None);
     assert!(engine.state().start_refusals.is_empty());
     assert_eq!(engine.cancel_reason("run-a"), None);

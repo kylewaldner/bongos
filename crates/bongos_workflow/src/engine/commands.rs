@@ -115,30 +115,41 @@ impl WorkflowEngine {
         let Some(attempt) = self.attempt_of(run) else {
             return false;
         };
-        let landing = self.still_ending(run, attempt)
-            && self.is_landing_end(run, attempt)
-            && GraphEditSinks::is_set(cx);
-        if !landing {
+        if !self.still_ending(run, attempt) || !GraphEditSinks::is_set(cx) {
             return false;
         }
-        self.state().cancelling.insert(AttemptId::new(run, attempt));
+        // Check and mark in one guard scope: only a landing in flight here is marked.
+        let marked = match self
+            .state()
+            .settlements
+            .get_mut(&AttemptId::new(run, attempt))
+        {
+            Some(EndSettlement {
+                phase: SettlePhase::Landing { cancel },
+                ..
+            }) => {
+                *cancel = true;
+                true
+            }
+            _ => false,
+        };
+        if !marked {
+            return false;
+        }
         Self::graph_edits_stopped(run, cx);
         self.publish(cx);
         true
     }
 
-    /// Whether the run-end landing of attempt `attempt` of `run` is in flight here.
-    fn is_landing_end(&self, run: &str, attempt: u32) -> bool {
-        self.state()
-            .landing_ends
-            .contains(&AttemptId::new(run, attempt))
-    }
-
     /// Whether attempt `attempt` of `run` was cancelled while its run-end landing is in flight.
     pub(super) fn is_cancelling(&self, run: &str, attempt: u32) -> bool {
-        self.state()
-            .cancelling
-            .contains(&AttemptId::new(run, attempt))
+        matches!(
+            self.state()
+                .settlements
+                .get(&AttemptId::new(run, attempt))
+                .map(|settlement| settlement.phase),
+            Some(SettlePhase::Landing { cancel: true })
+        )
     }
 
     /// Tells the graph edit sink that the attempt of `run` it served stopped (cancelled or
