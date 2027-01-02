@@ -395,7 +395,7 @@ description = "Hold the job, declare a diagnosis of the definitions, or end well
 start = "fix"
 
 [inputs]
-reason = { type = "text" }
+reason = { type = "text", from = "literal:none" }
 
 [failure_reasons]
 "diagnosis-definitions" = { class = "task" }
