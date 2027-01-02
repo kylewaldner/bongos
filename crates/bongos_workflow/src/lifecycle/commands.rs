@@ -70,9 +70,7 @@ impl<R: Runner> Lifecycle<R> {
         ) {
             return Err(wrong_state(status, "pause"));
         }
-        self.runtime.pause(run).map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.pause(run))
     }
 
     /// Halts `run`: stops every running process (within 5 s) and marks it Halted. The stopped
@@ -82,9 +80,7 @@ impl<R: Runner> Lifecycle<R> {
         if !status.is_active() || matches!(status, RunStatus::Halted | RunStatus::Failed) {
             return Err(wrong_state(status, "halt"));
         }
-        self.runtime.halt(run).map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.halt(run))
     }
 
     /// Stops the try of `key` of `run` and finishes it as failed with `reason` (see
@@ -101,11 +97,7 @@ impl<R: Runner> Lifecycle<R> {
         if !matches!(status, RunStatus::Running) {
             return Err(wrong_state(status, "stop a try of"));
         }
-        self.runtime
-            .stop_try(run, key, reason, stop)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.stop_try(run, key, reason, stop))
     }
 
     /// The run worktree of `run` and its fan-out branch worktrees (`b-*` in the attempt's
@@ -257,9 +249,7 @@ impl<R: Runner> Lifecycle<R> {
                     }
                 },
             };
-            self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
-            self.note(run);
-            return Ok(());
+            return self.on_run(run, |rt| rt.rerun(run, key));
         }
         if status != RunStatus::Failed {
             return Err(wrong_state(status, "retry a step of"));
@@ -300,9 +290,7 @@ impl<R: Runner> Lifecycle<R> {
         if fresh_definition {
             self.reload_definition(run, &definition, &state, dirs, commit)?;
         }
-        self.runtime.rerun(run, key).map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.rerun(run, key))
     }
 
     /// Reruns the failed `key` of `run` on the definition read fresh from `dirs`, whose project
@@ -460,11 +448,9 @@ impl<R: Runner> Lifecycle<R> {
             Some((field, value)) => Some(self.checked_edit(run, key, &state, field, value)?),
             None => None,
         };
-        self.runtime
-            .close_gate(run, key.clone(), BY_PERSON, edit, None)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| {
+            rt.close_gate(run, key.clone(), BY_PERSON, edit, None)
+        })
     }
 
     /// Sends the open gate of `key` back: the node reruns with `comment` appended to its prompt
@@ -481,22 +467,16 @@ impl<R: Runner> Lifecycle<R> {
                 "Say what to change.",
             ));
         }
-        self.runtime
-            .close_gate(run, key.clone(), BY_PERSON, None, Some(comment))
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| {
+            rt.close_gate(run, key.clone(), BY_PERSON, None, Some(comment))
+        })
     }
 
     /// Cancels the start gate of a built-in's `key`: the key fails with `GateCancelled`, never
     /// retried ([`Runtime::cancel_gate`]).
     pub fn cancel_gate(&mut self, run: &str, key: &NodeKey) -> Result<(), Refusal> {
         self.open_gate(run, key)?;
-        self.runtime
-            .cancel_gate(run, key.clone())
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.cancel_gate(run, key.clone()))
     }
 
     /// Refuses closing the gate of `key` for a peer that cannot attest a person (`attested`

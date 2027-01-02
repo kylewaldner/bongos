@@ -1584,12 +1584,7 @@ impl<R: Runner> Lifecycle<R> {
         ok: bool,
         reading: String,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .record_recheck(run, key, count, ok, reading)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.record_recheck(run, key, count, ok, reading))
     }
 
     /// Records a cleanup run for `run`'s wait at `key` ([`Runtime::record_cleanup`]).
@@ -1600,22 +1595,12 @@ impl<R: Runner> Lifecycle<R> {
         try_n: u32,
         outcome: String,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .record_cleanup(run, key, try_n, outcome)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.record_cleanup(run, key, try_n, outcome))
     }
 
     /// Makes `run`'s wait at `key` one only a person clears ([`Runtime::ask_wait`]).
     pub fn ask_wait(&mut self, run: &str, key: &WaitKey, waits_for: String) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .ask_wait(run, key, waits_for)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.ask_wait(run, key, waits_for))
     }
 
     /// Records a usage probe in `run`'s log ([`Runtime::record_usage_probe`]).
@@ -1625,12 +1610,7 @@ impl<R: Runner> Lifecycle<R> {
         ok: bool,
         cost_usd: f64,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .record_usage_probe(run, ok, cost_usd)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.record_usage_probe(run, ok, cost_usd))
     }
 
     /// Answers the question held at `key` of `run` ([`Runtime::answer`]): the key resumes its
@@ -1961,21 +1941,13 @@ impl<R: Runner> Lifecycle<R> {
         settlement: Settlement,
         note: Option<String>,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .settle_noted(run, settlement, note)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.settle_noted(run, settlement, note))
     }
 
     /// Holds `run`, taken with [`Lifecycle::take_settling`], at its end while its staged graph
     /// edits land ([`Runtime::begin_ending`]): it shows Waiting on you until it is settled.
     pub fn begin_ending(&mut self, run: &str) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime.begin_ending(run).map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.begin_ending(run))
     }
 
     /// Records a marker of the verification of `run`'s success end
@@ -1985,12 +1957,7 @@ impl<R: Runner> Lifecycle<R> {
         run: &str,
         event: bongos_workflow_model::Event,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .record_end_marker(run, event)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.record_end_marker(run, event))
     }
 
     /// Records what the judge of `run`'s success end said ([`Runtime::record_judged`]).
@@ -2000,12 +1967,7 @@ impl<R: Runner> Lifecycle<R> {
         verdict: bongos_workflow_model::JudgeVerdict,
         why: String,
     ) -> Result<(), Refusal> {
-        self.entry(run)?;
-        self.runtime
-            .record_judged(run, verdict, why)
-            .map_err(Refusal::runtime)?;
-        self.note(run);
-        Ok(())
+        self.on_run(run, |rt| rt.record_judged(run, verdict, why))
     }
 
     /// Records what `run`'s attempt started from ([`Runtime::record_start_fingerprint`]).
@@ -2108,6 +2070,19 @@ impl<R: Runner> Lifecycle<R> {
     fn status_of(&self, run: &str) -> Result<RunStatus, Refusal> {
         self.entry(run)?;
         self.status(run).ok_or_else(|| unknown_run(run))
+    }
+
+    /// Runs `f` on the runtime for `run`, which must exist, then queues its `Changed` event
+    /// ([`Self::note`]).
+    fn on_run<T>(
+        &mut self,
+        run: &str,
+        f: impl FnOnce(&mut Runtime<R>) -> Result<T, RuntimeError>,
+    ) -> Result<T, Refusal> {
+        self.entry(run)?;
+        let value = f(&mut self.runtime).map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(value)
     }
 
     /// Queues a `Changed` event for `run` when its status or its set of open gates changed since
