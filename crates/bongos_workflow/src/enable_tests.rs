@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::task_link_tests::linked;
 use super::*;
-use crate::runs_panel::RunRow;
+use crate::present::runs_panel::RunRow;
 
 /// Every file under `dir` with its bytes, by path.
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -60,8 +60,8 @@ fn enabling_by_default_starts_nothing_and_changes_no_task(cx: &mut TestAppContex
     cx.update(|cx| {
         cx.set_global(linked.engine.clone());
         crate::sources::register(&linked.engine, cx);
-        crate::gates::register(&linked.engine, cx);
-        crate::run_view::observe_focus(&linked.engine, cx);
+        crate::present::gates::register(&linked.engine, cx);
+        crate::present::run_view::observe_focus(&linked.engine, cx);
     });
 
     // Ticking, settling and publishing find nothing to start.

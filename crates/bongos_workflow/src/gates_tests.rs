@@ -10,9 +10,9 @@ use bongos_workflow_model::{Limits, parse};
 use tempfile::TempDir;
 
 use super::*;
-use crate::gates;
+use crate::present::gates;
+use crate::present::status_item::Summary;
 use crate::runtime::{RunSpec, Runtime};
-use crate::status_item::Summary;
 use crate::test_world::gates::{GATED_FAN, at_the_gate, world};
 
 fn leaf_needs(reason: &str) -> NeedsYou {
@@ -196,17 +196,20 @@ fn clear_finished_tells_the_runs_panel(cx: &mut TestAppContext) {
     settle(&mut engine.lifecycle());
     engine.lifecycle().cancel(&run).unwrap();
 
-    let before = cx.update(|cx| crate::status_item::revision(cx));
+    let before = cx.update(|cx| crate::present::status_item::revision(cx));
     let outcome = cx.update(|cx| engine.clear_finished(cx));
     assert_eq!(outcome.cleared, vec![run.clone()]);
-    let after = cx.update(|cx| crate::status_item::revision(cx));
+    let after = cx.update(|cx| crate::present::status_item::revision(cx));
     assert!(after > before, "the panel is told: {before} then {after}");
     assert!(engine.lifecycle().state(&run).is_none());
 
     // Nothing cleared, nothing to redraw.
     let outcome = cx.update(|cx| engine.clear_finished(cx));
     assert!(outcome.cleared.is_empty());
-    assert_eq!(cx.update(|cx| crate::status_item::revision(cx)), after);
+    assert_eq!(
+        cx.update(|cx| crate::present::status_item::revision(cx)),
+        after
+    );
 }
 
 #[test]

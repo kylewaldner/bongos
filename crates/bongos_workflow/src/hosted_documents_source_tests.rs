@@ -6,7 +6,9 @@ use bongos_hosted::documents_view::ProjectDocuments;
 use bongos_project_repo_model::documents::TaskFolder;
 
 use crate::documents_source::HostedDocumentsSource;
-use crate::documents_view::{MaterializedView, VIEW_DIR, VIEW_RECORD, materialize, remove_view};
+use crate::present::documents_view::{
+    MaterializedView, VIEW_DIR, VIEW_RECORD, materialize, remove_view,
+};
 
 const TOKEN: &str = "tok-7f31b9-hosted-view-secret";
 const SECRET: &str = "HOSTED_PROJECT_TOKEN";

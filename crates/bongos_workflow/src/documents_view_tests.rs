@@ -7,7 +7,7 @@ use bongos_workflow_model::template::{Scope, render};
 use bongos_workflow_model::{FailureReason, NodeKey};
 
 use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG, prepare};
-use crate::documents_view::*;
+use crate::present::documents_view::*;
 use crate::project_writes::{DocumentReceipt, DocumentsSource, FolderFile};
 
 /// A source over folders held in memory; `fail` makes every read fail.
