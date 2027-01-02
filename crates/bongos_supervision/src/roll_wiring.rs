@@ -121,7 +121,7 @@ impl VerificationLog for EngineVerificationLog {
         let Some(dir) = self
             .0
             .engine()
-            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+            .and_then(|engine| engine.read(|view| view.current_attempt_dir(run)))
         else {
             return false;
         };
@@ -183,21 +183,22 @@ impl HandStartedRuns for EngineHandStarted {
             .ok()
             .flatten()
             .map(|record| record.run_id);
-        let lifecycle = engine.lifecycle();
-        lifecycle
-            .active_runs()
-            .into_iter()
-            .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
-            .filter(|run| Some(run) != dispatcher.as_ref())
-            .filter(|run| {
-                lifecycle.record(run).is_some_and(|record| {
-                    record.lane.is_none()
-                        && !matches!(
-                            record.started_by,
-                            StartedBy::Lane | StartedBy::Landing | StartedBy::Healer
-                        )
+        engine.read(|lifecycle| {
+            lifecycle
+                .active_runs()
+                .into_iter()
+                .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
+                .filter(|run| Some(run) != dispatcher.as_ref())
+                .filter(|run| {
+                    lifecycle.record(run).is_some_and(|record| {
+                        record.lane.is_none()
+                            && !matches!(
+                                record.started_by,
+                                StartedBy::Lane | StartedBy::Landing | StartedBy::Healer
+                            )
+                    })
                 })
-            })
-            .collect()
+                .collect()
+        })
     }
 }
