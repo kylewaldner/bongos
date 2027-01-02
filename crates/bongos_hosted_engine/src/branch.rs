@@ -21,6 +21,7 @@
 //! ([`serve_builtins`]), in the worktree the detached run adds, with the refreshed project
 //! repository; the branch thread waits for it to the node's deadline and drops its run there.
 //! Only an agent node waits for the agent's health to be read.
+use crate::pass_seams::PassState;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,7 +65,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::plan::load;
-use bongos_lanes::github_host::{PassState, in_transaction};
+use bongos_lanes::github_host::in_transaction;
 use bongos_lanes::hosted_support::LaneProfiles;
 
 /// The folder of the state directory that holds the branch jobs' work directories.

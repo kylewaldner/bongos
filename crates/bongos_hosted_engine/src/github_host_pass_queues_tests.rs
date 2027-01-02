@@ -141,7 +141,7 @@ fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence(
     ]);
     let body = &records[&RecordKey::Queue("fixes".into())].body;
 
-    let ended = bongos_lanes::github_host::ended_items_of(body).unwrap();
+    let ended = crate::pass_seams::ended_items_of(body).unwrap();
 
     assert_eq!(
         ended,
@@ -156,7 +156,7 @@ fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence(
             },
         ]
     );
-    assert!(bongos_lanes::github_host::ended_items_of("items = 3").is_err());
+    assert!(crate::pass_seams::ended_items_of("items = 3").is_err());
 }
 
 // Evidence an ended item names is not its to delete while an item of the same queue that has
@@ -192,7 +192,7 @@ fn an_ended_items_evidence_that_an_open_item_also_names_is_kept() {
     ]);
     let body = &records[&RecordKey::Queue("fixes".into())].body;
 
-    let ended = bongos_lanes::github_host::ended_items_of(body).unwrap();
+    let ended = crate::pass_seams::ended_items_of(body).unwrap();
 
     assert_eq!(
         ended,

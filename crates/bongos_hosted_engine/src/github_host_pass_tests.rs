@@ -1,6 +1,7 @@
 //! The `github` host verbs over a real project repository in a temporary directory: the dispatch
 //! reads (profiles, workflow hashes and watcher files at a commit) and the watchers, health and
 //! merged steps of the pass, with `task_facts`.
+use crate::pass_seams::{HostWatch, health_step, watchers_step};
 
 use std::sync::Arc;
 
@@ -25,8 +26,8 @@ use crate::test_support::hosted::{
     GITHUB_AUTHORITY, NoStore, RecordingTriggers, main_commit, project, silent_lane,
 };
 use bongos_lanes::github_host::{
-    HostWatch, HostedQueues, PassHolds, PassWatchRules, graph_with_verdicts, health_step,
-    hosted_explain, task_facts, watcher_files_at, watchers_step, with_record_results,
+    HostedQueues, PassHolds, PassWatchRules, graph_with_verdicts, hosted_explain, task_facts,
+    watcher_files_at, with_record_results,
 };
 use bongos_lanes::test_support::FakeRemote;
 
