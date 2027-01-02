@@ -328,6 +328,7 @@ fn queue_data() -> QueueData {
         ],
         max_attempts: 3,
         reasons: Default::default(),
+        retry_rounds: None,
     }
 }
 

@@ -20,6 +20,7 @@ fn held(task: &str, held_by: Option<&str>, released: Option<ActedBy>) -> HeldTas
         person_fix: false,
         fix_unseen: false,
         released,
+        retry: None,
     }
 }
 

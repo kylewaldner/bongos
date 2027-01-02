@@ -474,6 +474,15 @@ pub fn run_failure(run: &str) -> Option<String> {
         .and_then(|engine| engine.run_failure(run))
 }
 
+/// What run `run`'s last failed end tells of the attempt (its failure, declared diagnosis and
+/// whether its branch has a commit of its own), as the run engine of the dispatcher transaction
+/// running now knows it. `None` for a run that did not fail, or outside one.
+pub fn run_attempt_facts(run: &str) -> Option<bongos_pools_model::AttemptFacts> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.run_attempt_facts(run))
+}
+
 /// Runs `f` with `engine` as the one [`instance_room`] asks about its runs.
 pub(crate) fn with_engine<R>(engine: &Rc<dyn JobEngine>, f: impl FnOnce() -> R) -> R {
     struct Pop;
