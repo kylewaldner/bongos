@@ -161,6 +161,7 @@ fn failed(run: &str, failure: &str) -> FailedRun {
         lane_claimed: false,
         hosted_run: None,
         time_limits: false,
+        usage_cut: false,
         tests: Vec::new(),
     }
 }
@@ -646,6 +647,32 @@ fn a_time_limit_cancel_of_a_trigger_run_is_filed_as_the_hosted_run(cx: &mut Test
             filed[0].reason,
             bongos_hosted_model::healing::TIME_LIMIT_REASON
         );
+        assert_eq!(
+            filed[0].source,
+            StopSource::Trigger {
+                trigger: "nightly".to_string()
+            }
+        );
+    }
+}
+
+// A trigger run cancelled at a usage limit never produced a verdict on its commit: it is filed as
+// one item of the trigger, for a lane's job too (the give-back never files an automatic reason).
+#[gpui::test]
+fn a_usage_limit_cancel_of_a_trigger_run_is_filed_as_the_trigger(cx: &mut TestAppContext) {
+    use bongos_workflow_model::FailureReason;
+    for role in [crate::HostedRole::Lane, crate::HostedRole::Dispatcher] {
+        let seen = Seen::default();
+        let (bench, run) = hosted_bench(role, true, &seen, cx);
+        cancel_run(&bench, &run, Some(FailureReason::UsageLimit), cx);
+
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{role:?}");
+        let subject = filed[0].extra.subject.as_deref().unwrap_or("");
+        assert!(subject.starts_with("trigger:nightly:"), "{subject}");
+        assert!(subject.ends_with(":hosted-run:77"), "{subject}");
+        assert_eq!(filed[0].reason, FailureReason::UsageLimit.to_string());
+        assert_eq!(filed[0].class, crate::trigger_stops::TRIGGER_RUN_CLASS);
         assert_eq!(
             filed[0].source,
             StopSource::Trigger {

@@ -920,7 +920,8 @@ fn given_back_class(doc: &Value, lane: &str) -> Option<EndClass> {
 /// (as `doc` shows it) and the trigger's live run are cancelled and the lane stopped, so it comes
 /// to rest and the job's give-back follows. A given-back run's cancel ends it as given back,
 /// after the class is set and before the claim is released. With run reporting on, the cancels
-/// of the job's own time limit name it as their end; the others are plain cancels. A step the
+/// of the job's own time limit name it as their end, and the trigger run's cancel at a usage limit
+/// names the usage limit; the others are plain cancels. A step the
 /// host refuses is recorded; the give-back still runs.
 fn end_work(
     host: &mut dyn JobHost,
@@ -950,7 +951,12 @@ fn end_work(
     let end =
         (more.send_end && !more.given_back && class == EndClass::JobTimeLimit).then_some(class);
     if let Some(run) = more.live_trigger {
-        cancel_trigger(host, run, end, log);
+        // A trigger run cut by a usage limit never gave its commit a verdict: naming the usage
+        // limit lets the engine file it, so the commit is checked again.
+        let trigger_end = end.or_else(|| {
+            (more.send_end && !more.given_back && class == EndClass::UsageLimit).then_some(class)
+        });
+        cancel_trigger(host, run, trigger_end, log);
     }
     let run = lane_entry(doc, lane)
         .and_then(|entry| entry["run"].as_str())

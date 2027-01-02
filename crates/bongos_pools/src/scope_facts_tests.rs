@@ -167,6 +167,7 @@ async fn a_failed_trigger_run_naming_no_task_is_unplaced(_cx: &mut TestAppContex
         lane_claimed: false,
         hosted_run: None,
         time_limits: false,
+        usage_cut: false,
         tests: Vec::new(),
     };
     assert!(file_failed_run(gate, &failed).is_some());
