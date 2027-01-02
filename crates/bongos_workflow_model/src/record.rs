@@ -663,6 +663,18 @@ pub enum Event {
         n: u32,
         at: String,
     },
+    /// The run begins at `node`: its `handed_back` ancestors were recorded as succeeded with no
+    /// result (a `NodeFinished` with neither result nor failure), and the scheduler enters the
+    /// graph at `node` instead of the start node. Written once, before any node starts.
+    StartedAt {
+        node: String,
+        handed_back: Vec<String>,
+    },
+    /// What a person should know about how the run began, in `text`. Informational: replay only
+    /// keeps it in [`RunState::start_notes`].
+    StartNote {
+        text: String,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -1771,6 +1783,10 @@ pub struct RunState {
     pub forward_merges: Vec<ForwardMerge>,
     /// The work-ahead notices given to the agent, as `(n, at)` in log order (`WorkAheadNotice`).
     pub work_ahead_notices: Vec<(u32, String)>,
+    /// The node the run begins at (`StartedAt`); `None` for a run that begins at the start node.
+    pub start_at: Option<String>,
+    /// What a person should know about how the run began, in log order (`StartNote`).
+    pub start_notes: Vec<String>,
     /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
     pub questions: BTreeMap<NodeKey, Question>,
     /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
@@ -2783,6 +2799,8 @@ fn apply(state: &mut RunState, event: &Event) {
             told_at: told_at.clone(),
         }),
         Event::WorkAheadNotice { n, at } => state.work_ahead_notices.push((*n, at.clone())),
+        Event::StartedAt { node, .. } => state.start_at = Some(node.clone()),
+        Event::StartNote { text } => state.start_notes.push(text.clone()),
         Event::SessionResumed { key, n, .. } => {
             let resumes = state.resumes.entry(key.clone()).or_insert(0);
             *resumes = (*resumes).max(*n);

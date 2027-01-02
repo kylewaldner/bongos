@@ -889,7 +889,15 @@ impl<'a> Walk<'a> {
         else {
             return;
         };
-        if let Some(chain) = self.enter(Vec::new(), Vec::new(), None, &start, 0) {
+        // A run started at a node (`StartedAt`) enters the graph there: the ancestors were handed
+        // back and are never walked.
+        let entry = self
+            .state
+            .start_at
+            .clone()
+            .filter(|node| self.definition.node(node).is_some())
+            .unwrap_or(start);
+        if let Some(chain) = self.enter(Vec::new(), Vec::new(), None, &entry, 0) {
             self.queue.push_back(chain);
         }
         loop {
