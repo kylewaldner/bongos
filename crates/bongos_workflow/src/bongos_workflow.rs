@@ -101,9 +101,13 @@ pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use deferred_approval::{DeferredApprovalHook, DeferredRefusal, DeferredRelease};
 pub use definitions::{HookView, run_hooks_on_disk};
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use engine::SharedLifecycle;
+#[cfg(any(test, feature = "test-support"))]
+pub use engine::SharedLifecycle;
 pub use engine::{
-    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
-    UnattendedTextsSource, WorkflowEngine, live_run_index,
+    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, StartOutcome, UnattendedTextsSource,
+    WorkflowEngine, live_run_index,
 };
 pub use env_waits::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,

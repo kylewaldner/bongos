@@ -318,7 +318,7 @@ pub struct CaseRun<'a> {
 /// ([`Lifecycle::take_settling`]) is settled here as succeeded, merging nothing. The run is ticked
 /// until it ends or waits on a person; whenever a tick changes nothing `wait` is called (to let a
 /// live process get on), and when it returns `false` the case gets no verdict.
-pub fn run_case<R: Runner>(
+pub(crate) fn run_case<R: Runner>(
     lifecycle: &mut Lifecycle<R>,
     case: &CaseFile,
     run: &CaseRun<'_>,
@@ -518,7 +518,9 @@ impl CaseBench {
     }
 
     /// The bench's lifecycle (tests).
-    pub fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
         &self.lifecycle
     }
 }

@@ -31,7 +31,7 @@ use bongos_workflow_model::record::{
     is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
+    ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
     LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord,
     StopOptions, UnattendedChoice, ValidationContext, WaitAction, WaitKey, check_fresh_retry,
     parse, project_subject_problems, retry_set, schema,
@@ -1282,38 +1282,15 @@ pub fn schema_text(attempt_dir: &Path, rev: u32, node: &Node) -> Result<String, 
     }
 }
 
-/// The live runs and their records, over a [`Runtime`].
-pub struct Lifecycle<R: Runner> {
-    runtime: Runtime<R>,
-    worktrees: Box<dyn RunWorktrees>,
-    settings: WorkflowsSettings,
-    runs: Vec<RunEntry>,
-    /// What the last event for a run said: its status and its open gates, so a second gate in a
-    /// run that already waits is an update too.
-    statuses: BTreeMap<RunId, (RunStatus, BTreeSet<NodeKey>)>,
-    events: Vec<WorkflowEvent>,
-    /// How many decisions of each run were handed on, and those not taken yet.
-    decisions_seen: BTreeMap<RunId, usize>,
-    new_decisions: Vec<NewDecision>,
-    /// The files of the projects whose writer moves to another process now: no run starts under
-    /// them ([`Self::refuse_starts_under`]).
-    moving: Vec<PathBuf>,
-    /// The runs of the projects another process writes, read from their records to be shown
-    /// ([`Self::observe_runs`]), in start order. Nothing drives them here and no command reaches
-    /// them: every command looks among `runs` only.
-    observed: Vec<ObservedRun>,
-    /// The wall clock an answer to a sandbox ask is timed by; tests set a fixed one.
-    clock: WallClock,
-    /// Whether a start of a checked run is held until its start preflight passed.
-    gating: bool,
-    /// The runs held for their start preflight, with what the start left to make.
-    gated: BTreeMap<RunId, Gated>,
-    /// The version of this process, recorded on each attempt it creates; tests set another.
-    bongos_version: String,
-    /// `work.repositories` as the app has them, each name with its expanded checkout path: where
-    /// a run with no task finds the declared repository of its tree when it is bound.
-    checkouts: Vec<(String, PathBuf)>,
-}
+mod lifecycle_type;
+/// The generic `Lifecycle<R: Runner>` stays generic: about 170 tests use the typed `runner_mut()`,
+/// which does not box cleanly behind a trait object.
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use lifecycle_type::Lifecycle;
+/// The generic `Lifecycle<R: Runner>` stays generic: about 170 tests use the typed `runner_mut()`,
+/// which does not box cleanly behind a trait object.
+#[cfg(any(test, feature = "test-support"))]
+pub use lifecycle_type::Lifecycle;
 
 /// A run held for its start preflight ([`Lifecycle::set_gating`]).
 struct Gated {
@@ -1422,11 +1399,13 @@ impl<R: Runner> Lifecycle<R> {
 
     /// Records `version` on the attempts this lifecycle creates from now on, instead of this
     /// binary's own version.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_bongos_version(&mut self, version: impl Into<String>) {
         self.bongos_version = version.into();
     }
 
     /// Times the answers to sandbox asks by `clock` from now on.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_wall_clock(&mut self, clock: WallClock) {
         self.clock = clock;
     }
@@ -1703,7 +1682,8 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// What `run` waits on a person or the environment for ([`RunState::attention`]).
-    pub fn attention(&self, run: &str) -> Option<Attention> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn attention(&self, run: &str) -> Option<bongos_workflow_model::Attention> {
         self.state(run)?.attention()
     }
 

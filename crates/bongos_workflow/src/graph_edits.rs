@@ -332,7 +332,7 @@ pub fn rebalance_verified(definition: &Definition, state: &RunState) -> Option<V
 
 /// The line a run waiting at its end shows while its graph edits land: the graph edits source's
 /// status of its last key, when that says how the landing waits.
-pub fn run_end_line<R: crate::runtime::Runner>(
+pub(crate) fn run_end_line<R: crate::runtime::Runner>(
     lifecycle: &crate::lifecycle::Lifecycle<R>,
     run: &str,
     cx: &App,
