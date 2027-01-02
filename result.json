@@ -1,0 +1,183 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "9543f6dca890dd07ade7b7b9a0c6167b97ce5190",
+    "binary": "bongos_chat_engine",
+    "cause": "",
+    "head": "c9907d41a350f749c7858e8cb6ff029b3baf6222",
+    "job": "FX-automatic-stop-reasons-kept-halted-fix",
+    "test": "health_tests::test_a_slow_first_help_is_read_again"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: health_tests::test_a_slow_first_help_is_read_again (passes alone 2/2 at tip c9907d41a3 and 2/2 at base 9543f6dca8, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-health_tests_test_a_slow_first_help_is_read_again-c9907d41a3.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1798895166,
+    "base": "9543f6dca890dd07ade7b7b9a0c6167b97ce5190",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "bongos_chat_engine",
+    "failure_excerpt": "FAIL [   5.080s] ( 113/2854) bongos_chat_engine health_tests::test_a_slow_first_help_is_read_again\nFAIL [   5.080s] ( 113/2854) bongos_chat_engine health_tests::test_a_slow_first_help_is_read_again",
+    "gate": "test-all",
+    "head": "c9907d41a350f749c7858e8cb6ff029b3baf6222",
+    "key": "c9907d41a350f749c7858e8cb6ff029b3baf6222+6dcacdffe2f88983",
+    "lane": "shard1",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 2.93,
+     "load1": 4.83,
+     "load15": 2.7,
+     "load5": 4.74,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798894437.817,
+     "t": 1798894763.533
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.04,
+      "load1": 4.24,
+      "load15": 2.68,
+      "load5": 4.61,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798894771.642
+     },
+     {
+      "cpu_psi_some_avg10": 1.64,
+      "load1": 3.75,
+      "load15": 2.66,
+      "load5": 4.5,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798894779.784
+     }
+    ],
+    "t": 1798895166.2615142,
+    "test": "health_tests::test_a_slow_first_help_is_read_again",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "bongos_buffers_core",
+  "bongos_chat_engine",
+  "bongos_engine_cli",
+  "bongos_hosted_setup",
+  "bongos_language_status",
+  "bongos_mcp_model",
+  "bongos_notion_model",
+  "bongos_project_profile",
+  "bongos_project_repo_model",
+  "bongos_prompts",
+  "bongos_scratch",
+  "bongos_server_install",
+  "bongos_settings_editor",
+  "bongos_shell_env",
+  "cloud_llm_client",
+  "component",
+  "dap_adapters",
+  "diagnostics",
+  "edit_prediction_types",
+  "editor",
+  "extension",
+  "fs",
+  "fuzzy",
+  "git",
+  "gpui_tokio",
+  "install_cli",
+  "json_schema_store",
+  "language_models",
+  "languages",
+  "lmstudio",
+  "notifications",
+  "prettier",
+  "rope",
+  "search",
+  "settings_profile_selector",
+  "snippet_provider",
+  "sqlez",
+  "telemetry_events",
+  "which_key",
+  "zlog_settings"
+ ],
+ "excerpts": {
+  "health_tests::test_a_slow_first_help_is_read_again": "        FAIL [   5.080s] ( 113/2854) bongos_chat_engine health_tests::test_a_slow_first_help_is_read_again\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test health_tests::test_a_slow_first_help_is_read_again ... FAILED\n\n    failures:\n\n    failures:\n        health_tests::test_a_slow_first_help_is_read_again\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 5.07s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'health_tests::test_a_slow_first_help_is_read_again' (10477) panicked at crates/bongos_chat_engine/src/health_tests.rs:685:5:\n    assertion `left == right` failed\n      left: Ready { version: \"2.1.319\", login_checked: false }\n     right: Ready { version: \"2.1.319\", login_checked: true }\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 318.982s] 2854 tests run: 2853 passed (1 slow), 1 failed, 7 skipped\n        SLOW [  96.649s] (1971/2854) editor display_map::block_map::tests::test_random_blocks\n        FAIL [   5.080s] ( 113/2854) bongos_chat_engine health_tests::test_a_slow_first_help_is_read_again\nerror: test run failed\ntest-all: FAIL 326s exit=100 passed=2853 failed=1 skipped=7 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20270102-125357.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_chat_engine",
+   "health_tests::test_a_slow_first_help_is_read_again"
+  ]
+ ],
+ "flaky_blob": "8fb793a7958861d8912cfaba9685f34cc45d444a",
+ "flaky_tests": [],
+ "head": "c9907d41a350f749c7858e8cb6ff029b3baf6222",
+ "line": "test-all: FAIL failed=1 passed=2853 530s",
+ "passed": 2853,
+ "per_crate_secs": {
+  "bongos_buffers_core": 4.129,
+  "bongos_chat_engine": 24.82,
+  "bongos_engine_cli": 3.392,
+  "bongos_hosted_setup": 46.57,
+  "bongos_language_status": 3.075,
+  "bongos_mcp_model": 0.563,
+  "bongos_notion_model": 3.263,
+  "bongos_project_profile": 13.149,
+  "bongos_project_repo_model": 1.924,
+  "bongos_prompts": 43.77,
+  "bongos_scratch": 41.996,
+  "bongos_server_install": 78.959,
+  "bongos_settings_editor": 24.351,
+  "bongos_shell_env": 0.484,
+  "cloud_llm_client": 0.008,
+  "dap_adapters": 0.022,
+  "diagnostics": 53.208,
+  "editor": 784.609,
+  "extension": 3.127,
+  "fs": 6.868,
+  "fuzzy": 0.05,
+  "git": 3.026,
+  "install_cli": 0.1,
+  "json_schema_store": 0.012,
+  "language_models": 1.393,
+  "languages": 23.048,
+  "lmstudio": 0.015,
+  "prettier": 0.08,
+  "rope": 1.204,
+  "search": 48.671,
+  "settings_profile_selector": 4.837,
+  "snippet_provider": 0.02,
+  "sqlez": 0.503
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "53298594163",
+ "secs": {
+  "classify": 402,
+  "compile": 204,
+  "setup": 0,
+  "test": 325
+ },
+ "shard": "1/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "6dcacdffe2f889834b2a3f7745e31794cecee26e",
+ "v": 1,
+ "whole_run": false
+}
