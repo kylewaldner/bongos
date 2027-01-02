@@ -480,3 +480,32 @@ fn a_question_row_reads_needs_you_from_the_graph_and_an_unknown_run_keeps_its_ro
     );
     assert_eq!(rows[1].arrival, None);
 }
+
+#[test]
+fn the_wait_lists_match_the_frozen_copy_over_every_state() {
+    use bongos_workflow_model::hold_reference::{fixture_states, states, wait_lists as frozen};
+
+    let mut seen = 0;
+    for state in states().chain(fixture_states()) {
+        let lists = crate::wait_graph_runs::wait_lists(&state);
+        let reference = frozen(&state);
+        assert_eq!(lists.gates, reference.gates);
+        assert_eq!(lists.questions, reference.questions);
+        assert_eq!(lists.stops, reference.stops);
+        assert_eq!(lists.judge_halt, reference.judge_halt);
+        assert_eq!(lists.halted, reference.halted);
+        let prereqs: Vec<_> = lists
+            .prereqs
+            .iter()
+            .map(|wait| (wait.target.clone(), wait.cannot.clone()))
+            .collect();
+        let expected: Vec<_> = reference
+            .prereqs
+            .iter()
+            .map(|wait| (wait.target.clone(), wait.cannot.clone()))
+            .collect();
+        assert_eq!(prereqs, expected);
+        seen += 1;
+    }
+    assert!(seen > 0);
+}
