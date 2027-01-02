@@ -1038,10 +1038,10 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         })
     });
     let slot = cx.default_global::<crate::fan_seam::FanSeamSlot>();
-    let mut lifecycle = engine.lifecycle();
-    let installed = slot
-        .0
-        .install(lifecycle.runtime_mut(), &conditions, |label| {
+    let installed = slot.0.install(
+        |placement| engine.install_fan_placement(placement),
+        &conditions,
+        |label| {
             crate::fan_seam::FanSeam::new(
                 crate::fan_seam::SeamConfig {
                     settings,
@@ -1053,7 +1053,8 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
                 },
                 parts,
             )
-        });
+        },
+    );
     if installed == crate::fan_seam::Installed::New {
         log::info!("github: spread fan-outs are placed in hosted jobs");
     }
@@ -1223,14 +1224,16 @@ pub(crate) fn stop_facts_of(
 /// ([`stop_facts_of`]); `None` for a run of no task, an unknown run or one that did not stop.
 pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healing::StopFacts> {
     let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-    let lifecycle = engine.lifecycle();
-    let record = lifecycle.record(run)?;
-    let task = record.subject.task_id()?.to_string();
-    let last = LastRunRead {
-        run: run.to_string(),
-        workflow: record.workflow.clone(),
-        state: lifecycle.state(run)?,
-    };
+    let (task, last) = engine.read(|view| {
+        let record = view.record(run)?;
+        let task = record.subject.task_id()?.to_string();
+        let last = LastRunRead {
+            run: run.to_string(),
+            workflow: record.workflow.clone(),
+            state: view.state(run)?,
+        };
+        Some((task, last))
+    })?;
     stop_facts_of(&task, &last, tests_scrub(cx).as_ref())
 }
 
@@ -1255,31 +1258,31 @@ fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead> {
     let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
         return reads;
     };
-    let lifecycle = engine.lifecycle();
-    for task in tasks {
-        let newest = lifecycle
-            .all_runs()
-            .into_iter()
-            .filter(|run| {
-                lifecycle
-                    .record(run)
-                    .is_some_and(|record| record.subject.task_id() == Some(task.as_str()))
-            })
-            .max();
-        let Some(run) = newest else { continue };
-        let (Some(record), Some(state)) = (lifecycle.record(&run), lifecycle.state(&run)) else {
-            continue;
-        };
-        let workflow = record.workflow.clone();
-        reads.insert(
-            task.clone(),
-            LastRunRead {
-                run,
-                workflow,
-                state,
-            },
-        );
-    }
+    engine.read(|view| {
+        for task in tasks {
+            let newest = view
+                .all_runs()
+                .into_iter()
+                .filter(|run| {
+                    view.record(run)
+                        .is_some_and(|record| record.subject.task_id() == Some(task.as_str()))
+                })
+                .max();
+            let Some(run) = newest else { continue };
+            let (Some(record), Some(state)) = (view.record(&run), view.state(&run)) else {
+                continue;
+            };
+            let workflow = record.workflow.clone();
+            reads.insert(
+                task.clone(),
+                LastRunRead {
+                    run,
+                    workflow,
+                    state,
+                },
+            );
+        }
+    });
     reads
 }
 
@@ -1944,7 +1947,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     .flatten();
                 let run_dir = local_run.as_deref().filter(|_| is_local).and_then(|run| {
                     let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-                    let dir = engine.lifecycle().run_dir(run)?.to_path_buf();
+                    let dir =
+                        engine.read(|view| view.run_dir(run).map(std::path::Path::to_path_buf))?;
                     Some(dir)
                 });
                 let guard = match (&work, local_run.as_deref()) {
@@ -2431,24 +2435,27 @@ pub(crate) struct EvidenceSource {
 /// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
 fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
     let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-    let lifecycle = engine.lifecycle();
-    let record = lifecycle.record(run)?;
-    let state = lifecycle.state(run)?;
-    Some(EvidenceSource {
-        task: record.subject.task_id().unwrap_or_default().to_string(),
-        last: LastRunRead {
-            run: run.to_string(),
-            workflow: record.workflow.clone(),
-            state,
-        },
-        run_toml: lifecycle
-            .run_dir(run)
-            .map(|dir| dir.join(bongos_workflow::lifecycle::RUN_FILE)),
-        events: lifecycle
-            .current_attempt_dir(run)
-            .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
-        run_reporting: run_reporting(cx),
-    })
+    let mut source = engine.read(|view| {
+        let record = view.record(run)?;
+        let state = view.state(run)?;
+        Some(EvidenceSource {
+            task: record.subject.task_id().unwrap_or_default().to_string(),
+            last: LastRunRead {
+                run: run.to_string(),
+                workflow: record.workflow.clone(),
+                state,
+            },
+            run_toml: view
+                .run_dir(run)
+                .map(|dir| dir.join(bongos_workflow::lifecycle::RUN_FILE)),
+            events: view
+                .current_attempt_dir(run)
+                .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
+            run_reporting: false,
+        })
+    })?;
+    source.run_reporting = run_reporting(cx);
+    Some(source)
 }
 
 /// The plain facts of `source`'s run, read now: its failure (of its end, or of a step it is held
@@ -3071,7 +3078,7 @@ pub fn run_is_live(run: &str, cx: &App) -> bool {
     let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
         return false;
     };
-    let state = engine.lifecycle().state(run);
+    let state = engine.read(|view| view.state(run));
     state_is_live(state.as_ref())
 }
 

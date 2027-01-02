@@ -236,33 +236,39 @@ pub(crate) struct Observed {
 /// a live heal run of it; `None` when the engine has no such live run.
 pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed> {
     let engine = cx.try_global::<WorkflowEngine>()?;
-    let lifecycle = engine.lifecycle();
-    let active: Vec<Candidate> = lifecycle
-        .active_runs()
-        .into_iter()
-        .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
-        .filter_map(|run| {
-            let record = lifecycle.record(&run)?;
-            Some(Candidate {
-                started_by: record.started_by,
-                parent: record.parent.clone(),
-                id: run,
+    // The project of a run is the engine's to say, so it is asked outside the read.
+    let candidates: Vec<Candidate> = engine.read(|view| {
+        view.active_runs()
+            .into_iter()
+            .filter_map(|run| {
+                let record = view.record(&run)?;
+                Some(Candidate {
+                    started_by: record.started_by,
+                    parent: record.parent.clone(),
+                    id: run,
+                })
             })
-        })
+            .collect()
+    });
+    let active: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|candidate| engine.run_project_id(&candidate.id).as_deref() == Some(project))
         .collect();
     let run = &pick_run(job_run, &active)?.id;
-    let record = lifecycle.record(run)?;
-    let state = lifecycle.state(run)?;
-    let facts = RunFacts {
-        started_by: record.started_by,
-        created: record.created.clone(),
-        test_mode: record.is_test_mode(),
-    };
-    let branch = record
-        .current_attempt()
-        .map(|attempt| attempt.branch.clone())
-        .filter(|branch| !branch.is_empty());
-    let attempt = lifecycle.current_attempt_dir(run);
+    let (facts, state, branch, attempt) = engine.read(|view| {
+        let record = view.record(run)?;
+        let state = view.state(run)?;
+        let facts = RunFacts {
+            started_by: record.started_by,
+            created: record.created.clone(),
+            test_mode: record.is_test_mode(),
+        };
+        let branch = record
+            .current_attempt()
+            .map(|attempt| attempt.branch.clone())
+            .filter(|branch| !branch.is_empty());
+        Some((facts, state, branch, view.current_attempt_dir(run)))
+    })?;
     let input = input_of(&facts, &state, attempt.as_deref(), WaitBounds::read(cx));
     Some(Observed {
         input,

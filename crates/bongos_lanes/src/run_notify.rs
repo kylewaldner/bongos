@@ -163,15 +163,15 @@ fn task_title(task_id: &str, cx: &App) -> String {
 
 /// The status of every run the engine holds.
 fn held_runs(engine: &WorkflowEngine) -> Vec<(RunId, RunStatus)> {
-    let lifecycle = engine.lifecycle();
-    lifecycle
-        .all_runs()
-        .into_iter()
-        .filter_map(|run| {
-            let status = lifecycle.status(&run)?;
-            Some((run, status))
-        })
-        .collect()
+    engine.read(|view| {
+        view.all_runs()
+            .into_iter()
+            .filter_map(|run| {
+                let status = view.status(&run)?;
+                Some((run, status))
+            })
+            .collect()
+    })
 }
 
 /// Starts notifying the ends of runs in this process. The engine loads its runs lazily and hands
