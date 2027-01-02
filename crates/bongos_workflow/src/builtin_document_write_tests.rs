@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use crate::builtin_document_write::DOCUMENT_WRITE_USE;
 use crate::builtin_document_write::{DocumentWriteNode, LandJob, Recovered, fill_attempt, handle};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use crate::documents_view::{MaterializedView, materialize, remove_view};
+use crate::present::documents_view::{MaterializedView, materialize, remove_view};
 use crate::project_writes::{
     DocumentReceipt, DocumentRefusal, DocumentSink, DocumentWrite, DocumentWriteState,
     DocumentsSource, FolderFile, change_id, clear_document_sink, set_document_sink,
