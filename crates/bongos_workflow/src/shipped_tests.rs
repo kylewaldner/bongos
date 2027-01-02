@@ -291,6 +291,9 @@ fn prompt_references_name_declared_inputs_and_fields() {
             let Some(prompt) = &node.prompt else { continue };
             let text = contents(shipped.dir, &prompt.value);
             for reference in references(text).unwrap() {
+                if reference.optional {
+                    continue;
+                }
                 let name = reference.name.as_str();
                 let known = if let Some(input) = name.strip_prefix("inputs.") {
                     definition

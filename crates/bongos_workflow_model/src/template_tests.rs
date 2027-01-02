@@ -77,3 +77,35 @@ fn references_list_names_in_order() {
         .collect::<Vec<_>>();
     assert_eq!(found, [("item", 1), ("nodes.a.b", 2)]);
 }
+
+#[test]
+fn optional_reference_absent_renders_empty() {
+    assert_eq!(render("a[{{ inputs.note? }}]b", &scope()).unwrap(), "a[]b");
+    let found = references("{{inputs.note?}} {{item}}").unwrap();
+    assert_eq!(found[0].name, "inputs.note");
+    assert!(found[0].optional);
+    assert!(!found[1].optional);
+    assert_eq!(
+        render("{{?}}", &scope()).unwrap_err(),
+        TemplateError::EmptyName { line: 1 }
+    );
+}
+
+#[test]
+fn optional_reference_present_renders_value() {
+    assert_eq!(
+        render("goal: {{inputs.goal?}}", &scope()).unwrap(),
+        "goal: ship it"
+    );
+}
+
+#[test]
+fn plain_unknown_reference_still_fails() {
+    assert_eq!(
+        render("{{inputs.note}}", &scope()).unwrap_err(),
+        TemplateError::UnknownName {
+            name: "inputs.note".to_string(),
+            line: 1
+        }
+    );
+}

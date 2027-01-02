@@ -663,14 +663,28 @@ fn check(
     if let Some(prompt) = prompt {
         let found = references(prompt)
             .map_err(|error| format!("the prompt of node '{name}' cannot be read: {error}"))?;
-        names.extend(found.into_iter().map(|reference| reference.name));
+        names.extend(
+            found
+                .into_iter()
+                .map(|reference| (reference.name, reference.optional)),
+        );
     }
     for value in node.with.values() {
         with_names(value, &mut names)
             .map_err(|error| format!("the `with` of node '{name}' cannot be read: {error}"))?;
     }
     let mut frozen = Frozen::default();
-    for read in names {
+    for (read, optional) in names {
+        // An optional input with no value renders empty, so there is nothing to freeze.
+        if optional
+            && read.strip_prefix("inputs.").is_some_and(|input| {
+                !inputs
+                    .iter()
+                    .any(|candidate| candidate.name == input && candidate.value.is_some())
+            })
+        {
+            continue;
+        }
         freeze(&read, state, fan, inputs, &mut frozen)
             .map_err(|why| format!("node '{name}' reads {read}, {why}"))?;
     }
@@ -683,14 +697,14 @@ fn check(
 /// Every template name in the text values of a `with` value.
 fn with_names(
     value: &toml::Value,
-    names: &mut Vec<String>,
+    names: &mut Vec<(String, bool)>,
 ) -> Result<(), bongos_workflow_model::TemplateError> {
     match value {
         toml::Value::String(text) => {
             names.extend(
                 references(text)?
                     .into_iter()
-                    .map(|reference| reference.name),
+                    .map(|reference| (reference.name, reference.optional)),
             );
         }
         toml::Value::Array(items) => {
