@@ -399,6 +399,8 @@ struct LandingPlan {
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
     stop: CancelToken,
+    /// [`crate::process::JobDeadline`] when the check started.
+    job_deadline: Option<u64>,
 }
 
 impl ChecksEngine {
@@ -472,6 +474,7 @@ impl ChecksEngine {
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
+            job_deadline: self.job_deadline,
         };
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;
@@ -676,6 +679,7 @@ fn landing_run(
         git: TaskGit::of(&plan.project),
         base_branch: None,
         env: EnvBase::Own,
+        job_deadline: plan.job_deadline,
         output_dir: plan.output_dir.clone(),
         evidence: None,
         params,

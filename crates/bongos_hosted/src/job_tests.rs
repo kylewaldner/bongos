@@ -21,12 +21,23 @@ const TASK_ID: &str = "4f1c2b9e-task-id";
 /// A clock that moves only when the driver sleeps.
 struct FakeClock {
     now: Cell<Duration>,
+    /// The wall time at the clock's zero, in seconds since the epoch; none by default.
+    epoch: Option<u64>,
 }
 
 impl FakeClock {
     fn new() -> Self {
         Self {
             now: Cell::new(Duration::ZERO),
+            epoch: None,
+        }
+    }
+
+    /// A clock whose zero is `epoch` seconds since the epoch.
+    fn at_epoch(epoch: u64) -> Self {
+        Self {
+            epoch: Some(epoch),
+            ..Self::new()
         }
     }
 }
@@ -38,6 +49,10 @@ impl JobClock for FakeClock {
 
     fn sleep(&self, duration: Duration) {
         self.now.set(self.now.get() + duration);
+    }
+
+    fn epoch_secs(&self) -> Option<u64> {
+        self.epoch.map(|epoch| epoch + self.now.get().as_secs())
     }
 }
 
@@ -102,6 +117,8 @@ struct FakeHost {
     fail_detail: String,
     /// The reset time each `mark-end` carried, in order.
     mark_end_until: Vec<Option<u64>>,
+    /// The job deadline each `lanes start` carried, in order.
+    job_deadlines: Vec<Option<u64>>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -343,8 +360,13 @@ impl JobHost for FakeHost {
         Some(pick)
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
+    fn start_lanes(
+        &mut self,
+        kind: &str,
+        job_deadline: Option<u64>,
+    ) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
+        self.job_deadlines.push(job_deadline);
         if self.not_ready_starts > 0 {
             self.not_ready_starts -= 1;
             self.calls.push("lanes start".to_string());
@@ -1456,6 +1478,34 @@ fn job_waits_for_the_host_to_be_ready_before_the_lane_starts() {
 }
 
 #[test]
+fn job_hands_its_lanes_the_epoch_of_its_deadline_fixed_at_its_start() {
+    // Two starts answer not ready, so the clock moves before the start that takes.
+    let mut host = FakeHost {
+        not_ready_starts: 2,
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::at_epoch(1_700_000_000);
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // job_minutes 330 less the 20 minute margin: the cut is 310 minutes after the job started.
+    let deadline = Some(1_700_000_000 + 310 * 60);
+    assert_eq!(host.job_deadlines, [deadline, deadline, deadline]);
+}
+
+#[test]
+fn job_with_a_clock_that_has_no_wall_time_hands_its_lanes_no_deadline() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(host.job_deadlines, [None]);
+}
+
+#[test]
 fn job_exits_not_ready_when_the_host_never_becomes_ready() {
     let mut host = FakeHost {
         not_ready_starts: u32::MAX,
@@ -2398,7 +2448,7 @@ fn job_run_reporting_a_status_that_cannot_be_read_leaves_an_ended_trigger_run_al
 }
 
 #[test]
-fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
+fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end_to_the_lane_run() {
     let mut limited = status("running", Some("run-1"));
     limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
     let mut usage = trigger_host(true, vec![Ok(true)]);
@@ -2411,7 +2461,8 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "lanes start",
             "mark-end usage-limit",
             "lanes stop",
-            "cancel trig-1",
+            // The trigger run names the usage limit (see the test below); the lane run does not.
+            "cancel trig-1 end usage-limit",
             "cancel run-1",
             "give-back end usage-limit until 1700",
             "host stop",
@@ -2432,6 +2483,31 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "cancel trig-1",
             "cancel run-1",
             "give-back end cancelled",
+            "host stop",
+        ]
+    );
+}
+
+// A trigger run cut by a usage limit is cancelled naming the usage limit, so the engine files it
+// and its commit is checked again; the lane's own run is cancelled plainly (its give-back
+// carries the usage limit).
+#[test]
+fn job_run_reporting_a_usage_limit_cancels_the_trigger_run_with_the_usage_limit_end() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(limited)]);
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&host),
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel trig-1 end usage-limit",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
             "host stop",
         ]
     );
