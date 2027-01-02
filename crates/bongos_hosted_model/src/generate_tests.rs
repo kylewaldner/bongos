@@ -3485,12 +3485,64 @@ fn generate_every_curl_retries_a_transient_failure() {
     }
 }
 
+fn dispatch_last_step(files: &[GeneratedFile]) -> String {
+    let file = files
+        .iter()
+        .find(|file| file.path.ends_with("bongos-dispatch.yml"))
+        .unwrap();
+    let last = file.content.rsplit("\n      - name:").next().unwrap();
+    last.to_string()
+}
+
+#[test]
+fn dispatch_job_ends_with_a_failure_step_that_arms_the_timer() {
+    for (_, files) in [solo(), private(), private_fan()] {
+        let last = dispatch_last_step(&files);
+        assert!(last.contains("if: failure()"), "{last}");
+        assert!(last.contains("/bongos-timer.yml/dispatches"), "{last}");
+        assert!(
+            last.contains("/bongos-timer.yml/runs?status=$status&per_page=1"),
+            "{last}"
+        );
+        assert!(last.contains("the timer is already armed"), "{last}");
+        assert!(
+            last.contains("/bongos-dispatch.yml/runs?status=completed&per_page=3"),
+            "{last}"
+        );
+        assert!(last.contains("::error::Dispatch pass failed; re-arming the timer"));
+        assert!(last.contains("the hourly schedule revives it"), "{last}");
+    }
+}
+
+#[test]
+fn dispatch_failure_step_curl_retries_over_https_only() {
+    let (_, files) = solo();
+    let last = dispatch_last_step(&files);
+    assert!(
+        last.contains(
+            "curl --fail --silent --show-error --proto '=https' --retry 3 --retry-delay 5"
+        )
+    );
+}
+
+#[test]
+fn private_dispatch_failure_step_keeps_empty_permissions() {
+    let (_, files) = private();
+    let file = files
+        .iter()
+        .find(|file| file.path.ends_with("bongos-dispatch.yml"))
+        .unwrap();
+    assert_eq!(top_level_permissions(&file.content), "permissions: {}");
+    assert!(!file.content.contains("github.token"));
+    assert!(dispatch_last_step(&files).contains("if: failure()"));
+}
+
 /// The generator version and the hash of every generated file's body hash.
 /// A change to any generated body must bump `GENERATOR_VERSION` (so committed
 /// workflow files are seen as stale) and update this pin.
 const PINNED: (u32, &str) = (
-    3,
-    "933e9052d2cd7d3c6d45072050cc225b4591734f046b9ce309c6340214da5f17",
+    4,
+    "7dbb6f307881f0737195cd817e2b94cf7663fdcf4c4958400b0aaa7d4582a312",
 );
 
 #[test]

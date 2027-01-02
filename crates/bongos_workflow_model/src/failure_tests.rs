@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 63] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 64] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -87,6 +87,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 63] = [
     (RecordRefused, "record refused", Task),
     (RecordContended, "record contended", Task),
     (TokenNotHeld, "token not held", Task),
+    (ForgeAccessRefused, "forge access refused", Environment),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -155,7 +156,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | QueuePushRefused
         | RecordRefused
         | RecordContended
-        | TokenNotHeld => {}
+        | TokenNotHeld
+        | ForgeAccessRefused => {}
     }
 }
 
@@ -210,7 +212,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 63);
+    assert_eq!(FailureReason::ALL.len(), 64);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -255,6 +257,7 @@ fn serde_names_are_stable_and_distinct() {
         (RecordRefused, "record_refused"),
         (RecordContended, "record_contended"),
         (TokenNotHeld, "token_not_held"),
+        (ForgeAccessRefused, "forge_access_refused"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
         let back: FailureReason = serde_json::from_value(serde_json::json!(name)).unwrap();
@@ -366,6 +369,7 @@ fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
         (HostingRateLimit, Environment),
         (MissingSecret, Environment),
         (RepositoryUnavailable, Environment),
+        (ForgeAccessRefused, Environment),
         (PushRejected, Task),
         (ProtectedPath, Task),
     ];
@@ -390,4 +394,10 @@ fn a_contended_landing_is_a_task_failure_with_its_own_words() {
         Failure::new(LandingContended, None, "lost 2 races").class,
         Task
     );
+}
+
+#[test]
+fn a_refused_forge_access_is_environment_and_a_denied_permission_stays_definition() {
+    assert_eq!(ForgeAccessRefused.class(), Environment);
+    assert_eq!(PermissionDenied.class(), Definition);
 }

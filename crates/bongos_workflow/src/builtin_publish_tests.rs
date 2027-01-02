@@ -459,7 +459,12 @@ fn a_forge_failure_fails_the_node_with_its_class() {
         (
             ForgeError::Denied,
             "denied",
-            FailureReason::PermissionDenied,
+            FailureReason::ForgeAccessRefused,
+        ),
+        (
+            ForgeError::Forbidden,
+            "denied",
+            FailureReason::ForgeAccessRefused,
         ),
         (
             ForgeError::Offline,
