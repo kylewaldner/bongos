@@ -51,8 +51,7 @@ impl BlockerSource for LaneBlockers {
             && let Some(engine) = cx.try_global::<WorkflowEngine>()
         {
             let nodes: Vec<String> = engine
-                .lifecycle()
-                .state(run)
+                .read(|view| view.state(run))
                 .map(|state| state.running.keys().map(|key| key.node.clone()).collect())
                 .unwrap_or_default();
             standing.node = (!nodes.is_empty()).then(|| nodes.join(", "));

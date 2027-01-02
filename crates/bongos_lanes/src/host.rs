@@ -405,7 +405,7 @@ pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Val
             },
             run_lifecycle: &|run| {
                 engine.as_ref().and_then(|engine| {
-                    crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+                    engine.read(|view| crate::lanes_rows::run_lifecycle_text(view, run))
                 })
             },
             // A running job of a lane waits on the landing while master is split; the
@@ -417,7 +417,7 @@ pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Val
     );
     // A hosted job ends its lane's work at a usage limit and pauses lane starts until it resets.
     crate::status_doc::add_usage_limits(&mut doc, &|run| {
-        let state = engine.as_ref()?.lifecycle().state(run)?;
+        let state = engine.as_ref()?.read(|view| view.state(run))?;
         crate::status_doc::usage_limit_of(&state)
     });
     // An open fix whose links keep it waiting says what it waits for.
@@ -428,9 +428,10 @@ pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Val
     crate::status_doc::add_fix_waits(&mut doc, &fix_waits);
     // A hosted job gives the task back for a run whose fan placement asked it to.
     crate::status_doc::add_give_backs(&mut doc, &|run| {
-        let lifecycle = engine.as_ref()?.lifecycle();
-        let given = lifecycle.runtime().given_back(run)?;
-        Some((given.class.clone(), given.reason.clone()))
+        engine.as_ref()?.read(|view| {
+            let given = view.given_back(run)?;
+            Some((given.class.clone(), given.reason.clone()))
+        })
     });
     doc
 }
@@ -463,15 +464,15 @@ fn status_text(status: &LanesStatus) -> String {
 pub fn live_facts(tree: &WorkTree, cx: &App) -> LiveFacts {
     match cx.try_global::<WorkflowEngine>() {
         Some(engine) => {
-            let lifecycle = engine.lifecycle();
-            let active_runs = lifecycle
-                .active_runs()
-                .into_iter()
-                .filter_map(|run| {
-                    let task = lifecycle.record(&run)?.task_id.clone();
-                    (!task.is_empty()).then(|| (TaskId::new(task), run))
-                })
-                .collect();
+            let active_runs = engine.read(|view| {
+                view.active_runs()
+                    .into_iter()
+                    .filter_map(|run| {
+                        let task = view.record(&run)?.task_id.clone();
+                        (!task.is_empty()).then(|| (TaskId::new(task), run))
+                    })
+                    .collect()
+            });
             LiveFacts {
                 active_runs,
                 held: Default::default(),
@@ -1491,31 +1492,30 @@ pub(crate) fn last_lane_run(
     let Some(engine) = cx.try_global::<WorkflowEngine>() else {
         return Ok(None);
     };
-    let lifecycle = engine.lifecycle();
     let lane_id = lane.to_string();
-    let Some((run, branch)) = lifecycle
-        .all_runs()
-        .into_iter()
-        .filter(|run| run != current)
-        .filter_map(|run| {
-            let record = lifecycle.record(&run)?;
-            if record.lane.as_ref()?.id != lane_id {
-                return None;
-            }
-            let Some(RunTreeRecord::Lane { path, .. }) = &record.tree else {
-                return None;
-            };
-            let attempt = record
-                .attempts
-                .iter()
-                .find(|attempt| std::path::Path::new(&attempt.worktree) == path)?;
-            Some((run.clone(), attempt.branch.clone()))
-        })
-        .max_by(|(a, _), (b, _)| a.cmp(b))
-    else {
-        return Ok(None);
-    };
-    let Some(status) = lifecycle.status(&run) else {
+    let Some((run, branch, status)) = engine.read(|view| {
+        let (run, branch) = view
+            .all_runs()
+            .into_iter()
+            .filter(|run| run != current)
+            .filter_map(|run| {
+                let record = view.record(&run)?;
+                if record.lane.as_ref()?.id != lane_id {
+                    return None;
+                }
+                let Some(RunTreeRecord::Lane { path, .. }) = &record.tree else {
+                    return None;
+                };
+                let attempt = record
+                    .attempts
+                    .iter()
+                    .find(|attempt| std::path::Path::new(&attempt.worktree) == path)?;
+                Some((run.clone(), attempt.branch.clone()))
+            })
+            .max_by(|(a, _), (b, _)| a.cmp(b))?;
+        let status = view.status(&run)?;
+        Some((run, branch, status))
+    }) else {
         return Ok(None);
     };
     last_run_of(run, branch, status).map(Some)

@@ -517,7 +517,7 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn knows(&self, run: &str) -> bool {
-        self.lifecycle().status(run).is_some()
+        self.read(|view| view.status(run).is_some())
     }
 
     fn has_record(&self, run: &str, cx: &App) -> bool {
@@ -525,20 +525,19 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn run_status(&self, run: &str) -> Option<RunStatus> {
-        self.lifecycle().status(run)
+        self.read(|view| view.status(run))
     }
 
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId> {
-        let lifecycle = self.lifecycle();
-        lifecycle
-            .lane_runs()
-            .into_iter()
-            .filter(|run| {
-                lifecycle
-                    .record(run)
-                    .is_some_and(|record| record.workflow == workflow)
-            })
-            .collect()
+        self.read(|view| {
+            view.lane_runs()
+                .into_iter()
+                .filter(|run| {
+                    view.record(run)
+                        .is_some_and(|record| record.workflow == workflow)
+                })
+                .collect()
+        })
     }
 
     fn instance_limit(&self, workflow: &str) -> Option<u32> {
@@ -554,16 +553,16 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn active_run_of_task(&self, task: &str) -> Option<RunId> {
-        let lifecycle = self.lifecycle();
-        lifecycle.lane_runs().into_iter().find(|run| {
-            lifecycle
-                .record(run)
-                .is_some_and(|record| record.subject.task_id() == Some(task))
+        self.read(|view| {
+            view.lane_runs().into_iter().find(|run| {
+                view.record(run)
+                    .is_some_and(|record| record.subject.task_id() == Some(task))
+            })
         })
     }
 
     fn run_failure(&self, run: &str) -> Option<String> {
-        let state = self.lifecycle().state(run)?;
+        let state = self.read(|view| view.state(run))?;
         match &state.ended {
             Some((EndState::Failed, failure)) => Some(match failure {
                 Some(failure) if failure.detail.is_empty() => failure.reason.to_string(),
@@ -575,9 +574,7 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn run_workflow(&self, run: &str) -> Option<String> {
-        self.lifecycle()
-            .record(run)
-            .map(|record| record.workflow.clone())
+        self.read(|view| view.record(run).map(|record| record.workflow.clone()))
     }
 
     fn cancel_reason(&self, run: &str) -> Option<bongos_workflow_model::FailureReason> {
@@ -589,25 +586,28 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn run_created(&self, run: &str) -> Option<u32> {
-        let lifecycle = self.lifecycle();
-        let events = lifecycle.runtime().events(run)?;
-        let created = events
-            .iter()
-            .map(|event| match event {
-                bongos_workflow_model::record::Event::GraphEditsLanded { created, .. } => {
-                    created.len()
-                }
-                _ => 0,
+        let created = self.read(|view| {
+            view.events(run).map(|events| {
+                events
+                    .iter()
+                    .map(|event| match event {
+                        bongos_workflow_model::record::Event::GraphEditsLanded {
+                            created, ..
+                        } => created.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
             })
-            .sum::<usize>();
+        })?;
         Some(u32::try_from(created).unwrap_or(u32::MAX))
     }
 
     fn running_nodes(&self, run: &str) -> Vec<String> {
-        self.lifecycle()
-            .state(run)
-            .map(|state| state.running.keys().map(|key| key.node.clone()).collect())
-            .unwrap_or_default()
+        self.read(|view| {
+            view.state(run)
+                .map(|state| state.running.keys().map(|key| key.node.clone()).collect())
+                .unwrap_or_default()
+        })
     }
 
     fn run_project(&self, run: &str) -> Option<String> {
@@ -615,20 +615,19 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
-        let lifecycle = self.lifecycle();
-        let worktree = lifecycle.worktree(run)?;
-        (!worktree.branch.is_empty() && !worktree.path.as_os_str().is_empty()).then(|| {
-            bongos_work_engine::branch_sync::RunWork {
-                worktree: worktree.path.clone(),
-                run_branch: worktree.branch.clone(),
-            }
+        self.read(|view| {
+            let worktree = view.worktree(run)?;
+            (!worktree.branch.is_empty() && !worktree.path.as_os_str().is_empty()).then(|| {
+                bongos_work_engine::branch_sync::RunWork {
+                    worktree: worktree.path.clone(),
+                    run_branch: worktree.branch.clone(),
+                }
+            })
         })
     }
 
     fn run_dir(&self, run: &str) -> Option<std::path::PathBuf> {
-        self.lifecycle()
-            .run_dir(run)
-            .map(std::path::Path::to_path_buf)
+        self.read(|view| view.run_dir(run).map(std::path::Path::to_path_buf))
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {
@@ -655,9 +654,11 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn interrupted(&self, run: &str) -> bool {
-        self.lifecycle()
-            .state(run)
-            .is_some_and(|state| !state.interrupted.is_empty() && RunStatus::of(&state).is_active())
+        self.read(|view| {
+            view.state(run).is_some_and(|state| {
+                !state.interrupted.is_empty() && RunStatus::of(&state).is_active()
+            })
+        })
     }
 
     fn resume_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
@@ -669,9 +670,8 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn running_tries(&self, run: &str) -> Vec<std::path::PathBuf> {
-        let lifecycle = self.lifecycle();
         let (Some(attempt), Some(state)) =
-            (lifecycle.current_attempt_dir(run), lifecycle.state(run))
+            self.read(|view| (view.current_attempt_dir(run), view.state(run)))
         else {
             return Vec::new();
         };
@@ -683,7 +683,7 @@ impl JobEngine for WorkflowEngine {
     }
 
     fn attempt_dir(&self, run: &str) -> Option<std::path::PathBuf> {
-        self.lifecycle().current_attempt_dir(run)
+        self.read(|view| view.current_attempt_dir(run))
     }
 
     fn halt_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
