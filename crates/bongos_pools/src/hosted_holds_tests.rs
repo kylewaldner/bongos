@@ -7,12 +7,12 @@ use bongos_hosted::dispatch::{
     PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, StartEntry,
 };
 use bongos_hosted_model::HostedSettings;
-use bongos_lanes::github_host::PassHolds as _;
 use bongos_pools_model::{Hold, RequestId, Timestamp};
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::hosted_pass::{
-    PassDeadHolds, RELEASED_KEPT, RELEASED_PREFIX, ReleasedRecord, pass_holds, released_key,
+    PassDeadHolds, PassHolds, PassHoldsRequest, RELEASED_KEPT, RELEASED_PREFIX, ReleasedRecord,
+    pass_holds, released_key,
 };
 use crate::hosted_pass_tests::fix_queue_pass::RemoteStore;
 use crate::remote_pools::{PoolRecord, RemoteHold, pool_key};
@@ -106,7 +106,7 @@ fn acting() -> HostedSettings {
 /// `records`.
 fn pass(
     remote: &Arc<FakeRemote>,
-    step: &mut PassDeadHolds,
+    step: &mut dyn PassHolds,
     settings: &HostedSettings,
     report_only: bool,
     records: &Records,
@@ -126,7 +126,7 @@ fn pass(
 /// One pass of the step, as [`pass`], whose listing is of the hosted kinds `kinds`.
 fn pass_kinds(
     remote: &Arc<FakeRemote>,
-    step: &mut PassDeadHolds,
+    step: &mut dyn PassHolds,
     settings: &HostedSettings,
     report_only: bool,
     records: &Records,
@@ -151,8 +151,126 @@ fn pass_kinds(
     step.release(&RemoteStore(remote.clone()), &input)
 }
 
+/// A pools file declaring the project pool [`POOL`].
+const GPU_POOLS: &str = "schema = 1\n\n[[pool]]\nname = \"gpu\"\nkind = \"slots\"\nsize = 2\n";
+
 fn gpu_step() -> PassDeadHolds {
-    pass_holds("schema = 1\n\n[[pool]]\nname = \"gpu\"\nkind = \"slots\"\nsize = 2\n")
+    pass_holds(GPU_POOLS)
+}
+
+/// The gated dead-hold step of a request whose pools file is `pools_text`.
+fn gated(
+    pools_text: &str,
+    cx: &mut gpui::TestAppContext,
+) -> bongos_hosted_model::parts::Gated<Box<dyn PassHolds>> {
+    let request = PassHoldsRequest {
+        project: "p".to_string(),
+        pools_text: pools_text.to_string(),
+    };
+    cx.update(|cx| crate::hosted_pass::gated_pass_holds(request, cx))
+}
+
+// With `pools.enabled` off (or the pools settings not registered) the pass has no dead-hold step,
+// so a dead job's hold stays.
+#[gpui::test]
+fn with_pools_off_the_pass_has_no_dead_hold_step(cx: &mut gpui::TestAppContext) {
+    use bongos_hosted_model::parts::Gate;
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+    let unregistered = gated(GPU_POOLS, cx);
+    assert_eq!(unregistered.gate(), Some(Gate::PoolsOff));
+
+    crate::hosted_pass_tests::fix_queue_pass::set_pools(cx, false);
+    let off = gated(GPU_POOLS, cx);
+    assert_eq!(off.gate(), Some(Gate::PoolsOff));
+    assert!(off.on().is_none(), "no dead-hold step");
+    assert_eq!((remote.reads(), remote.swaps()), (0, 0));
+    assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
+}
+
+// With pools on the dead-hold step is built over the declared pools and releases a dead job's
+// hold.
+#[gpui::test]
+fn with_pools_on_the_dead_hold_step_releases_a_dead_hold(cx: &mut gpui::TestAppContext) {
+    crate::hosted_pass_tests::fix_queue_pass::set_pools(cx, true);
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1), ("desk", 2)]);
+    let mut step = gated(GPU_POOLS, cx).on().expect("the dead-hold step is on");
+    let runs = [lane_run(7, 1, "completed", 1800)];
+
+    let report = pass(
+        &remote,
+        &mut *step,
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&runs),
+    );
+
+    assert_eq!(remote.swaps(), 1, "{:?}", report.notes);
+    assert_eq!(tickets(&remote, POOL), [("desk".to_string(), 2)]);
+    assert_eq!(
+        report.holds_released,
+        ["pool gpu: ticket 1 of hosted-dev-1 (no live run)"]
+    );
+    assert!(released(&remote, POOL, DEAD, 1).is_some());
+}
+
+// With no pools file the dead-hold step is on and releases nothing: it reads no record.
+#[gpui::test]
+fn with_no_pools_file_the_dead_hold_step_releases_nothing(cx: &mut gpui::TestAppContext) {
+    crate::hosted_pass_tests::fix_queue_pass::set_pools(cx, true);
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+    let mut step = gated("", cx).on().expect("the dead-hold step is on");
+    let runs = [lane_run(7, 1, "completed", 1800)];
+
+    let report = pass(
+        &remote,
+        &mut *step,
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&runs),
+    );
+
+    assert!(report.holds_released.is_empty());
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    assert_eq!((remote.reads(), remote.swaps()), (0, 0));
+    assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
+}
+
+// With pools on a failed read of the pool records is reported and judges nothing.
+#[gpui::test]
+fn with_pools_on_a_failed_read_is_reported(cx: &mut gpui::TestAppContext) {
+    crate::hosted_pass_tests::fix_queue_pass::set_pools(cx, true);
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+    let mut step = gated(GPU_POOLS, cx).on().expect("the dead-hold step is on");
+    let runs = [lane_run(7, 1, "completed", 1800)];
+    remote.set_unreachable(true);
+
+    let report = pass(
+        &remote,
+        &mut *step,
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&runs),
+    );
+
+    assert!(report.holds_released.is_empty());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.starts_with("health: reading the pool records failed")),
+        "{:?}",
+        report.notes
+    );
+    remote.set_unreachable(false);
+    assert_eq!(remote.swaps(), 0);
+    assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
 }
 
 #[test]
