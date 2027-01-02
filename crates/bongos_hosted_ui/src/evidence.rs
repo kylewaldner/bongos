@@ -42,7 +42,7 @@ impl EvidenceSource for RepoEvidence {
     }
 
     fn evidence(&self, run: String, cx: &mut App) -> Task<Result<Option<String>, String>> {
-        let answer = bongos_lanes::github_host::evidence_from_window(self.repo.clone(), run, cx);
+        let answer = bongos_hosted_engine::evidence_from_window(self.repo.clone(), run, cx);
         cx.spawn(async move |_| answer.await.map_err(|error| format!("{error:#}")))
     }
 }

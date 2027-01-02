@@ -24,6 +24,7 @@ mod github_host_view_tests;
 #[cfg(test)]
 mod github_host_writers_tests;
 mod job_setup;
+mod job_verbs;
 mod pass;
 #[cfg(test)]
 mod progress_write_tests;
@@ -36,6 +37,7 @@ mod view;
 
 use gpui::App;
 
+pub use job_verbs::{clear_pause_from_window, evidence_from_window, release_from_window};
 pub use view::read_hosted_view;
 
 /// Registers the host command and the read mode `github`.
